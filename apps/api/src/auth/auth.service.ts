@@ -69,6 +69,8 @@ export class AuthService {
   readonly loginByEmail = new RateLimiter(10, 15 * 60_000);
   readonly loginByIp = new RateLimiter(100, 15 * 60_000);
   readonly setupByIp = new RateLimiter(20, 15 * 60_000);
+  /** Wrong current-password guesses from a stolen session: per account, reset on success. */
+  readonly changeByUser = new RateLimiter(10, 15 * 60_000);
   // Clients refresh about once per access-token lifetime (15 min); these only stop floods. The IP limit
   // covers made-up session ids; it is looser for office NAT.
   readonly refreshBySession = new RateLimiter(30, 15 * 60_000);
@@ -254,6 +256,36 @@ export class AuthService {
         ? { type: "ACCOUNT_ACTIVATED", subjectUserId: userId, description: "The account was activated: its owner chose a password.", dedupeKey: `activated:${String(link.id)}` }
         : { type: "PASSWORD_CHANGED", subjectUserId: userId, description: "The account password was changed through a setup link.", dedupeKey: `password:${String(link.id)}` },
     );
+  }
+
+  /**
+   * The signed-in owner changes their own password. The current password is always checked; a wrong one
+   * is a 400 that changes nothing. On success, in one transaction: the hash is replaced (only if it is
+   * still the one just verified, so two concurrent changes can't both win), every OTHER session is
+   * revoked (this one stays signed in) and the change is audited. The owner is then notified.
+   */
+  async changePassword(caller: AuthContext, currentPassword: string, newPassword: string): Promise<{ sessionsRevoked: number }> {
+    if (!this.changeByUser.hit(caller.id)) throw tooMany();
+    const row = (await this.db.execute({ sql: "SELECT password_hash FROM users WHERE id = ? AND status = 'ACTIVE'", args: [caller.id] })).rows[0];
+    const oldHash = row?.password_hash ? String(row.password_hash) : null;
+    if (!(await verifyPassword(currentPassword, oldHash ?? (await DUMMY_PASSWORD_HASH))) || !oldHash) {
+      throw new BadRequestException("The current password is not correct");
+    }
+    const hash = await hashPassword(newPassword);
+    const now = new Date().toISOString();
+    const changed = "(SELECT password_hash FROM users WHERE id = ?) = ?";
+    const [setPassword, revoked] = await this.db.batch(
+      [
+        { sql: "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?", args: [hash, now, caller.id, oldHash] },
+        { sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id <> ? AND revoked_at IS NULL AND ${changed}`, args: [now, caller.id, caller.sessionId, caller.id, hash] },
+        accountAudit({ actorUserId: caller.id, targetUserId: caller.id, action: "PASSWORD_CHANGED", resourceType: "ACCOUNT", resourceId: caller.id }, changed, { whenArgs: [caller.id, hash], changesAs: "sessionsRevoked" }),
+      ],
+      "write",
+    );
+    if (setPassword?.rowsAffected !== 1) throw new BadRequestException("The current password is not correct");
+    this.changeByUser.reset(caller.id);
+    await this.notifications.emit({ type: "PASSWORD_CHANGED", subjectUserId: caller.id, description: "The account password was changed by its owner.", dedupeKey: `password-change:${caller.id}:${now}` });
+    return { sessionsRevoked: revoked?.rowsAffected ?? 0 };
   }
 
   /** The caller's live sessions, newest first. Never selects token hashes. */

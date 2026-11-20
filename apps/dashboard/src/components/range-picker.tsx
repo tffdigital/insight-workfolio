@@ -18,6 +18,26 @@ export function weekRange(offset = 0, timeZone?: string): Range {
   return { from, to: addDays(from, 6) };
 }
 
+/** Period presets (as in the reference Workfolio period selector). Custom = the From/To inputs. */
+export const RANGE_PRESETS = ["Today", "Yesterday", "This week", "Last week", "Last 7 days", "This month", "Last month"] as const;
+export type RangePreset = (typeof RANGE_PRESETS)[number];
+
+/** The local-date range of a preset in `timeZone` (browser zone when omitted). Weeks start on Monday. */
+export function presetRange(preset: RangePreset, timeZone?: string, now = Date.now()): Range {
+  const today = localDate(now, timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const monthStart = `${today.slice(0, 8)}01`;
+  const lastMonthEnd = addDays(monthStart, -1);
+  switch (preset) {
+    case "Today": return { from: today, to: today };
+    case "Yesterday": return { from: addDays(today, -1), to: addDays(today, -1) };
+    case "This week": return { from: weekStart(today), to: addDays(weekStart(today), 6) };
+    case "Last week": return { from: addDays(weekStart(today), -7), to: addDays(weekStart(today), -1) };
+    case "Last 7 days": return { from: addDays(today, -6), to: today };
+    case "This month": return { from: monthStart, to: today };
+    case "Last month": return { from: `${lastMonthEnd.slice(0, 8)}01`, to: lastMonthEnd };
+  }
+}
+
 /** Inclusive number of days in a YYYY-MM-DD range. */
 export function rangeDays({ from, to }: Range): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
@@ -50,8 +70,13 @@ export function RangePicker({ value, onChange, maxDays, timeZone }: { value: Ran
           <span className="text-xs text-muted">To</span>
           <input type="date" value={value.to} min={value.from} className={input} onChange={(e) => e.target.value && emit({ ...value, to: e.target.value }, "to")} />
         </label>
-        <button type="button" className={secondaryButtonClass} onClick={() => { setNote(null); onChange(weekRange(0, timeZone)); }}>This week</button>
-        <button type="button" className={secondaryButtonClass} onClick={() => { setNote(null); onChange(weekRange(-1, timeZone)); }}>Last week</button>
+        {RANGE_PRESETS.map((p) => {
+          const r = presetRange(p, timeZone);
+          const current = r.from === value.from && r.to === value.to;
+          return (
+            <button key={p} type="button" aria-pressed={current} className={`${secondaryButtonClass}${current ? " border-brand text-brand" : ""}`} onClick={() => emit(r, "from")}>{p}</button>
+          );
+        })}
       </div>
       {note && <p className="text-xs text-muted" role="status">{note}</p>}
     </div>

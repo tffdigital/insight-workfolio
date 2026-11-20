@@ -70,6 +70,12 @@ export const setupPasswordSchema = z.object({
   password: passwordSchema,
 });
 
+/** POST /auth/change-password: the signed-in user's own password. The current one is always required. */
+export const changePasswordSchema = z
+  .strictObject({ currentPassword: z.string().min(1).max(PASSWORD_MAX), newPassword: passwordSchema })
+  .refine((b) => b.currentPassword !== b.newPassword, { message: "The new password must differ from the current one", path: ["newPassword"] });
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
 // ---- Employees ------------------------------------------------------------
 
 export const createEmployeeSchema = z.strictObject({

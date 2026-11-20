@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpException, HttpStatus, Param, ParseUUIDPipe, Post, Req, Res, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import {
+  changePasswordSchema,
   loginSchema,
   refreshSchema,
   setupPasswordSchema,
@@ -141,6 +142,17 @@ export class AuthController {
     const revoked = await this.auth.revokeOwnSessions(user, true);
     clearAuthCookies(res, this.secureCookies);
     return { revoked };
+  }
+
+  /** The signed-in owner's own password; other sessions end, this one stays signed in. */
+  @Post("change-password")
+  @RequirePermission("sessions:own")
+  @HttpCode(200)
+  changePassword(
+    @CurrentUser() user: AuthContext,
+    @Body(new ZodPipe(changePasswordSchema)) body: z.infer<typeof changePasswordSchema>,
+  ): Promise<{ sessionsRevoked: number }> {
+    return this.auth.changePassword(user, body.currentPassword, body.newPassword);
   }
 
   @Public()

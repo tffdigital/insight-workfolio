@@ -32,8 +32,8 @@ export class EmployeeAnalyticsService {
     private readonly activity: ActivityService,
   ) {}
 
-  async forEmployee(caller: AuthContext, employeeId: string, q: EmployeeAnalyticsQuery, now = Date.now()): Promise<EmployeeAnalyticsResponse> {
-    const employee = await this.employees.attendanceTarget(caller, employeeId); // 404 outside the caller's scope
+  async forEmployee(caller: AuthContext, employeeId: string | undefined, q: EmployeeAnalyticsQuery, now = Date.now()): Promise<EmployeeAnalyticsResponse> {
+    const employee = await this.employees.attendanceTarget(caller, employeeId); // no id: the caller's own profile; else 404 outside scope
     const { from, to } = analyticsRange(q, employee.timezone, now);
     const [start, end] = [zonedToUtc(`${from}T00:00`, employee.timezone), zonedToUtc(`${addDays(to, 1)}T00:00`, employee.timezone)];
     const [seeActivity, seeLeave] = await Promise.all([

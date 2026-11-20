@@ -12,6 +12,8 @@ export const ACCOUNT_AUDIT_ACTIONS = [
   "INVITATION_SENT",
   "INVITATION_FAILED",
   "PASSWORD_SET",
+  // The signed-in owner changed their own password (current password verified).
+  "PASSWORD_CHANGED",
   "SESSION_REVOKED",
   "SESSIONS_REVOKED_OTHERS",
   "SESSIONS_REVOKED_ALL",

@@ -186,7 +186,7 @@ async function signIn(email) {
     set(document.querySelector('input[type=email], input[name=email]'), ${JSON.stringify(email)}); set(document.querySelector('input[type=password]'), ${JSON.stringify(PASSWORD)}); document.querySelector('form').requestSubmit(); })()`);
 }
 
-const PAGES = ["/my", "/my/attendance", "/my/activity", "/my/websites", "/my/screenshots", "/my/projects", "/my/tasks", "/my/leave", "/my/reports", "/my/profile"];
+const PAGES = ["/my", "/my/attendance", "/my/activity", "/my/websites", "/my/screenshots", "/my/projects", "/my/tasks", "/my/leave", "/my/holidays", "/my/reports", "/my/profile"];
 try {
   await cdp("Network.enable");
   // ---- Ana: routed to the employee panel ---------------------------------------------------------
@@ -194,7 +194,7 @@ try {
   await waitFor(`location.pathname === '/my' && !!document.querySelector('main h1')`, "employee lands on /my");
   await go("/my");
   let t = await text();
-  check("sign-in: employee lands on /my (My dashboard) with the employee navigation, not the admin sidebar", (await h1()) === "My dashboard" && (await js(`!!document.querySelector('nav[aria-label="My workspace"]') && !document.querySelector('nav[aria-label="Main"]')`)) && (await js(`document.querySelectorAll('nav[aria-label="My workspace"] a').length`)) === 10);
+  check("sign-in: employee lands on /my (My dashboard) with the employee navigation, not the admin sidebar", (await h1()) === "My dashboard" && (await js(`!!document.querySelector('nav[aria-label="My workspace"]') && !document.querySelector('nav[aria-label="Main"]')`)) && (await js(`document.querySelectorAll('nav[aria-label="My workspace"] a').length`)) === 11);
   check("dashboard: welcome, attendance state, today's activity, website card, project + running timer, pending leave, recent screenshots", /Welcome, Ana Employee/.test(t) && /Clocked in/.test(t) && /Code Editor/.test(t) && /Website activity today/.test(t) && /Ana Project/.test(t) && /Timer running: Ana Project · Write the spec/.test(t) && (await js(`document.querySelector('ul[aria-label="My pending leave"]')?.children.length`)) === 1 && (await js(`document.querySelectorAll('ul[aria-label="Recent screenshots"] li').length`)) === 3, t.slice(0, 300).replace(/\n/g, " | "));
   check("dashboard: desktop app section with a macOS and a Windows card, each either a same-origin /downloads/ (bundled) or /desktop-downloads/ (VPS-hosted, cebfb5c) link or a disabled button", (await js(`(() => { const s = document.querySelector('section[aria-label="Desktop app"]'); return !!s && ['macos', 'windows'].every((p) => { const c = s.querySelector('[data-platform=' + p + ']'); const a = c?.querySelector('a[download]'); return !!c && (a ? /^\\/(desktop-)?downloads\\//.test(new URL(a.href).pathname) && a.origin === location.origin : c.querySelector('button')?.disabled === true); }); })()`)) === true);
   await waitFor(`[...document.querySelectorAll('ul[aria-label="Recent screenshots"] img')].length === 3 && [...document.querySelectorAll('ul[aria-label="Recent screenshots"] img')].every((i) => i.src.startsWith('blob:') && i.complete && i.naturalWidth > 0)`, "dashboard thumbnails");
@@ -308,7 +308,7 @@ try {
 
   await go("/my/profile");
   t = await text();
-  check("profile: account details, role Employee, own device, notice statuses, read-only (no inputs)", (await h1()) === "My profile" && t.includes(ana.email) && /MP-1/.test(t) && /Employee/.test(t) && /Ana's Mac/.test((await table("My devices")) ?? "") && /acknowledged/i.test(t) && (await js(`document.querySelectorAll('main input, main textarea, main select').length`)) === 0 && noBen(t));
+  check("profile: account details, role Employee, own device, notice statuses, read-only except the 3 password fields", (await h1()) === "My profile" && t.includes(ana.email) && /MP-1/.test(t) && /Employee/.test(t) && /Ana's Mac/.test((await table("My devices")) ?? "") && /acknowledged/i.test(t) && (await js(`[...document.querySelectorAll('main input, main textarea, main select')].map((i) => i.closest('form')?.getAttribute('aria-label') + ':' + i.type).join()`)) === "Change password:password,Change password:password,Change password:password" && noBen(t));
 
   // ---- Sessions (P1): list, current flag, revoke another session from the page ----------------------
   const second = (await api("/auth/login", { method: "POST", body: { email: ana.email, password: PASSWORD } })).res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");

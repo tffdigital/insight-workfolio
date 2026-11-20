@@ -5,6 +5,7 @@ import { PLATFORM_ROLE_LABEL, type ActivityStatusResponse, type Device, type Emp
 import { useAuth } from "@/components/auth-provider";
 import { EmptyState, PageHeader, StatusBadge } from "@/components/kit";
 import { useApi, useMe } from "@/components/my-ui";
+import { ChangePasswordCard } from "@/components/change-password-card";
 import { SessionsCard } from "@/components/sessions-card";
 import { activeDevice, MyDeviceTable, OS_LABEL } from "@/components/devices";
 import { Card, formatInZone } from "@/components/ui";
@@ -59,7 +60,7 @@ export default function MyProfilePage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="My profile" description="Your account details, devices, monitoring notices and sign-in sessions." />
+      <PageHeader title="My profile" description="Your account details, password, devices, monitoring notices and sign-in sessions." />
 
       <Card title="Account">
         <Loaded load={profile.load} reload={profile.reload} label="your profile">
@@ -128,6 +129,7 @@ export default function MyProfilePage() {
         </div>
       </Card>
 
+      <ChangePasswordCard />
       <SessionsCard timeZone={tz} />
     </div>
   );

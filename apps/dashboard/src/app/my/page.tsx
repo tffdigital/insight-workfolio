@@ -27,6 +27,7 @@ import { CategoryTotals } from "./_components/categories";
 import { DesktopDownloads } from "./_components/desktop-downloads";
 import { LiveStatusLine } from "./_components/live-status";
 import { MissingClockOutBanner } from "./_components/missing-clock-out-banner";
+import { MyWork } from "./_components/my-work";
 import { Loaded } from "./_components/states";
 
 const STATE_LABEL: Record<AttendanceCurrent["state"], string> = { CLOCKED_IN: "Clocked in", ON_BREAK: "On a break", CLOCKED_OUT: "Clocked out" };
@@ -92,6 +93,10 @@ export default function MyDashboard() {
             );
           }}
         </Loaded>
+      </section>
+
+      <section aria-label="My work" className="mb-6">
+        <MyWork />
       </section>
 
       <DesktopDownloads />

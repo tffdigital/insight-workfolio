@@ -6,7 +6,7 @@ import type { AuthContext } from "../auth/auth.service.js";
 import { ZodPipe } from "../common/zod.pipe.js";
 import { HolidaysService } from "./holidays.service.js";
 
-/** Admin-only holiday calendar. Holidays are never ABSENT and do not use leave balance. */
+/** Holiday calendar: managed by admins, readable by every employee via /holidays/calendar. Holidays are never ABSENT and do not use leave balance. */
 @Controller({ path: "holidays", version: "1" })
 export class HolidaysController {
   constructor(private readonly holidays: HolidaysService) {}
@@ -15,6 +15,13 @@ export class HolidaysController {
   @RequirePermission("holidays:manage")
   list(@Query(new ZodPipe(listHolidaysQuerySchema)) q: z.infer<typeof listHolidaysQuerySchema>) {
     return this.holidays.list(q.year);
+  }
+
+  /** Read-only calendar for every employee (Leave › Holidays): date and name, nothing about who added it. */
+  @Get("calendar")
+  @RequirePermission("leave:request")
+  calendar(@Query(new ZodPipe(listHolidaysQuerySchema)) q: z.infer<typeof listHolidaysQuerySchema>) {
+    return this.holidays.calendar(q.year);
   }
 
   @Post()

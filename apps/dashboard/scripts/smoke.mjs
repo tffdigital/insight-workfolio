@@ -46,6 +46,7 @@ const ROUTES = {
   "/my/projects": ["Checking your session"],
   "/my/tasks": ["Checking your session"],
   "/my/leave": ["Checking your session"],
+  "/my/holidays": ["Checking your session"],
   "/my/reports": ["Checking your session"],
   "/my/profile": ["Checking your session"],
   "/activity": ["Checking your session"],

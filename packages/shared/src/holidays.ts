@@ -21,6 +21,12 @@ export interface Holiday {
   createdAt: string;
 }
 
+/** GET /holidays/calendar: what every employee may see (no admin identity, no audit fields). */
+export interface HolidayCalendarEntry {
+  date: string;
+  name: string;
+}
+
 /** At most this many rows per import. */
 export const HOLIDAY_IMPORT_MAX_ROWS = 500;
 /** POST /holidays/import: the CSV text (the dashboard reads the chosen file in the browser). */

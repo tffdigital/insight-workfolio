@@ -4,6 +4,7 @@ import { PLATFORM_ROLE_LABEL, type HealthResponse } from "@workfolio/shared";
 import { useAuth } from "@/components/auth-provider";
 import { PageHeader } from "@/components/kit";
 import { useApi } from "@/components/my-ui";
+import { ChangePasswordCard } from "@/components/change-password-card";
 import { SessionsCard } from "@/components/sessions-card";
 import { Card } from "@/components/ui";
 
@@ -33,6 +34,7 @@ export default function AccountPage() {
           </dd>
         </dl>
       </Card>
+      <ChangePasswordCard />
       <SessionsCard timeZone={employee?.timezone} />
     </div>
   );

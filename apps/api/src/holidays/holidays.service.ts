@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { isUniqueViolation, type DatabaseClient, type Row } from "@workfolio/database";
-import { parseHolidayCsv, type Holiday, type HolidayImportResult, type HolidayInput } from "@workfolio/shared";
+import { parseHolidayCsv, type Holiday, type HolidayCalendarEntry, type HolidayImportResult, type HolidayInput } from "@workfolio/shared";
 import type { AuthContext } from "../auth/auth.service.js";
 import { DATABASE } from "../database/database.module.js";
 
@@ -24,6 +24,12 @@ export class HolidaysService {
   async list(year?: number): Promise<Holiday[]> {
     const { rows } = await this.db.execute({ sql: `${SELECT} WHERE ?1 IS NULL OR substr(h.date, 1, 4) = ?1 ORDER BY h.date`, args: [year ? String(year) : null] });
     return rows.map(toHoliday);
+  }
+
+  /** The organisation's holidays as employees see them: date and name only. */
+  async calendar(year?: number): Promise<HolidayCalendarEntry[]> {
+    const { rows } = await this.db.execute({ sql: "SELECT date, name FROM holidays WHERE ?1 IS NULL OR substr(date, 1, 4) = ?1 ORDER BY date", args: [year ? String(year) : null] });
+    return rows.map((r) => ({ date: String(r.date), name: String(r.name) }));
   }
 
   async create(admin: AuthContext, input: HolidayInput): Promise<Holiday> {

@@ -12,14 +12,15 @@ export const MY_NAV = [
   { label: "Projects", href: "/my/projects" },
   { label: "Tasks", href: "/my/tasks" },
   { label: "Leave", href: "/my/leave" },
+  { label: "Holidays", href: "/my/holidays" },
   { label: "Reports", href: "/my/reports" },
   { label: "Profile", href: "/my/profile" },
 ] as const;
 
-const [dashboard, attendance, activity, websites, screenshots, projects, tasks, leave, reports, profile] = MY_NAV;
+const [dashboard, attendance, activity, websites, screenshots, projects, tasks, leave, holidays, reports, profile] = MY_NAV;
 const SECTIONS = [
   { items: [dashboard] },
-  { title: "Time", items: [attendance, leave] },
+  { title: "Time", items: [attendance, leave, holidays] },
   { title: "My activity", items: [activity, websites, screenshots] },
   { title: "Work", items: [projects, tasks, reports] },
   { title: "Account", items: [profile] },
@@ -36,7 +37,7 @@ export const TEAM_NAV = [
 const WITH_TEAM = [...SECTIONS.slice(0, -1), { title: "My team", items: TEAM_NAV }, SECTIONS.at(-1)!];
 export const MY_SECTIONS = (teamHead: boolean) => (teamHead ? WITH_TEAM : SECTIONS);
 
-/** The employee nav (`nav#my-nav[aria-label="My workspace"]`, exactly the 10 MY_NAV links, plus TEAM_NAV for team heads). */
+/** The employee nav (`nav#my-nav[aria-label="My workspace"]`, exactly the 11 MY_NAV links, plus TEAM_NAV for team heads). */
 export function MyNav({ teamHead = false, ...props }: NavProps & { teamHead?: boolean } = {}) {
   return <ShellNav id="my-nav" label="My workspace" title="My workspace" sections={MY_SECTIONS(teamHead)} root="/my" {...props} />;
 }

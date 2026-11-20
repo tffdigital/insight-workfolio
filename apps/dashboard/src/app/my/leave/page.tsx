@@ -218,6 +218,11 @@ function MyBalances() {
   );
 }
 
+const HISTORY_TABS = ["All", "Upcoming", "Past"] as const;
+type HistoryTab = (typeof HISTORY_TABS)[number];
+/** Upcoming: the leave has not ended yet (today included), in the employee's time zone. */
+const inTab = (r: { endDate: string }, tab: HistoryTab, today: string) => tab === "All" || (tab === "Upcoming") === r.endDate >= today;
+
 /** The signed-in employee's own leave requests: overview, new request and history. */
 export default function MyLeavePage() {
   const me = useMe();
@@ -226,6 +231,7 @@ export default function MyLeavePage() {
   const { load, reload } = useMyLeave();
   const [summaryRange, setSummaryRange] = useState<Range>(() => monthRange(me.timezone));
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: me.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const [when, setWhen] = useState<HistoryTab>("All");
 
   return (
     <div className="flex flex-col gap-6">
@@ -265,8 +271,15 @@ export default function MyLeavePage() {
           ) : (
             <>
               {load.data.truncated && <p className="mb-2 text-xs text-muted">Showing the most recent requests only.</p>}
+              <div role="group" aria-label="Which requests" className="mb-3 flex flex-wrap gap-2">
+                {HISTORY_TABS.map((t) => (
+                  <button key={t} type="button" aria-pressed={when === t} className={`${secondaryButtonClass} px-3 py-1${when === t ? " border-brand text-brand" : ""}`} onClick={() => setWhen(t)}>
+                    {t} ({load.data.items.filter((r) => inTab(r, t, today)).length})
+                  </button>
+                ))}
+              </div>
               <DataTable label="My leave requests" head={["Dates", "Type", "Portion", "Status", "Reason", "Decision", "Action"]}>
-                {load.data.items.map((r) => (
+                {load.data.items.filter((r) => inTab(r, when, today)).map((r) => (
                   <tr key={r.id} className="align-top">
                     <td className="whitespace-nowrap">{leaveWhen(r)}</td>
                     <td>{r.leaveType.name}</td>
