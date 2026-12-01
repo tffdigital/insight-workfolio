@@ -64,7 +64,7 @@ export interface CollectorView {
   locked: boolean;
   asleep?: boolean;
   sessionInactive?: boolean;
-  /** Windows only: a hand lock is starting a break. */
+  /** A hand lock is starting a break (macOS and Windows). */
   lockBreak?: boolean;
   idleSeconds?: number | null;
   idleThresholdSeconds?: number;
