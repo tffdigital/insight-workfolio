@@ -280,14 +280,101 @@ describe("active time of the current shift (GET /activity/me activeTime)", () =>
     assert.deepEqual(statuses(await upload(e, [interval({ start: t + 70 * M, end: t + 80 * M })])), ["REJECTED"], "nothing after clock-out");
   });
 
-  test("a shift across local midnight counts as one shift", async () => {
+  // Today's local midnight in TZ; `d` = time since it (> 0 unless the run starts exactly at midnight).
+  const todayMidnight = () => Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
+  const keepalive = (e: Emp, since: number) =>
+    api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(since) } } });
+
+  test("#11 a shift across local midnight counts as one shift (ended today: still today's card)", async () => {
     const e = await employee();
-    let midnight = Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
-    if (Date.now() - midnight < 2 * H) midnight -= 24 * H;
-    await attendance(e, [["CLOCK_IN", midnight - H], ["CLOCK_OUT", midnight + H]]);
-    assert.deepEqual(statuses(await upload(e, [interval({ start: midnight - H, end: midnight - 1 }), interval({ start: midnight - 1, end: midnight + H })])), ["ACCEPTED", "ACCEPTED"]);
+    const m0 = todayMidnight();
+    const out = m0 + Math.floor((Date.now() - m0) / 2); // today, before now
+    await attendance(e, [["CLOCK_IN", m0 - H], ["CLOCK_OUT", out]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: m0 - H, end: m0 - 1 }), interval({ start: m0 - 1, end: out })])), ["ACCEPTED", "ACCEPTED"]);
     const me = await api("/activity/me", { bearer: e.bearer });
-    assert.ok(near(me.body.activeTime.activeMs, 2 * H), `${me.body.activeTime.activeMs}`);
+    assert.ok(near(me.body.activeTime.activeMs, H + (out - m0)), `${me.body.activeTime.activeMs}`);
+    assert.equal(me.body.activeTime.open, false);
+  });
+
+  test("#12/#13 O-1: before today's first clock-in the card has no shift; yesterday stays in the history; today's clock-in shows only today's", async () => {
+    const e = await employee({ consent: false });
+    await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, DEFAULT_NOTICE_VERSION, iso(Date.now() - 72 * H)] });
+    const m0 = todayMidnight();
+    const y = m0 - 10 * H; // yesterday 14:00 local
+    await attendance(e, [["CLOCK_IN", y], ["CLOCK_OUT", y + 4 * H]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: y, end: y + 3 * H })])), ["ACCEPTED"]);
+    const before = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(before.body.activeTime, null, "yesterday's 3 h is not today's Active Time");
+    assert.equal(before.body.liveStatus, "NOT_CLOCKED_IN");
+    // History is untouched: the session, its totals and its intervals are all still there.
+    assert.ok(near(before.body.currentSession.activeMs, 3 * H), "latest-session totals unchanged");
+    const yesterday = localDate(y, TZ);
+    const tl = await api(`/activity/timeline?from=${yesterday}&to=${yesterday}&pageSize=200`, { bearer: e.bearer });
+    assert.equal(tl.body.items.filter((i: { kind: string }) => i.kind === "ACTIVE").length, 1);
+    const sheet = await api(`/attendance/timesheet?from=${yesterday}&to=${yesterday}`, { bearer: e.bearer });
+    assert.equal(sheet.status, 200, sheet.text);
+    assert.deepEqual([sheet.body.days[0].shifts, sheet.body.days[0].netMs], [1, 4 * H], "yesterday's shift still in the timesheet");
+
+    const start = Math.max(m0, Date.now() - 20 * M);
+    await attendance(e, [["CLOCK_IN", start]]);
+    const first = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(first.body.activeTime.open, true);
+    assert.equal(first.body.activeTime.activeMs, 0, "first clock-in today: starts at zero, nothing of yesterday");
+    await upload(e, [interval({ start, end: start + (Date.now() - start) / 2 })]);
+    const later = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(near(later.body.activeTime.activeMs, (Date.now() - start) / 2), `${later.body.activeTime.activeMs}`);
+    assert.notEqual(later.body.activeTime.sessionId, before.body.currentSession.sessionId);
+  });
+
+  test("#11 an open shift that began yesterday is still the current shift after midnight", async () => {
+    const e = await employee();
+    const m0 = todayMidnight();
+    const start = Math.min(m0 - M, Date.now() - 2 * H);
+    await attendance(e, [["CLOCK_IN", start]]);
+    await upload(e, [interval({ start, end: start + H })]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(me.body.activeTime, "open session shown whatever day it began");
+    assert.ok(near(me.body.activeTime.activeMs, H));
+  });
+
+  test("B-1: activeTime carries the device's last keepalive (server clock) so the card can count past +3 min", async () => {
+    const e = await employee();
+    const t = Date.now() - 40 * M;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 20 * M })]); // then 20 min in one app, not yet uploaded
+    const none = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(none.body.activeTime.deviceReportedAt, null, "no report yet");
+    const sent = Date.now();
+    await keepalive(e, t + 20 * M);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    const at = me.body.activeTime;
+    assert.equal(me.body.liveStatus, "ACTIVE");
+    assert.ok(Date.parse(at.deviceReportedAt) >= sent - 1000 && Date.parse(at.deviceReportedAt) <= Date.parse(at.serverTime), "received time, server clock");
+    const { liveActiveMs } = await import("@workfolio/shared");
+    const shown = liveActiveMs(at, me.body.liveStatus, me.body.liveSince, 0);
+    assert.ok(shown - at.activeMs > 19 * M, `counts the unuploaded 20 min (shown +${(shown - at.activeMs) / M} min), not frozen at +3`);
+    assert.ok(near(at.activeMs, 20 * M), "stored total unchanged by the keepalive: it is never counted as activity");
+  });
+
+  test("#15 write frequency: a keepalive is one device UPDATE and no activity row; reading /activity/me writes nothing", async () => {
+    const e = await employee();
+    await attendance(e, [["CLOCK_IN", Date.now() - H]]);
+    const rows = async () => Number((await db.execute({ sql: "SELECT count(*) AS n FROM activity_intervals WHERE employee_id = ?", args: [e.id] })).rows[0]!.n);
+    /** Row count of every table: a read that wrote anything anywhere would change it. */
+    const everything = async () => {
+      const tables = (await db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).rows.map((r) => String(r.name));
+      const out: Record<string, number> = {};
+      for (const t of tables) out[t] = Number((await db.execute(`SELECT count(*) AS n FROM "${t}"`)).rows[0]!.n);
+      return out;
+    };
+    const r0 = await rows();
+    for (let i = 0; i < 10; i++) assert.equal((await keepalive(e, Date.now() - 30 * M)).status, 200); // 10 minutes of heartbeats
+    assert.equal(await rows(), r0, "heartbeats never create activity records (no duplicates possible)");
+    const dev = await db.execute({ sql: "SELECT count(*) AS n FROM devices WHERE employee_id = ?", args: [e.id] });
+    assert.equal(Number(dev.rows[0]!.n), 1, "the state lives on the one device row, overwritten in place");
+    const all0 = await everything();
+    for (let i = 0; i < 20; i++) assert.equal((await api("/activity/me", { bearer: e.bearer })).status, 200); // 10 minutes of 30-s polls
+    assert.deepEqual(await everything(), all0, "polling /activity/me inserts nothing in any table");
   });
 
   test("an employee sees only their own active time", async () => {
@@ -300,6 +387,15 @@ describe("active time of the current shift (GET /activity/me activeTime)", () =>
     assert.equal(other.body.activeTime, null, "b has no shift; a's is never returned");
     const own = await api("/activity/me", { bearer: a.bearer });
     assert.ok(near(own.body.activeTime.activeMs, 20 * M));
+    // #14 b clocks in; a's device keeps reporting: b's card never carries a's report or intervals.
+    await attendance(b, [["CLOCK_IN", Date.now() - 10 * M]]);
+    await keepalive(a, Date.now() - 5 * M);
+    const bMe = await api("/activity/me", { bearer: b.bearer });
+    assert.equal(bMe.body.activeTime.activeMs, 0);
+    assert.equal(bMe.body.activeTime.deviceReportedAt, null, "a's keepalive is not b's");
+    assert.equal(bMe.body.liveStatus, "UNKNOWN");
+    assert.notEqual(bMe.body.activeTime.sessionId, own.body.activeTime.sessionId);
+    assert.ok((await api("/activity/me", { bearer: a.bearer })).body.activeTime.deviceReportedAt);
   });
 });
 

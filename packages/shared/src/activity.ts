@@ -266,6 +266,11 @@ export interface ActiveTimeSnapshot {
   observedUntil: string | null;
   /** Server clock when this was computed, so clients extrapolate without trusting their own clock. */
   serverTime: string;
+  /**
+   * When the server last received the device's "now" report (the desktop's one-minute keepalive), server
+   * clock; null when there is none to believe. Bounds the live extrapolation. Absent from older APIs.
+   */
+  deviceReportedAt?: string | null;
 }
 
 /**
@@ -287,14 +292,30 @@ export function activeTimeMs(intervals: { kind: ActivityKind; start: number; end
 /**
  * What to show now: the server total, plus — only while the server says ACTIVE right now — the
  * stretch since the last stored interval, measured on the server's clock (`elapsedMs` = time since the
- * response arrived, from a monotonic clock). Idle, break, unknown or clocked out: the server total as is.
- * The extrapolation is capped at the live-status staleness limit; the next refresh replaces it.
+ * response arrived). Idle, break, unknown or clocked out: the server total as is.
+ *
+ * The desktop uploads an ACTIVE interval only when it closes (app switch, idle, or 15 min in one app),
+ * but reports "ACTIVE now" every minute. So the count may run up to the device's last report plus the
+ * live-status staleness limit — never past it: a device that stops reporting (offline, asleep, quit)
+ * stops the count within LIVE_STATUS_STALE_MS, and the next refresh shows UNKNOWN at the server total.
+ * Without `deviceReportedAt` (older API) the extrapolation is capped at LIVE_STATUS_STALE_MS as before.
  */
 export function liveActiveMs(snap: ActiveTimeSnapshot, liveStatus: LiveStatus, liveSince: string | null, elapsedMs: number): number {
   if (!snap.open || liveStatus !== "ACTIVE" || !liveSince) return snap.activeMs;
   const base = Math.max(Date.parse(liveSince), snap.observedUntil ? Date.parse(snap.observedUntil) : -Infinity);
   const extra = Date.parse(snap.serverTime) - base + Math.max(0, elapsedMs);
-  return snap.activeMs + Math.min(Math.max(0, extra), LIVE_STATUS_STALE_MS);
+  const reported = snap.deviceReportedAt ? Date.parse(snap.deviceReportedAt) : NaN;
+  const cap = Number.isFinite(reported) ? Math.max(0, reported - base) + LIVE_STATUS_STALE_MS : LIVE_STATUS_STALE_MS;
+  return snap.activeMs + Math.min(Math.max(0, extra), cap);
+}
+
+/**
+ * Whether the latest session belongs on today's card (O-1): still open (a shift running past midnight
+ * stays current), or clocked in or out on `today` in the employee's time zone. A shift that ended on an
+ * earlier day is history: the card shows "No shift yet" until today's first clock-in.
+ */
+export function isTodaysSession(session: { clockInAt: string; clockOutAt: string | null }, today: string, timeZone: string): boolean {
+  return !session.clockOutAt || localDate(Date.parse(session.clockInAt), timeZone) === today || localDate(Date.parse(session.clockOutAt), timeZone) === today;
 }
 
 /** Local date helper re-exported for clients computing "today". */
