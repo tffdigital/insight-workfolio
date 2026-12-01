@@ -63,3 +63,20 @@ test("8. refresh / reconnect: a new snapshot replaces the old one (no double cou
   assert.equal(shown(before), "2m 35s");
   assert.equal(shown(after), "2m 35s");
 });
+
+test("B-1: with the device's one-minute keepalive the card keeps counting past +3 min between interval uploads", () => {
+  // Synced until 09:30; 12 min in one app since, not yet uploaded; the device reported ACTIVE at 09:41:30.
+  const s = status({
+    activeTime: { ...status().activeTime!, serverTime: "2026-12-01T09:42:00.000Z", deviceReportedAt: "2026-12-01T09:41:30.000Z" },
+  });
+  const at = (ms: number) => shown(renderToStaticMarkup(<ActiveTimeCard status={s} receivedAt={RECEIVED} now={RECEIVED + ms} />));
+  assert.equal(at(0), "14m 05s", "2m 05s synced + 12 min since the last interval (PR #4 showed 5m 05s here)");
+  assert.equal(at(25_000), "14m 30s", "still moving between polls");
+  // No more reports: it stops at the last report + 3 min (09:44:30 → +14m 30s) rather than inventing time.
+  assert.equal(at(3_600_000), "16m 35s");
+});
+
+test("B-1: an older API without deviceReportedAt keeps the PR #4 cap (+3 min), so a mixed deploy never over-counts", () => {
+  const s = status({ activeTime: { ...status().activeTime!, serverTime: "2026-12-01T09:42:00.000Z" } });
+  assert.equal(shown(renderToStaticMarkup(<ActiveTimeCard status={s} receivedAt={RECEIVED} now={RECEIVED} />)), "5m 05s");
+});
