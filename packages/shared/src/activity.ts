@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ActivityPeriodTotals, ActivityReportDay, ActivitySummaryResponse, ActivityTimelineItem, EmployeeRef, Paginated } from "./api.js";
-import { DEVICE_ACTIVITY_STATES } from "./attendance.js";
+import { DEVICE_ACTIVITY_STATES, LIVE_STATUS_STALE_MS, type LiveStatus } from "./attendance.js";
 import { DEVICE_SCREENSHOT_STATES } from "./screenshots.js";
 import { addDays, localDate, zonedToUtc } from "./timesheet.js";
 
@@ -251,6 +251,50 @@ export function summarizeActivity(intervals: ActivityIntervalRecord[], opts: { f
     applications: [...apps.values()].sort((a, b) => b.activeMs - a.activeMs),
     days: dayList,
   };
+}
+
+// ---- Active time of the current shift ------------------------------------------------------
+
+/** GET /activity/me `activeTime`: synced ACTIVE time of the employee's latest attendance session. */
+export interface ActiveTimeSnapshot {
+  sessionId: string;
+  /** false once clocked out: the total is final. */
+  open: boolean;
+  /** ACTIVE intervals (overlaps merged) inside clock-in..clock-out minus breaks. Idle is never counted. */
+  activeMs: number;
+  /** End of the latest stored ACTIVE interval of the session; null when none yet. */
+  observedUntil: string | null;
+  /** Server clock when this was computed, so clients extrapolate without trusting their own clock. */
+  serverTime: string;
+}
+
+/**
+ * Milliseconds of ACTIVE time inside `segments` (clocked-in, non-break; disjoint). ACTIVE intervals
+ * are merged first, so overlapping or duplicate records never count twice; IDLE is ignored.
+ */
+export function activeTimeMs(intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number {
+  const merged: [number, number][] = [];
+  for (const i of intervals.filter((x) => x.kind === "ACTIVE" && x.end > x.start).sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    if (last && i.start <= last[1]) last[1] = Math.max(last[1], i.end);
+    else merged.push([i.start, i.end]);
+  }
+  let ms = 0;
+  for (const [s, e] of merged) for (const g of segments) ms += Math.max(0, Math.min(e, g.end) - Math.max(s, g.start));
+  return ms;
+}
+
+/**
+ * What to show now: the server total, plus — only while the server says ACTIVE right now — the
+ * stretch since the last stored interval, measured on the server's clock (`elapsedMs` = time since the
+ * response arrived, from a monotonic clock). Idle, break, unknown or clocked out: the server total as is.
+ * The extrapolation is capped at the live-status staleness limit; the next refresh replaces it.
+ */
+export function liveActiveMs(snap: ActiveTimeSnapshot, liveStatus: LiveStatus, liveSince: string | null, elapsedMs: number): number {
+  if (!snap.open || liveStatus !== "ACTIVE" || !liveSince) return snap.activeMs;
+  const base = Math.max(Date.parse(liveSince), snap.observedUntil ? Date.parse(snap.observedUntil) : -Infinity);
+  const extra = Date.parse(snap.serverTime) - base + Math.max(0, elapsedMs);
+  return snap.activeMs + Math.min(Math.max(0, extra), LIVE_STATUS_STALE_MS);
 }
 
 /** Local date helper re-exported for clients computing "today". */

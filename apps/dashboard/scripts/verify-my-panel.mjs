@@ -202,6 +202,35 @@ try {
   check("dashboard: no productivity score or ranking", !/score|rank/i.test(t));
   await shot("my-dashboard.png");
 
+  // ---- Active Time card (third card): server value, live while ACTIVE, paused when idle/on break ----------
+  const card = `document.querySelector('[data-testid="active-time"]')`;
+  const shownAt = () => js(`${card}?.textContent`);
+  const meActive = () => api("/activity/me", { bearer: ana.bearer }).then((r) => r.body.activeTime);
+  const sec = (txt) => { const m = /^(?:(\d+)h )?(\d+)m(?: (\d+)s)?$/.exec(txt ?? ""); return m ? (+(m[1] ?? 0) * 3600 + +m[2] * 60 + +(m[3] ?? 0)) : NaN; };
+  const labels = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => c.querySelector('p')?.textContent)`);
+  const tops = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => Math.round(c.getBoundingClientRect().top))`);
+  check("active time: five cards, Active Time third, one row at 1280 px", JSON.stringify(labels) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Shifts today", "Breaks today (completed shifts)"]) && new Set(tops).size === 1, `${JSON.stringify(labels)} ${JSON.stringify(tops)}`);
+  const first = await meActive();
+  check("active time: equals the API's activeTime (Code Editor 30 m + Mail 20 m; the 10 m idle excluded); paused while the device has not reported", Math.abs(first.activeMs - 50 * M) < 2000 && (await shownAt()) === "50m 00s" && (await js(`${card}.dataset.counting`)) === "false", `${first.activeMs} ${await shownAt()}`);
+  // The desktop uploads Mail up to 30 s ago and reports ACTIVE now; "online" makes the page refresh at once (reconnect path).
+  ok(await api("/activity/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [{ id: randomUUID(), kind: "ACTIVE", applicationIdentifier: "com.example.Mail", applicationName: "Mail", startedAt: iso(Date.now() - 40 * M), endedAt: iso(Date.now() - 30_000) }], current: { state: "ACTIVE", since: iso(Date.now() - 40 * M) } } }), "ana active now");
+  await js(`window.__noReload = 1; window.dispatchEvent(new Event("online"))`);
+  await waitFor(`${card}?.dataset.counting === "true"`, "card counting after refresh");
+  const a1 = sec(await shownAt());
+  await new Promise((r) => setTimeout(r, 3200));
+  const a2 = sec(await shownAt());
+  const live = await meActive();
+  check("active time: WORKING → counts up every second without a page reload, from the server total", a2 - a1 >= 2 && a2 - a1 <= 4 && a1 * 1000 >= live.activeMs && (await js(`window.__noReload`)) === 1, `${a1}s → ${a2}s; server ${live.activeMs} ms`);
+  await shot("my-dashboard-active-time.png");
+  // The desktop reports IDLE (inactivity). The card pauses at the server total.
+  ok(await api("/activity/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "IDLE", since: iso(Date.now() - 20_000) } } }), "ana idle");
+  await js(`window.dispatchEvent(new Event("online"))`);
+  await waitFor(`${card}?.dataset.counting === "false"`, "card paused after idle");
+  const p1 = await shownAt();
+  await new Promise((r) => setTimeout(r, 2200));
+  const idleNow = await meActive();
+  check("active time: IDLE → paused at the server total, no increments", p1 === (await shownAt()) && sec(p1) === Math.floor(idleNow.activeMs / 1000) && /idle/.test(await text()), `${p1} vs ${idleNow.activeMs} ms`);
+
   await go("/my/attendance");
   await js(setReact(`document.querySelector('main input[type=date]')`, yesterday));
   await waitFor(`document.querySelector("main input[type=date]").value === ${JSON.stringify(yesterday)}`, "range start set to yesterday");

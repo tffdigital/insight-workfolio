@@ -167,15 +167,17 @@ export interface StatCardProps {
   href?: string;
   /** Colours the value (status meaning; the label still names it, so colour is never the only signal). */
   tone?: Exclude<Tone, "neutral">;
+  /** Small decorative icon after the label. */
+  icon?: ReactNode;
 }
 
 const VALUE_TONE: Record<Exclude<Tone, "neutral">, string> = { success: "text-success", warning: "text-warning", danger: "text-danger", info: "text-info" };
 
-export function StatCard({ label, value, hint, reason, href, tone }: StatCardProps) {
+export function StatCard({ label, value, hint, reason, href, tone, icon }: StatCardProps) {
   const missing = value === null || value === undefined;
   const body = (
     <>
-      <p className="text-xs font-medium text-muted">{label}</p>
+      <p className="flex items-center justify-between gap-2 text-xs font-medium text-muted">{label}{icon}</p>
       <p className={cx("mt-0.5 text-xl font-semibold tabular-nums", !missing && tone && VALUE_TONE[tone])}>{missing ? <span aria-label="Not available">—</span> : value}</p>
       {missing && reason ? <p className="mt-0.5 text-xs text-muted">{reason}</p> : hint && <p className="mt-0.5 text-xs text-muted">{hint}</p>}
     </>
