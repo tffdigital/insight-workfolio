@@ -82,6 +82,7 @@ API integration: **544 / 550 pass**; 6 failures are pre-existing and time-of-day
 | P7-09 | Performance: overview with 200 employees < 1 s | 7 | W4-E2E | Complete | N/A | Pass | Pass | Pass | Done | overview p95 97 ms, page 643 ms @200 employees |
 | P7-10 | RBAC / security review of all new routes | 7 | W4-SECURITY | Complete | Pass | Pass | Pass | Pass | Done | 1 fix: self-approval via on-behalf correction |
 | P7-11 | Pre-existing time-of-day test failures | 7 | W4-E2E | Complete | Pass | Pass | Pass | N/A | Done | Deterministic seeding; verified at shifted clocks |
+| SEN-01–03 | Automated shift email notifications (clock-in / clock-out / missed clock-out reminders) | — | Lead + 4 subagents | Complete | Pass | Pass | Pending | Pending | In Progress | Branch `feature/shift-email-notifications` (uncommitted, base main f5fdfcd); migration 0037; `docs/features/AUTOMATED-SHIFT-EMAIL-NOTIFICATIONS.md`; not merged/deployed; owner-approved timing 10/10/10 min (2026-12-01); deferred: partial leave, admin/HR recipients, 2 h clock-in cut-off |
 | P8-01 | Deployment, migration, rollback and smoke-test documentation | 8 | W4-RELEASE-DOCS | Complete | N/A | Pass | N/A | N/A | Done | docs/status/PRODUCTION-READINESS.md + deploy record template |
 | P8-02 | Production deployment | 8 | Owner | Pending | N/A | N/A | N/A | N/A | Blocked | Requires explicit owner approval |
 

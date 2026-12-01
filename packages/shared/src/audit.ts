@@ -43,6 +43,8 @@ export const ACCOUNT_AUDIT_ACTIONS = [
   "SHIFT_REMOVED",
   // The server clocked an employee out at their shift deadline (actor NULL). Sign-in sessions are untouched.
   "AUTO_CLOCK_OUT",
+  // Shift email reminder switches changed (metadata = the new switches).
+  "SHIFT_NOTIFICATION_SETTINGS_UPDATED",
 ] as const;
 export type AccountAuditAction = (typeof ACCOUNT_AUDIT_ACTIONS)[number];
 export const ACCOUNT_AUDIT_RESOURCES = ["ACCOUNT", "SESSION", "DEVICE", "SETUP_LINK"] as const;

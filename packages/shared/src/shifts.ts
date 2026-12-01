@@ -53,9 +53,9 @@ export interface ShiftOccurrence {
 }
 
 /** The occurrence starting on local date `date` (an overnight shift ends the next day). */
-type ShiftTimes = Pick<ShiftSettings, "startTime" | "endTime" | "timezone" | "graceMinutes" | "workdays">;
+export type ShiftTimes = Pick<ShiftSettings, "startTime" | "endTime" | "timezone" | "graceMinutes" | "workdays">;
 
-function occurrenceOn(s: ShiftTimes, date: string): ShiftOccurrence {
+export function occurrenceOn(s: ShiftTimes, date: string): ShiftOccurrence {
   const start = wallToUtc(`${date}T${s.startTime}`, s.timezone);
   const end = wallToUtc(`${isOvernight(s) ? addDays(date, 1) : date}T${s.endTime}`, s.timezone);
   return { date, workday: s.workdays.includes(String(isoWeekday(date))), startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(), deadlineAt: new Date(end + s.graceMinutes * 60_000).toISOString() };

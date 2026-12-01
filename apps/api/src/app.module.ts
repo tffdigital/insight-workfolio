@@ -64,6 +64,9 @@ import { ScheduleService } from "./schedule/schedule.service.js";
 import { AutoClockOutService } from "./shifts/auto-clock-out.service.js";
 import { EmployeeShiftController, ShiftOverviewController } from "./shifts/shifts.controller.js";
 import { ShiftsService } from "./shifts/shifts.service.js";
+import { ShiftNotificationsController } from "./shifts/shift-notifications.controller.js";
+import { ShiftNotificationsService } from "./shifts/shift-notifications.service.js";
+import { ShiftRemindersService } from "./shifts/shift-reminders.service.js";
 import { MonitoringSettingsController } from "./settings/monitoring-settings.controller.js";
 import { MonitoringSettingsService } from "./settings/monitoring-settings.service.js";
 import { EmployeeTrackingController, EmployeeTrackingService } from "./settings/employee-tracking.controller.js";
@@ -119,7 +122,7 @@ import { NotificationRulesService } from "./notifications/notification-rules.ser
     }),
     DatabaseModule,
   ],
-  controllers: [AlertsController, HealthController, AuthController, EmployeesController, DevicesController, AttendanceController, CorrectionsController, ActivityController, MonitoringSettingsController, ScreenshotsController, ScreenshotSettingsController, TimelapseController, LeaveController, HolidaysController, TeamsController, ProjectsController, TaskTimeController, ReportsController, WebsitesController, RolesController, AuditController, ScheduleSettingsController, DailyAttendanceController, EmployeeTrackingController, GoogleDriveOAuthController, OneDriveController, DesktopUpdatesController, NotificationsController, AnomaliesController, EmployeeAnalyticsController, SummaryReportController, OverviewController, TeamTimelineController, EmployeeShiftController, ShiftOverviewController],
+  controllers: [AlertsController, HealthController, AuthController, EmployeesController, DevicesController, AttendanceController, CorrectionsController, ActivityController, MonitoringSettingsController, ScreenshotsController, ScreenshotSettingsController, TimelapseController, LeaveController, HolidaysController, TeamsController, ProjectsController, TaskTimeController, ReportsController, WebsitesController, RolesController, AuditController, ScheduleSettingsController, DailyAttendanceController, EmployeeTrackingController, GoogleDriveOAuthController, OneDriveController, DesktopUpdatesController, NotificationsController, AnomaliesController, EmployeeAnalyticsController, SummaryReportController, OverviewController, TeamTimelineController, EmployeeShiftController, ShiftOverviewController, ShiftNotificationsController],
   providers: [
     AlertsService,
     ActivityAppsService,
@@ -145,6 +148,8 @@ import { NotificationRulesService } from "./notifications/notification-rules.ser
     ScheduleService,
     AutoClockOutService,
     ShiftsService,
+    ShiftNotificationsService,
+    ShiftRemindersService,
     screenshotStorageProvider,
     ScreenshotSettingsService,
     ScreenshotsService,
