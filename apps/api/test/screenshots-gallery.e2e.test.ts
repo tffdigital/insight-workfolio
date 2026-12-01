@@ -97,6 +97,18 @@ function shot(at: number, payload = 2000) {
 type Shot = ReturnType<typeof shot>;
 const register = (e: Emp, s: Shot) => api("/screenshots/register", { method: "POST", bearer: e.bearer, device: e.device, body: { id: s.id, sentAt: iso(Date.now()), ...s.meta } }, e.root);
 const upload = (e: Emp, s: Shot) => api(`/screenshots/${s.id}/content`, { method: "PUT", bearer: e.bearer, device: e.device, raw: s.bytes }, e.root);
+const CREDENTIAL_FAILURE = "Microsoft identity platform token request failed (HTTP 401)";
+const failCredentials = async (): Promise<never> => {
+  throw new StorageError(CREDENTIAL_FAILURE);
+};
+/** The client-visible error must not reveal credential details. path, requestId and timestamp are excluded from the
+ * pattern check: they hold random UUIDs that can contain "401" by chance (CI run 46602543052). The raw provider
+ * message must not appear anywhere in the body. */
+function assertHidesCredentials(r: Awaited<ReturnType<typeof api>>) {
+  assert.equal(typeof r.body, "object", r.text);
+  assert.doesNotMatch(JSON.stringify({ ...r.body, path: undefined, requestId: undefined, timestamp: undefined }), /401|token|identity/i, r.text);
+  assert.ok(!r.text.includes(CREDENTIAL_FAILURE), r.text);
+}
 /** Registers and uploads; returns the server id. */
 async function stored(e: Emp, at: number, database = db) {
   const s = shot(at, 2000 + (++seq % 500));
@@ -256,20 +268,25 @@ describe("cloud confirmation and reliability", () => {
     const stat = storage.stat.bind(storage);
     const s = shot(ago(80));
     await register(a, s);
-    storage.stat = async (key: string) => ({ ...(await stat(key))!, quickXorHash: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
-    assert.equal((await upload(a, s)).status, 502, "provider hash differs: not complete");
     const status = async () => (await db.execute({ sql: "SELECT upload_status FROM screenshots WHERE idempotency_key = ?", args: [s.id] })).rows[0]!.upload_status;
-    assert.equal(await status(), "REGISTERED");
-    storage.stat = stat;
+    // Stubs are restored in `finally` so a failed assertion never leaks into later tests.
+    storage.stat = async (key: string) => ({ ...(await stat(key))!, quickXorHash: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
+    try {
+      assert.equal((await upload(a, s)).status, 502, "provider hash differs: not complete");
+      assert.equal(await status(), "REGISTERED");
+    } finally {
+      storage.stat = stat;
+    }
 
     const put = storage.put.bind(storage);
-    storage.put = async () => {
-      throw new StorageError("Microsoft identity platform token request failed (HTTP 401)");
-    };
-    const denied = await upload(a, s);
-    assert.equal(denied.status, 502);
-    assert.doesNotMatch(denied.text, /401|token|identity/, "credential details stay on the server");
-    storage.put = put;
+    storage.put = failCredentials;
+    try {
+      const denied = await upload(a, s);
+      assert.equal(denied.status, 502);
+      assertHidesCredentials(denied);
+    } finally {
+      storage.put = put;
+    }
     assert.equal((await upload(a, s)).status, 200, "retry succeeds once credentials work");
     assert.equal(await status(), "STORED");
 
@@ -278,6 +295,24 @@ describe("cloud confirmation and reliability", () => {
     await register(a, t);
     const [u1, u2] = await Promise.all([upload(a, t), upload(a, t)]);
     assert.deepEqual([u1.body.status, u2.body.status], ["STORED", "STORED"]);
+  });
+
+  test("the credential-leak check is not fooled by a random id in the response path containing 401", async () => {
+    const a = await ready();
+    const storage = app.get(SCREENSHOT_STORAGE);
+    const s = { ...shot(ago(85)), id: "7aad4baa-bdab-4016-8d23-70bf86c17512" }; // the CI run's id: "...-4016-..." contains 401
+    assert.equal((await register(a, s)).body.status, "REGISTERED");
+    const put = storage.put.bind(storage);
+    storage.put = failCredentials;
+    try {
+      const denied = await upload(a, s);
+      assert.equal(denied.status, 502);
+      assert.match(denied.text, /401/, "the old whole-body regex would have false-failed here");
+      assertHidesCredentials(denied);
+    } finally {
+      storage.put = put;
+    }
+    assert.equal((await upload(a, s)).status, 200, "stub restored: retry succeeds");
   });
 
   test("an interrupted upload leaves the screenshot registered and a later upload completes it", async () => {
@@ -337,16 +372,19 @@ describe("retention runs", () => {
       if (key === old2.key) throw new StorageError("Microsoft Graph delete failed (HTTP 503)");
       return del(key);
     };
-    const run1 = await api("/screenshots/retention/run", { method: "POST", cookie: admin, body: { confirm: true } });
-    assert.equal(run1.status, 200, run1.text);
-    assert.equal(run1.body.failed, 1);
     const st = async (id: string) => (await db.execute({ sql: "SELECT upload_status, deleted_by FROM screenshots WHERE id = ?", args: [id] })).rows[0]!;
-    assert.deepEqual([(await st(old1.id)).upload_status, (await st(old2.id)).upload_status, (await st(unuploaded.id)).upload_status], ["DELETED", "STORED", "DELETED"]);
-    assert.equal((await st(old1.id)).deleted_by, adminId);
-    const [r1] = run1.body.runs;
-    assert.deepEqual([r1.deleted, r1.failed, r1.deletionMode, r1.triggeredBy.id], [2, 1, "LOCAL_DEV", adminId]);
+    try {
+      const run1 = await api("/screenshots/retention/run", { method: "POST", cookie: admin, body: { confirm: true } });
+      assert.equal(run1.status, 200, run1.text);
+      assert.equal(run1.body.failed, 1);
+      assert.deepEqual([(await st(old1.id)).upload_status, (await st(old2.id)).upload_status, (await st(unuploaded.id)).upload_status], ["DELETED", "STORED", "DELETED"]);
+      assert.equal((await st(old1.id)).deleted_by, adminId);
+      const [r1] = run1.body.runs;
+      assert.deepEqual([r1.deleted, r1.failed, r1.deletionMode, r1.triggeredBy.id], [2, 1, "LOCAL_DEV", adminId]);
+    } finally {
+      storage.delete = del;
+    }
 
-    storage.delete = del;
     const run2 = await api("/screenshots/retention/run", { method: "POST", cookie: admin, body: { confirm: true } });
     assert.deepEqual([run2.body.failed, run2.body.runs[0].deleted, (await st(old2.id)).upload_status], [0, 1, "DELETED"], "retried next run");
     assert.equal((await db.execute({ sql: "SELECT count(*) AS n FROM screenshots WHERE id IN (?, ?, ?)", args: [old1.id, old2.id, unuploaded.id] })).rows[0]!.n, 3, "metadata rows kept");
