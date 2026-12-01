@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { BadRequestException, ForbiddenException, Inject, Injectable, Logger } from "@nestjs/common";
 import { guardViolation, isUniqueViolation, type DatabaseClient, type InStatement } from "@workfolio/database";
 import {
+  activeTimeMs,
   addDays,
   deriveLiveStatus,
   todayIn,
   weekStart,
   zonedToUtc,
+  type ActiveTimeSnapshot,
   type ActivityAppTotal,
   type ActivityKind,
   type ActivityOverviewRow,
@@ -23,6 +25,7 @@ import {
   type ActivityTimelineItem,
   type ActivityWarning,
   type AttendancePolicy,
+  type AttendanceSession,
   type ConsentRecord,
   type EmployeeRef,
   type Paginated,
@@ -64,6 +67,26 @@ export const appKey = (a: { applicationIdentifier: string | null; applicationNam
 type Split = Record<ApplicationCategory, number>;
 const emptySplit = (): Split => ({ PRODUCTIVE: 0, NEUTRAL: 0, UNPRODUCTIVE: 0, UNCLASSIFIED: 0 });
 
+/** Active time of a session: its ACTIVE intervals clipped to clock-in..clock-out (now if open) minus breaks. */
+function activeTimeOf(session: AttendanceSession, rows: Record<string, unknown>[], now: number): ActiveTimeSnapshot {
+  const segments: { start: number; end: number }[] = [];
+  let cursor = Date.parse(session.clockInAt);
+  for (const b of [...session.breaks].sort((x, y) => x.startedAt.localeCompare(y.startedAt))) {
+    segments.push({ start: cursor, end: Date.parse(b.startedAt) });
+    cursor = b.endedAt ? Date.parse(b.endedAt) : Infinity;
+  }
+  segments.push({ start: cursor, end: session.clockOutAt ? Date.parse(session.clockOutAt) : now });
+  const intervals = rows.map((r) => ({ kind: "ACTIVE" as const, start: Date.parse(String(r.started_at)), end: Date.parse(String(r.ended_at)) }));
+  const until = Math.max(...intervals.map((i) => i.end));
+  return {
+    sessionId: session.id,
+    open: !session.clockOutAt,
+    activeMs: activeTimeMs(intervals, segments),
+    observedUntil: intervals.length ? iso(until) : null,
+    serverTime: iso(now),
+  };
+}
+
 /**
  * Activity intervals uploaded by the desktop agent. Accepted only from the employee's active
  * device, only while monitoring was enabled and the then-required notice had been acknowledged,
@@ -85,7 +108,7 @@ export class ActivityService {
   async status(employee: EmployeeRef): Promise<ActivityStatusResponse> {
     const settings = await this.settings.current();
     const today = todayIn(employee.timezone);
-    const [notice, [consent, session, last, latest, device], totals, policy] = await Promise.all([
+    const [notice, [consent, session, last, latest, device, active], totals, policy] = await Promise.all([
       this.settings.notice(settings.noticeVersion),
       this.db.batch(
         [
@@ -105,6 +128,13 @@ export class ActivityService {
           { sql: "SELECT max(received_at) AS at FROM activity_intervals WHERE employee_id = ?", args: [employee.id] },
           { sql: `SELECT ${SESSION_COLUMNS} FROM attendance_sessions s WHERE s.employee_id = ? ORDER BY s.clock_in_at DESC LIMIT 1`, args: [employee.id] },
           { sql: `SELECT ${DEVICE_LIVE_COLUMNS} FROM devices WHERE employee_id = ? AND revoked_at IS NULL`, args: [employee.id] },
+          {
+            // ACTIVE intervals of the latest session (the Active Time card). Scoped to this employee twice over.
+            sql: `SELECT started_at, ended_at FROM activity_intervals
+                  WHERE employee_id = ? AND kind = 'ACTIVE'
+                    AND attendance_session_id = (SELECT id FROM attendance_sessions WHERE employee_id = ? ORDER BY clock_in_at DESC LIMIT 1)`,
+            args: [employee.id, employee.id],
+          },
         ],
         "read",
       ),
@@ -113,14 +143,16 @@ export class ActivityService {
     ]);
     const s = session!.rows[0];
     const [latestSession = null] = await withBreaks(this.db, latest!.rows);
+    const now = Date.now();
     return {
       // Monitoring off or the notice in force not acknowledged: the device's last report is not shown.
-      ...deriveLiveStatus(latestSession, settings.enabled && consent!.rows[0] ? activityReport(device!.rows[0]) : null),
+      ...deriveLiveStatus(latestSession, settings.enabled && consent!.rows[0] ? activityReport(device!.rows[0]) : null, now),
       policy,
       notice,
       consent: { noticeVersion: settings.noticeVersion, acknowledgedAt: str(consent!.rows[0]?.acknowledged_at) },
       today: { date: today, activeMs: totals.activeMs, idleMs: totals.idleMs },
       currentSession: s ? { sessionId: String(s.id), activeMs: Number(s.active) * 1000, idleMs: Number(s.idle) * 1000 } : null,
+      activeTime: latestSession ? activeTimeOf(latestSession, active!.rows, now) : null,
       lastReceivedAt: str(last!.rows[0]?.at),
     };
   }

@@ -1,5 +1,5 @@
 import type { PlatformRole, Role } from "./roles.js";
-import type { ActivityAppTotal, ActivityKind, MonitoringNotice, MonitoringPolicy, MonitoringSettings } from "./activity.js";
+import type { ActivityAppTotal, ActivityKind, ActiveTimeSnapshot, MonitoringNotice, MonitoringPolicy, MonitoringSettings } from "./activity.js";
 import type { AttendanceEventType, AttendanceState, LiveStatus } from "./attendance.js";
 import type { CorrectionStatus, CorrectionType } from "./corrections.js";
 import type { ScreenshotFeatureState, ScreenshotStorageProvider } from "./screenshots.js";
@@ -370,6 +370,8 @@ export interface ActivityStatusResponse {
   /** Synced totals for today (employee's time zone) and for the latest attendance session. */
   today: { date: string; activeMs: number; idleMs: number };
   currentSession: { sessionId: string; activeMs: number; idleMs: number } | null;
+  /** Active time of the latest attendance session (the "Active Time" card); null before the first clock-in. */
+  activeTime: ActiveTimeSnapshot | null;
   lastReceivedAt: string | null;
   /** The caller's status now (deriveLiveStatus). */
   liveStatus: LiveStatus;

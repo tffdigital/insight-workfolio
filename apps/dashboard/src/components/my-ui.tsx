@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { Employee } from "@workfolio/shared";
 import { useAuth } from "@/components/auth-provider";
 import { api, ApiRequestError, errorMessage } from "@/lib/api";
+import { pollWhileVisible } from "@/lib/poll";
 import { Notice, secondaryButtonClass } from "@/components/ui";
 
 /**
@@ -40,6 +41,32 @@ export function useApi<T>(path: string | null, get: (path: string) => Promise<T>
     void run();
   }, [run]);
   return { load, reload: run };
+}
+
+/**
+ * useApi, refreshed every `everyMs` while the tab is visible (and at once when it is shown again).
+ * A failed refresh keeps the last data (a network blip does not blank the page); the next one recovers.
+ */
+export function usePolledApi<T>(path: string, everyMs: number) {
+  const [load, setLoad] = useState<Load<T>>({ state: "loading" });
+  const [retry, setRetry] = useState(0);
+  useEffect(
+    () =>
+      pollWhileVisible(
+        () => api<T>(path),
+        (data) => setLoad({ state: "ready", data, at: Date.now() }),
+        (err) => setLoad((l) => (l.state === "ready" ? l : { state: "error", message: errorMessage(err), status: err instanceof ApiRequestError ? err.status : undefined })),
+        everyMs,
+      ),
+    [path, everyMs, retry],
+  );
+  useEffect(() => {
+    // Back online after a network loss: refresh now rather than at the next tick.
+    const again = () => setRetry((n) => n + 1);
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, []);
+  return { load, reload: () => setRetry((n) => n + 1) };
 }
 
 /** Same component as the kit's (breadcrumbs optional); kept here for existing imports. */

@@ -224,3 +224,86 @@ describe("authorization", () => {
     assert.equal((await api("/activity/sync", { method: "POST", cookie: admin, body: {} })).status, 400);
   });
 });
+
+describe("active time of the current shift (GET /activity/me activeTime)", () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 2_000;
+  const timelineActive = async (e: Emp, from: number) => {
+    const tl = await api(`/activity/timeline?from=${localDate(from, TZ)}&to=${localDate(Date.now(), TZ)}&pageSize=200`, { bearer: e.bearer });
+    return tl.body.items.filter((i: { kind: string }) => i.kind === "ACTIVE").reduce((n: number, i: { startedAt: string; endedAt: string }) => n + Date.parse(i.endedAt) - Date.parse(i.startedAt), 0);
+  };
+
+  test("working, idle, break, duplicates: only ACTIVE inside clocked-in non-break time; matches the timeline", async () => {
+    const e = await employee();
+    const t = Date.now() - 3 * H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 60 * M], ["BREAK_END", t + 90 * M]]);
+    const batch = [
+      interval({ start: t, end: t + 30 * M }),
+      interval({ kind: "IDLE", start: t + 30 * M, end: t + 40 * M }), // inactivity
+      interval({ start: t + 40 * M, end: t + 60 * M }),
+      interval({ start: t + 65 * M, end: t + 80 * M }), // during the break: refused at upload
+      interval({ start: t + 90 * M, end: t + 120 * M }),
+      interval({ kind: "IDLE", start: t + 120 * M, end: t + 125 * M }),
+      interval({ start: t + 125 * M, end: t + 150 * M }),
+    ];
+    assert.deepEqual(statuses(await upload(e, batch)), ["ACCEPTED", "ACCEPTED", "ACCEPTED", "REJECTED", "ACCEPTED", "ACCEPTED", "ACCEPTED"]);
+    assert.deepEqual(statuses(await upload(e, batch)), ["DUPLICATE", "DUPLICATE", "DUPLICATE", "REJECTED", "DUPLICATE", "DUPLICATE", "DUPLICATE"], "retry of the whole batch");
+    // Working right now (reported with the upload, as the desktop does).
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(t + 150 * M) } } });
+
+    const me = await api("/activity/me", { bearer: e.bearer });
+    const at = me.body.activeTime;
+    assert.equal(at.open, true);
+    assert.ok(near(at.activeMs, (30 + 20 + 30 + 25) * M), `activeMs ${at.activeMs}`);
+    assert.ok(near(Date.parse(at.observedUntil), t + 150 * M));
+    assert.ok(Math.abs(Date.parse(at.serverTime) - Date.now()) < 5_000);
+    assert.equal(at.sessionId, me.body.currentSession.sessionId);
+    assert.equal(me.body.liveStatus, "ACTIVE");
+    assert.ok(near(at.activeMs, await timelineActive(e, t)), "same total as the stored timeline");
+
+    // Now idle → the device reports IDLE: the live state pauses; the stored total does not move.
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "windows", intervals: [], current: { state: "IDLE", since: iso(Date.now() - 2 * M) } } });
+    const idle = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(idle.body.liveStatus, "IDLE");
+    assert.equal(idle.body.activeTime.activeMs, at.activeMs);
+  });
+
+  test("clock-out stops it: the total is final and closed", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 50 * M }), interval({ kind: "IDLE", start: t + 50 * M, end: t + 60 * M })]);
+    await attendance(e, [["CLOCK_OUT", t + 60 * M]]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(me.body.liveStatus, "NOT_CLOCKED_IN");
+    assert.equal(me.body.activeTime.open, false);
+    assert.ok(near(me.body.activeTime.activeMs, 50 * M));
+    assert.deepEqual(statuses(await upload(e, [interval({ start: t + 70 * M, end: t + 80 * M })])), ["REJECTED"], "nothing after clock-out");
+  });
+
+  test("a shift across local midnight counts as one shift", async () => {
+    const e = await employee();
+    let midnight = Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
+    if (Date.now() - midnight < 2 * H) midnight -= 24 * H;
+    await attendance(e, [["CLOCK_IN", midnight - H], ["CLOCK_OUT", midnight + H]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: midnight - H, end: midnight - 1 }), interval({ start: midnight - 1, end: midnight + H })])), ["ACCEPTED", "ACCEPTED"]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(near(me.body.activeTime.activeMs, 2 * H), `${me.body.activeTime.activeMs}`);
+  });
+
+  test("an employee sees only their own active time", async () => {
+    const a = await employee();
+    const b = await employee();
+    await attendance(a, [["CLOCK_IN", Date.now() - H]]);
+    await upload(a, [interval({ start: Date.now() - 30 * M, end: Date.now() - 10 * M })]);
+    const other = await api(`/activity/me?employeeId=${a.id}`, { bearer: b.bearer });
+    assert.equal(other.status, 200);
+    assert.equal(other.body.activeTime, null, "b has no shift; a's is never returned");
+    const own = await api("/activity/me", { bearer: a.bearer });
+    assert.ok(near(own.body.activeTime.activeMs, 20 * M));
+  });
+});
+
+/** UTC instant of local midnight starting `date` in TZ. */
+function zonedMidnight(date: string) {
+  return new Date(Date.parse(`${date}T00:00:00+05:30`)).toISOString();
+}

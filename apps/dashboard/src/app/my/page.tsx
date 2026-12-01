@@ -23,7 +23,8 @@ import {
 import { apiBlob } from "@/lib/api";
 import { Card } from "@/components/ui";
 import { EmptyState, PageHeader, StatCard } from "@/components/kit";
-import { UpdatedAt, dayLabel, timeIn, useApi, useMe } from "@/components/my-ui";
+import { UpdatedAt, dayLabel, timeIn, useApi, useMe, usePolledApi } from "@/components/my-ui";
+import { ActiveTimeCard } from "./_components/active-time";
 import { CategoryTotals } from "./_components/categories";
 import { DesktopDownloads } from "./_components/desktop-downloads";
 import { LiveStatusLine } from "./_components/live-status";
@@ -32,6 +33,8 @@ import { AutoClockOutNotice, MyShiftCard } from "./_components/my-shift";
 import { Loaded } from "./_components/states";
 
 const STATE_LABEL: Record<AttendanceCurrent["state"], string> = { CLOCKED_IN: "Clocked in", ON_BREAK: "On a break", CLOCKED_OUT: "Clocked out" };
+/** /activity/me refresh: the desktop uploads every minute, so 30 s shows a change within about a minute. */
+const STATUS_REFRESH_MS = 30_000;
 const more = (href: string, label: string) => <Link href={href} className="text-sm text-brand hover:underline">{label}</Link>;
 
 /** Personal overview: today's records only, read from the employee's own endpoints. No scores. */
@@ -40,7 +43,7 @@ export default function MyDashboard() {
   const today = todayIn(me.timezone);
   const day = `from=${today}&to=${today}`;
   const current = useApi<AttendanceCurrent>("/attendance/current");
-  const status = useApi<ActivityStatusResponse>("/activity/me");
+  const status = usePolledApi<ActivityStatusResponse>("/activity/me", STATUS_REFRESH_MS);
   const sheet = useApi<TimesheetResponse>(`/attendance/timesheet?${day}`);
   const activity = useApi<CategorizedActivitySummary>(`/activity/summary?${day}`);
   const websites = useApi<WebsiteUsageResponse>(`/websites/me/usage?${day}`);
@@ -72,7 +75,7 @@ export default function MyDashboard() {
         )}
       </section>
 
-      <section aria-label="Today" className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <section aria-label="Today" className="mb-6 grid grid-cols-1 gap-3 min-[400px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
         <Loaded load={current.load} reload={current.reload} label="attendance">
           {(c) => {
             const open = c.session?.status === "OPEN" ? c.session : null;
@@ -84,6 +87,9 @@ export default function MyDashboard() {
               </>
             );
           }}
+        </Loaded>
+        <Loaded load={status.load} reload={status.reload} label="active time">
+          {(s) => <ActiveTimeCard status={s} receivedAt={status.load.state === "ready" ? status.load.at : 0} />}
         </Loaded>
         <Loaded load={sheet.load} label="today's timesheet">
           {(s) => {
