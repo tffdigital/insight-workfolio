@@ -209,7 +209,7 @@ try {
   const sec = (txt) => { const m = /^(?:(\d+)h )?(\d+)m(?: (\d+)s)?$/.exec(txt ?? ""); return m ? (+(m[1] ?? 0) * 3600 + +m[2] * 60 + +(m[3] ?? 0)) : NaN; };
   const labels = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => c.querySelector('p')?.textContent)`);
   const tops = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => Math.round(c.getBoundingClientRect().top))`);
-  check("active time: five cards, Active Time third, one row at 1280 px", JSON.stringify(labels) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Shifts today", "Breaks today (completed shifts)"]) && new Set(tops).size === 1, `${JSON.stringify(labels)} ${JSON.stringify(tops)}`);
+  check("active time: five cards (Attendance, Current shift, Active Time, Idle Time, Breaks today), one row at 1280 px", JSON.stringify(labels) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Idle Time", "Breaks today (completed shifts)"]) && new Set(tops).size === 1, `${JSON.stringify(labels)} ${JSON.stringify(tops)}`);
   const first = await meActive();
   check("active time: equals the API's activeTime (Code Editor 30 m + Mail 20 m; the 10 m idle excluded); paused while the device has not reported", Math.abs(first.activeMs - 50 * M) < 2000 && (await shownAt()) === "50m 00s" && (await js(`${card}.dataset.counting`)) === "false", `${first.activeMs} ${await shownAt()}`);
   // The desktop uploads Mail up to 30 s ago and reports ACTIVE now; "online" makes the page refresh at once (reconnect path).
@@ -381,6 +381,49 @@ try {
   check("screenshots: self-view off → clear explanation, no list, no images", /has not enabled viewing your own screenshots/.test(await text()) && !(await js(`!!document.querySelector('ul[aria-label="My screenshots list"]')`)));
   await go("/my");
   check("dashboard: self-view off → recent screenshots replaced by an explanation", /not enabled by your organization/.test(await text()) && !(await js(`!!document.querySelector('ul[aria-label="Recent screenshots"]')`)));
+
+  // ---- Idle Time + Breaks (Feature 02; self-view off, so no thumbnail views are audited): values match the API, live break, net of breaks, reload --------------
+  const cardOf = (label) => js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].find((c) => c.querySelector('p')?.textContent === ${JSON.stringify(label)})?.innerText ?? null`);
+  const tid = (id) => js(`document.querySelector('[data-testid="${id}"]')?.textContent ?? null`);
+  const fmt = (ms) => `${Math.floor(ms / 3_600_000)}h ${String(Math.floor((ms % 3_600_000) / M)).padStart(2, "0")}m`;
+  const meIdle = (await api("/activity/me", { bearer: ana.bearer })).body;
+  check("idle time: API idleTime = the stored 10 m IDLE (ACTIVE excluded); card shows it and is live while IDLE", Math.abs(meIdle.idleTime.idleMs - 10 * M) < 2000 && (await tid("idle-time")) === "0h 10m" && (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "true" && /Idle now/.test(await cardOf("Idle Time")), `${meIdle.idleTime.idleMs} ${await tid("idle-time")}`);
+  const sheetToday = (await api(`/attendance/timesheet?from=${localDate(Date.now(), "UTC")}&to=${localDate(Date.now(), "UTC")}`, { bearer: ana.bearer })).body.days.find((d) => d.date === localDate(Date.now(), "UTC"));
+  check("breaks today (completed shifts): equals the timesheet's breakMs for today (open shift not counted)", (await cardOf("Breaks today (completed shifts)"))?.includes(fmt(sheetToday?.breakMs ?? 0)), `${sheetToday?.breakMs} ${await cardOf("Breaks today (completed shifts)")}`);
+  // The desktop starts a break 50 s ago; "online" refreshes /attendance/current at once.
+  ok(await api("/attendance/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "BREAK_START", occurredAt: iso(Date.now() - 50_000) }] } }), "ana break start");
+  await js(`window.__noReload = 1; window.dispatchEvent(new Event("online"))`);
+  await waitFor(`/On a break/.test(document.querySelector('section[aria-label="Today"]').innerText)`, "attendance on a break");
+  const net0 = await tid("current-shift");
+  const br0 = await tid("current-breaks");
+  await waitFor(`document.querySelector('[data-testid="current-breaks"]')?.textContent === "Breaks 0h 01m"`, "break grows past one minute without reload", 30_000);
+  check("current shift: running break grows live (0h 00m → 0h 01m) without reload while the net stays constant", br0 === "Breaks 0h 00m" && (await tid("current-shift")) === net0 && (await js(`window.__noReload`)) === 1, `${br0} → ${await tid("current-breaks")}; net ${net0} → ${await tid("current-shift")}`);
+  const cur = (await api("/attendance/current", { bearer: ana.bearer })).body;
+  const elapsed = Date.parse(cur.serverTime) - Date.parse(cur.session.clockInAt);
+  const brk = Date.parse(cur.serverTime) - Date.parse(cur.session.breaks[0].startedAt);
+  check("current shift: net = elapsed − break, matching /attendance/current", net0 === fmt(elapsed - brk) || (await tid("current-shift")) === fmt(elapsed - brk), `${net0} vs ${fmt(elapsed - brk)}`);
+  const onBreak = (await api("/activity/me", { bearer: ana.bearer })).body;
+  check("idle time: not live while on a break (API ON_BREAK; card paused at the stored total)", onBreak.liveStatus === "ON_BREAK" && (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "false" && (await tid("idle-time")) === fmt(onBreak.idleTime.idleMs), `${onBreak.liveStatus} ${await tid("idle-time")}`);
+  await go("/my");
+  await waitFor(`!!document.querySelector('[data-testid="current-breaks"]')`, "reloaded");
+  check("reload: same break, net and state from the API (On a break, Breaks 0h 01m, same net)", /On a break/.test(await cardOf("Attendance now")) && (await tid("current-breaks")) === "Breaks 0h 01m" && (await tid("current-shift")) === net0, `${await tid("current-breaks")} ${await tid("current-shift")}`);
+  ok(await api("/attendance/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "BREAK_END", occurredAt: iso(Date.now()) }] } }), "ana break end");
+  await js(`window.dispatchEvent(new Event("online"))`);
+  await waitFor(`/Clocked in/.test(document.querySelector('section[aria-label="Today"]').innerText)`, "attendance clocked in after the break");
+  check("break ends: the break total is kept (Breaks 0h 01m), Breaks today (completed shifts) unchanged", (await tid("current-breaks")) === "Breaks 0h 01m" && (await cardOf("Breaks today (completed shifts)"))?.includes(fmt(sheetToday?.breakMs ?? 0)), `${await tid("current-breaks")}`);
+  await shot("my-dashboard-kpis-1280.png");
+  for (const [w, h, cols] of [[768, 1024, 3], [390, 844, 1]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 2, mobile: w < 600 });
+    await go("/my");
+    await waitFor(`!!document.querySelector('[data-testid="idle-time"]')`, `kpis at ${w}`);
+    const lefts = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => Math.round(c.getBoundingClientRect().left))`);
+    const lbl = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => c.querySelector('p')?.textContent)`);
+    check(`responsive (${w} px): five KPI cards in order, ${cols} per row, no horizontal scroll`, JSON.stringify(lbl) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Idle Time", "Breaks today (completed shifts)"]) && new Set(lefts).size === cols && !(await js(`document.documentElement.scrollWidth > window.innerWidth + 1`)), `${JSON.stringify(lefts)}`);
+    await shot(`my-dashboard-kpis-${w}.png`);
+  }
+  await cdp("Emulation.clearDeviceMetricsOverride");
+  await go("/my");
+
   await policy(true);
 
   // ---- Responsive: phone width ---------------------------------------------------------------------

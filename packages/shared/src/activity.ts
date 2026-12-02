@@ -274,12 +274,12 @@ export interface ActiveTimeSnapshot {
 }
 
 /**
- * Milliseconds of ACTIVE time inside `segments` (clocked-in, non-break; disjoint). ACTIVE intervals
- * are merged first, so overlapping or duplicate records never count twice; IDLE is ignored.
+ * Milliseconds of `kind` time inside `segments` (disjoint). Intervals of that kind are merged first, so
+ * overlapping or duplicate records never count twice; other kinds are ignored.
  */
-export function activeTimeMs(intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number {
+export function kindTimeMs(kind: ActivityKind, intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number {
   const merged: [number, number][] = [];
-  for (const i of intervals.filter((x) => x.kind === "ACTIVE" && x.end > x.start).sort((a, b) => a.start - b.start)) {
+  for (const i of intervals.filter((x) => x.kind === kind && x.end > x.start).sort((a, b) => a.start - b.start)) {
     const last = merged[merged.length - 1];
     if (last && i.start <= last[1]) last[1] = Math.max(last[1], i.end);
     else merged.push([i.start, i.end]);
@@ -288,6 +288,10 @@ export function activeTimeMs(intervals: { kind: ActivityKind; start: number; end
   for (const [s, e] of merged) for (const g of segments) ms += Math.max(0, Math.min(e, g.end) - Math.max(s, g.start));
   return ms;
 }
+
+/** ACTIVE time inside `segments` (clocked-in, non-break; disjoint); IDLE is ignored. */
+export const activeTimeMs = (intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number =>
+  kindTimeMs("ACTIVE", intervals, segments);
 
 /**
  * What to show now: the server total, plus — only while the server says ACTIVE right now — the
@@ -316,6 +320,37 @@ export function liveActiveMs(snap: ActiveTimeSnapshot, liveStatus: LiveStatus, l
  */
 export function isTodaysSession(session: { clockInAt: string; clockOutAt: string | null }, today: string, timeZone: string): boolean {
   return !session.clockOutAt || localDate(Date.parse(session.clockInAt), timeZone) === today || localDate(Date.parse(session.clockOutAt), timeZone) === today;
+}
+
+// ---- Idle time of the local day -------------------------------------------------------------
+
+/** GET /activity/me `idleTime`: stored IDLE time of the employee's current local day. */
+export interface IdleTimeSnapshot {
+  /** The employee's local date (their time zone). */
+  date: string;
+  /** Local-day bounds as UTC instants: midnight to next midnight. */
+  dayStart: string;
+  dayEnd: string;
+  /** IDLE intervals (overlaps merged) clipped to the day and to clocked-in, non-break time. ACTIVE and breaks never count. */
+  idleMs: number;
+  /** End of the latest stored IDLE interval overlapping the day; null when none. */
+  observedUntil: string | null;
+  /** Server clock when this was computed. */
+  serverTime: string;
+}
+
+/**
+ * What to show now: the server total plus — only while the server says IDLE right now — the idle stretch
+ * since the last stored IDLE interval (and not before the day began), on the server's clock. The stretch up
+ * to `serverTime` is not capped: the server only reports IDLE from a fresh device report (deriveLiveStatus),
+ * and the desktop backdates idle by the threshold and uploads it in chunks of up to 15 min. Only the local
+ * seconds since the response arrived are capped (staleness limit), and never past the end of the day.
+ */
+export function liveIdleMs(snap: IdleTimeSnapshot, liveStatus: LiveStatus, liveSince: string | null, elapsedMs: number): number {
+  if (liveStatus !== "IDLE" || !liveSince) return snap.idleMs;
+  const base = Math.max(Date.parse(liveSince), Date.parse(snap.dayStart), snap.observedUntil ? Date.parse(snap.observedUntil) : -Infinity);
+  const now = Math.min(Date.parse(snap.serverTime) + Math.min(Math.max(0, elapsedMs), LIVE_STATUS_STALE_MS), Date.parse(snap.dayEnd));
+  return snap.idleMs + Math.max(0, now - base);
 }
 
 /** Local date helper re-exported for clients computing "today". */

@@ -14,6 +14,7 @@ const { AppModule } = await import("../dist/app.module.js");
 const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { hashPassword } = await import("../dist/auth/crypto.js");
+const { AuthService } = await import("../dist/auth/auth.service.js");
 const { DEFAULT_NOTICE_VERSION, localDate } = await import("@workfolio/shared");
 
 const ORIGIN = "http://localhost:3000";
@@ -77,6 +78,10 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
+  // Every request here comes from 127.0.0.1; the per-IP limits are covered in auth.e2e.test.ts.
+  const auth = app.get(AuthService);
+  auth.loginByIp.hit = () => true;
+  auth.setupByIp.hit = () => true;
   await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
   const r = await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } });
   admin = r.res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
@@ -403,3 +408,141 @@ describe("active time of the current shift (GET /activity/me activeTime)", () =>
 function zonedMidnight(date: string) {
   return new Date(Date.parse(`${date}T00:00:00+05:30`)).toISOString();
 }
+
+describe("idle time of the local day (GET /activity/me idleTime)", () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 2_000;
+  /** Expected idle: [s, e) clipped to today's local window (Asia/Kolkata) and to now. */
+  const today = () => {
+    const start = Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
+    return { start, end: start + 24 * H };
+  };
+  const inDay = (s: number, e: number) => Math.max(0, Math.min(e, Date.now()) - Math.max(s, today().start));
+  const me = async (e: Emp, q = "") => (await api(`/activity/me${q}`, { bearer: e.bearer })).body;
+  /** Stores an interval directly, bypassing upload rules (e.g. a lock-break IDLE synced late, overlapping a break). */
+  async function storeIdle(e: Emp, start: number, end: number) {
+    const s = (await db.execute({ sql: "SELECT id, device_id FROM attendance_sessions WHERE employee_id = ? ORDER BY clock_in_at DESC LIMIT 1", args: [e.id] })).rows[0]!;
+    await db.execute({
+      sql: `INSERT INTO activity_intervals (id, employee_id, device_id, attendance_session_id, kind, application_identifier, application_name, started_at, ended_at,
+              active_seconds, idle_seconds, source, device_started_at, received_at, idempotency_key) VALUES (?, ?, ?, ?, 'IDLE', NULL, NULL, ?, ?, 0, ?, 'DESKTOP_MACOS', ?, ?, ?)`,
+      args: [randomUUID(), e.id, s.device_id, s.id, iso(start), iso(end), Math.round((end - start) / 1000), iso(start), iso(Date.now()), randomUUID()],
+    });
+  }
+
+  test("zero when there is no idle: day window in the employee's time zone, observedUntil null", async () => {
+    const e = await employee();
+    const it = (await me(e)).idleTime;
+    assert.equal(it.idleMs, 0);
+    assert.equal(it.observedUntil, null);
+    assert.equal(it.date, localDate(Date.now(), TZ));
+    assert.equal(Date.parse(it.dayStart), today().start, "local midnight, Asia/Kolkata");
+    assert.equal(Date.parse(it.dayEnd), today().end);
+    assert.ok(Math.abs(Date.parse(it.serverTime) - Date.now()) < 5_000);
+  });
+
+  test("one completed IDLE interval counts; ACTIVE never does; activeTime unchanged", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: t, end: t + 30 * M }), interval({ kind: "IDLE", start: t + 30 * M, end: t + 45 * M }), interval({ start: t + 45 * M, end: t + 60 * M })])), ["ACCEPTED", "ACCEPTED", "ACCEPTED"]);
+    const body = await me(e);
+    assert.ok(near(body.idleTime.idleMs, inDay(t + 30 * M, t + 45 * M)), `idleMs ${body.idleTime.idleMs}`);
+    assert.ok(near(Date.parse(body.idleTime.observedUntil), t + 45 * M));
+    assert.ok(near(body.activeTime.activeMs, 45 * M), "activeTime unaffected by idle");
+  });
+
+  test("multiple IDLE intervals aggregate", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    const r = await upload(e, [
+      interval({ kind: "IDLE", start: t, end: t + 10 * M }),
+      interval({ start: t + 10 * M, end: t + 20 * M }),
+      interval({ kind: "IDLE", start: t + 20 * M, end: t + 25 * M }),
+      interval({ start: t + 25 * M, end: t + 60 * M }),
+      interval({ kind: "IDLE", start: t + 60 * M, end: t + 90 * M }),
+    ]);
+    assert.deepEqual(statuses(r), Array(5).fill("ACCEPTED"), r.text);
+    const body = await me(e);
+    const want = inDay(t, t + 10 * M) + inDay(t + 20 * M, t + 25 * M) + inDay(t + 60 * M, t + 90 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(near(body.activeTime.activeMs, 45 * M));
+  });
+
+  test("idle overlapping a break (lock break synced late) is excluded", async () => {
+    const e = await employee();
+    const t = Date.now() - 3 * H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 60 * M], ["BREAK_END", t + 90 * M]]);
+    await upload(e, [interval({ start: t, end: t + 45 * M })]); // gap: uploads are skew-corrected by a few ms
+    await storeIdle(e, t + 50 * M, t + 100 * M); // 10 min before, 30 min inside, 10 min after the break
+    const body = await me(e);
+    const want = inDay(t + 50 * M, t + 60 * M) + inDay(t + 90 * M, t + 100 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(near(body.activeTime.activeMs, 45 * M), "activeTime unchanged");
+  });
+
+  test("midnight: yesterday's portion of an overnight idle is excluded (non-UTC time zone)", async () => {
+    const e = await employee();
+    const midnight = today().start;
+    await attendance(e, [["CLOCK_IN", midnight - H]]);
+    await storeIdle(e, midnight - 30 * M, midnight + 30 * M);
+    const body = await me(e);
+    const want = Math.min(30 * M, Date.now() - midnight);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(body.idleTime.idleMs <= 30 * M, "the 30 min before midnight never count");
+    assert.equal(body.activeTime.activeMs, 0);
+  });
+
+  test("device reports IDLE now: liveStatus IDLE with liveSince; stored idleMs is not extrapolated by the server", async () => {
+    const e = await employee();
+    const t = Date.now() - H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 40 * M }), interval({ kind: "IDLE", start: t + 40 * M, end: t + 50 * M })]);
+    const since = t + 50 * M;
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "IDLE", since: iso(since) } } });
+    const body = await me(e);
+    assert.equal(body.liveStatus, "IDLE");
+    assert.ok(near(Date.parse(body.liveSince), since), `liveSince ${body.liveSince}`);
+    assert.ok(near(body.idleTime.idleMs, inDay(t + 40 * M, t + 50 * M)));
+    assert.ok(near(body.activeTime.activeMs, 40 * M));
+  });
+
+  test("idle before clock-in and after clock-out is excluded", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t], ["CLOCK_OUT", t + 30 * M]]);
+    await storeIdle(e, t - 20 * M, t + 10 * M); // 20 min before clock-in, 10 inside
+    await storeIdle(e, t + 20 * M, t + 50 * M); // 10 inside, 20 after clock-out
+    const body = await me(e);
+    const want = inDay(t, t + 10 * M) + inDay(t + 20 * M, t + 30 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+  });
+
+  test("an employee sees only their own idle time; ?employeeId= is ignored", async () => {
+    const a = await employee();
+    const b = await employee();
+    const t = Date.now() - H;
+    await attendance(a, [["CLOCK_IN", t]]);
+    await attendance(b, [["CLOCK_IN", t]]); // B is clocked in over A's idle window, so leaked rows would count
+    await upload(a, [interval({ kind: "IDLE", start: t, end: t + 20 * M })]);
+    const other = await me(b, `?employeeId=${a.id}`);
+    assert.equal(other.idleTime.idleMs, 0);
+    assert.equal(other.idleTime.observedUntil, null);
+    assert.equal(other.activeTime.activeMs, 0);
+    assert.ok(near((await me(a)).idleTime.idleMs, inDay(t, t + 20 * M)));
+  });
+});
+
+describe("GET /attendance/current during a break", () => {
+  test("open break: session.breaks has endedAt null and serverTime is present", async () => {
+    const e = await employee();
+    const t = Date.now() - H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 30 * M]]);
+    const r = await api("/attendance/current", { bearer: e.bearer });
+    assert.equal(r.body.state, "ON_BREAK");
+    assert.equal(r.body.session.status, "OPEN");
+    assert.equal(r.body.session.breaks.length, 1);
+    assert.equal(r.body.session.breaks[0].endedAt, null);
+    assert.ok(Math.abs(Date.parse(r.body.session.breaks[0].startedAt) - (t + 30 * M)) < 2_000);
+    assert.ok(Math.abs(Date.parse(r.body.serverTime) - Date.now()) < 5_000);
+  });
+});

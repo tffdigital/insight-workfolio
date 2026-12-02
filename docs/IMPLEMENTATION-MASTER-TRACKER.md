@@ -85,6 +85,7 @@ API integration: **544 / 550 pass**; 6 failures are pre-existing and time-of-day
 | SEN-01–03 | Automated shift email notifications (clock-in / clock-out / missed clock-out reminders) | — | Lead + 4 subagents | Complete | Pass | Pass | Pending | Pending | In Progress | Branch `feature/shift-email-notifications` (uncommitted, base main f5fdfcd); migration 0037; `docs/features/AUTOMATED-SHIFT-EMAIL-NOTIFICATIONS.md`; not merged/deployed; owner-approved timing 10/10/10 min (2026-12-01); deferred: partial leave, admin/HR recipients, 2 h clock-in cut-off |
 | P8-01 | Deployment, migration, rollback and smoke-test documentation | 8 | W4-RELEASE-DOCS | Complete | N/A | Pass | N/A | N/A | Done | docs/status/PRODUCTION-READINESS.md + deploy record template |
 | P8-02 | Production deployment | 8 | Owner | Pending | N/A | N/A | N/A | N/A | Blocked | Requires explicit owner approval |
+| EMP-KPI-01 | Employee dashboard: live Break time fix + Idle Time KPI (replaces Shifts today) | post-parity | Main + QA/review subagents | Complete | Pass | Pass | Pass | Pass | In review | Branch `feature/employee-break-idle-kpi` @ base `f5fdfcd`, uncommitted; docs/features/EMPLOYEE-BREAK-IDLE-KPI.md; report docs/status/EMPLOYEE-BREAK-IDLE-KPI-IMPLEMENTATION-REPORT.md; not merged/deployed |
 
 ## Wave log
 
