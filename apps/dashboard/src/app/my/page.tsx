@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   SCREENSHOT_MIME,
-  attendanceTotals,
   formatDuration,
   todayIn,
   type ActivityStatusResponse,
@@ -25,6 +24,8 @@ import { Card } from "@/components/ui";
 import { EmptyState, PageHeader, StatCard } from "@/components/kit";
 import { UpdatedAt, dayLabel, timeIn, useApi, useMe, usePolledApi } from "@/components/my-ui";
 import { ActiveTimeCard } from "./_components/active-time";
+import { CurrentShiftCards } from "./_components/current-shift";
+import { IdleTimeCard } from "./_components/idle-time";
 import { CategoryTotals } from "./_components/categories";
 import { DesktopDownloads } from "./_components/desktop-downloads";
 import { LiveStatusLine } from "./_components/live-status";
@@ -32,8 +33,7 @@ import { MissingClockOutBanner } from "./_components/missing-clock-out-banner";
 import { AutoClockOutNotice, MyShiftCard } from "./_components/my-shift";
 import { Loaded } from "./_components/states";
 
-const STATE_LABEL: Record<AttendanceCurrent["state"], string> = { CLOCKED_IN: "Clocked in", ON_BREAK: "On a break", CLOCKED_OUT: "Clocked out" };
-/** /activity/me refresh: the desktop uploads every minute, so 30 s shows a change within about a minute. */
+/** /activity/me, /attendance/current and the timesheet refresh: the desktop syncs every minute, so 30 s shows a change within about a minute. */
 const STATUS_REFRESH_MS = 30_000;
 const more = (href: string, label: string) => <Link href={href} className="text-sm text-brand hover:underline">{label}</Link>;
 
@@ -42,9 +42,9 @@ export default function MyDashboard() {
   const me = useMe();
   const today = todayIn(me.timezone);
   const day = `from=${today}&to=${today}`;
-  const current = useApi<AttendanceCurrent>("/attendance/current");
+  const current = usePolledApi<AttendanceCurrent>("/attendance/current", STATUS_REFRESH_MS);
   const status = usePolledApi<ActivityStatusResponse>("/activity/me", STATUS_REFRESH_MS);
-  const sheet = useApi<TimesheetResponse>(`/attendance/timesheet?${day}`);
+  const sheet = usePolledApi<TimesheetResponse>(`/attendance/timesheet?${day}`, STATUS_REFRESH_MS);
   const activity = useApi<CategorizedActivitySummary>(`/activity/summary?${day}`);
   const websites = useApi<WebsiteUsageResponse>(`/websites/me/usage?${day}`);
   const shots = useApi<ScreenshotStatusResponse>("/screenshots/me");
@@ -77,29 +77,20 @@ export default function MyDashboard() {
 
       <section aria-label="Today" className="mb-6 grid grid-cols-1 gap-3 min-[400px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-5">
         <Loaded load={current.load} reload={current.reload} label="attendance">
-          {(c) => {
-            const open = c.session?.status === "OPEN" ? c.session : null;
-            const t = open ? attendanceTotals({ start: open.clockInAt, end: null }, open.breaks.map((b) => ({ start: b.startedAt, end: b.endedAt })), Date.parse(c.serverTime)) : null;
-            return (
-              <>
-                <StatCard label="Attendance now" value={STATE_LABEL[c.state]} hint={open ? `Since ${timeIn(open.clockInAt, me.timezone)}` : undefined} />
-                <StatCard label="Current shift (net of breaks)" value={t ? formatDuration(t.netMs) : null} reason="No open shift" hint={t ? `Breaks ${formatDuration(t.breakMs)}` : undefined} />
-              </>
-            );
-          }}
+          {(c) => <CurrentShiftCards current={c} receivedAt={current.load.state === "ready" ? current.load.at : 0} tz={me.timezone} />}
         </Loaded>
-        <Loaded load={status.load} reload={status.reload} label="active time">
-          {(s) => <ActiveTimeCard status={s} receivedAt={status.load.state === "ready" ? status.load.at : 0} />}
+        <Loaded load={status.load} reload={status.reload} label="active and idle time">
+          {(s) => (
+            <>
+              <ActiveTimeCard status={s} receivedAt={status.load.state === "ready" ? status.load.at : 0} />
+              <IdleTimeCard status={s} receivedAt={status.load.state === "ready" ? status.load.at : 0} />
+            </>
+          )}
         </Loaded>
-        <Loaded load={sheet.load} label="today's timesheet">
+        <Loaded load={sheet.load} reload={sheet.reload} label="today's timesheet">
           {(s) => {
             const d = s.days.find((x) => x.date === today);
-            return (
-              <>
-                <StatCard label="Shifts today" value={d?.shifts ?? 0} hint={d ? `Completed shifts: ${formatDuration(d.netMs)} worked${d.incomplete ? "; one shift still open" : ""}` : "None recorded"} />
-                <StatCard label="Breaks today (completed shifts)" value={formatDuration(d?.breakMs ?? 0)} hint="An open shift's breaks are in the current shift" />
-              </>
-            );
+            return <StatCard label="Breaks today (completed shifts)" value={formatDuration(d?.breakMs ?? 0)} hint="An open shift's breaks are in the current shift" />;
           }}
         </Loaded>
       </section>
