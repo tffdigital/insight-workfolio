@@ -84,6 +84,7 @@ API integration: **544 / 550 pass**; 6 failures are pre-existing and time-of-day
 | P7-11 | Pre-existing time-of-day test failures | 7 | W4-E2E | Complete | Pass | Pass | Pass | N/A | Done | Deterministic seeding; verified at shifted clocks |
 | P8-01 | Deployment, migration, rollback and smoke-test documentation | 8 | W4-RELEASE-DOCS | Complete | N/A | Pass | N/A | N/A | Done | docs/status/PRODUCTION-READINESS.md + deploy record template |
 | P8-02 | Production deployment | 8 | Owner | Pending | N/A | N/A | N/A | N/A | Blocked | Requires explicit owner approval |
+| EMP-KPI-01 | Employee dashboard: live Break time fix + Idle Time KPI (replaces Shifts today) | post-parity | Main + QA/review subagents | Complete | Pass | Pass | Pass | Pass | In review | Branch `feature/employee-break-idle-kpi` @ base `f5fdfcd`, uncommitted; docs/features/EMPLOYEE-BREAK-IDLE-KPI.md; report docs/status/EMPLOYEE-BREAK-IDLE-KPI-IMPLEMENTATION-REPORT.md; not merged/deployed |
 
 ## Wave log
 

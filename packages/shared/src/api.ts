@@ -1,5 +1,5 @@
 import type { PlatformRole, Role } from "./roles.js";
-import type { ActivityAppTotal, ActivityKind, ActiveTimeSnapshot, MonitoringNotice, MonitoringPolicy, MonitoringSettings } from "./activity.js";
+import type { ActivityAppTotal, ActivityKind, ActiveTimeSnapshot, IdleTimeSnapshot, MonitoringNotice, MonitoringPolicy, MonitoringSettings } from "./activity.js";
 import type { AttendanceEventType, AttendanceState, LiveStatus } from "./attendance.js";
 import type { CorrectionStatus, CorrectionType } from "./corrections.js";
 import type { ScreenshotFeatureState, ScreenshotStorageProvider } from "./screenshots.js";
@@ -372,6 +372,8 @@ export interface ActivityStatusResponse {
   currentSession: { sessionId: string; activeMs: number; idleMs: number } | null;
   /** Active time of the latest attendance session (the "Active Time" card); null before the first clock-in. */
   activeTime: ActiveTimeSnapshot | null;
+  /** IDLE time of the employee's current local day (the "Idle Time" card). Always present; 0 when none. */
+  idleTime: IdleTimeSnapshot;
   lastReceivedAt: string | null;
   /** The caller's status now (deriveLiveStatus). */
   liveStatus: LiveStatus;
