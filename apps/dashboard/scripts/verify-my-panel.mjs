@@ -71,17 +71,17 @@ const policy = (selfView, effectiveAt = Date.now()) =>
   });
 await policy(true, Date.now() - 2 * 86_400_000);
 const yesterday = addDays(localDate(Date.now(), "UTC"), -1);
-async function employee(n, name) {
+async function employee(n, name, { openToday = true, consentAgo = 300 * M } = {}) {
   const email = `panel${n}@example.com`;
   const r = ok(await api("/employees", { method: "POST", cookie: adminCookie, body: { email, employeeCode: `MP-${n}`, fullName: name, timezone: "UTC" } }), "employee");
   await api("/auth/setup-password", { method: "POST", body: { token: r.setup.token, password: PASSWORD } });
   const bearer = (await api("/auth/login", { method: "POST", body: { email, password: PASSWORD, client: "desktop" } })).body.accessToken;
   const e = { id: r.employee.id, email, bearer, device: randomUUID() };
   ok(await api("/devices/register", { method: "POST", bearer, body: { installationId: e.device, deviceName: `${name.split(" ")[0]}'s Mac`, platform: "macos" } }), "device");
-  for (const v of [SHOT_NOTICE, ACTIVITY_NOTICE]) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, v, iso(Date.now() - 300 * M)] });
+  for (const v of [SHOT_NOTICE, ACTIVITY_NOTICE]) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, v, iso(Date.now() - consentAgo)] });
   // Yesterday 09:00–17:00 UTC with a 30-minute break; today an open shift since two hours ago.
   const y = (h, m = 0) => iso(Date.parse(`${yesterday}T00:00:00Z`) + (h * 60 + m) * M);
-  const events = [["CLOCK_IN", y(9)], ["BREAK_START", y(12)], ["BREAK_END", y(12, 30)], ["CLOCK_OUT", y(17)], ["CLOCK_IN", iso(Date.now() - 120 * M)]];
+  const events = [["CLOCK_IN", y(9)], ["BREAK_START", y(12)], ["BREAK_END", y(12, 30)], ["CLOCK_OUT", y(17)], ...(openToday ? [["CLOCK_IN", iso(Date.now() - 120 * M)]] : [])];
   const sync = ok(await api("/attendance/sync", { method: "POST", bearer, device: e.device, body: { sentAt: iso(Date.now()), events: events.map(([type, occurredAt]) => ({ id: randomUUID(), type, occurredAt })) } }), "attendance");
   if (!sync.results.every((x) => x.status === "ACCEPTED")) throw new Error(`attendance sync: ${JSON.stringify(sync)}`);
   return e;
@@ -230,6 +230,7 @@ try {
   await new Promise((r) => setTimeout(r, 2200));
   const idleNow = await meActive();
   check("active time: IDLE → paused at the server total, no increments", p1 === (await shownAt()) && sec(p1) === Math.floor(idleNow.activeMs / 1000) && /idle/.test(await text()), `${p1} vs ${idleNow.activeMs} ms`);
+
 
   await go("/my/attendance");
   await js(setReact(`document.querySelector('main input[type=date]')`, yesterday));
@@ -432,6 +433,46 @@ try {
   check("audit page: source filter (Account only) and no edit or delete controls", /ACCOUNT_CREATED/.test(audit) && !(await js(`[...document.querySelectorAll('main button')].some((b) => /delete|edit|remove/i.test(b.textContent))`)));
   await go("/account");
   check("admin My account page: email, role and own sessions", /it@example.com/.test(await text()) && /Admin/.test(await text()) && /This session/.test((await table("My sessions")) ?? ""));
+
+  // ---- O-1: before today's first clock-in the Active Time card shows no shift, not yesterday's total --------
+  {
+    const cara = await employee(3, "Cara Morning", { openToday: false, consentAgo: 3 * 24 * 60 * M }); // only yesterday 09:00–17:00 UTC
+    const ago = (hm) => (Date.now() - Date.parse(`${yesterday}T${hm}:00Z`)) / M;
+    const up = ok(await activity(cara, [["Cara App", ago("09:30"), ago("11:30")], ["Cara App", ago("13:00"), ago("14:00")]]), "cara yesterday's activity"); // 3 h, around the break
+    if (!up.results.every((x) => x.status === "ACCEPTED")) throw new Error(`cara yesterday: ${JSON.stringify(up)}`);
+    await signIn(cara.email);
+    await waitFor(`location.pathname === '/my' && !!document.querySelector('section[aria-label="Today"]')`, "cara lands on /my");
+    await waitFor(`![...document.querySelectorAll('[role=status]')].some((e) => /^Loading/.test(e.textContent))`, "cara /my loaded");
+    const cardText = () => js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].find((c) => c.querySelector('p')?.textContent === 'Active Time')?.innerText`);
+    const me = (await api("/activity/me", { bearer: cara.bearer })).body;
+    const before = await cardText();
+    check("active time O-1: no clock-in today → \"No shift yet\", not yesterday's 3h total; API activeTime null; yesterday kept in history", /No shift yet/.test(before) && !/3h/.test(before) && me.activeTime === null && me.currentSession?.activeMs === 3 * 60 * M, before?.replace(/\n/g, " | "));
+    await shot("active-time-o1-no-shift-1280.png");
+    // First clock-in today, 25 min ago. B-1: 13 min uploaded (an app switch 12 min ago), then 12 min in one app,
+    // not uploaded yet (the desktop closes it on a switch, idle or at 15 min) while its keepalive says ACTIVE.
+    const t0 = Date.now() - 25 * M;
+    ok(await api("/attendance/sync", { method: "POST", bearer: cara.bearer, device: cara.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "CLOCK_IN", occurredAt: iso(t0) }] } }), "cara clock-in");
+    ok(await activity(cara, [["Cara App", 25, 12]]), "cara uploaded interval");
+    ok(await api("/activity/sync", { method: "POST", bearer: cara.bearer, device: cara.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(t0) } } }), "cara keepalive");
+    await js(`window.dispatchEvent(new Event("online"))`);
+    const card = `document.querySelector('[data-testid="active-time"]')`;
+    await waitFor(`${card}?.dataset.counting === "true"`, "cara counting");
+    const stored = (await api("/activity/me", { bearer: cara.bearer })).body.activeTime;
+    const v1 = sec(await js(`${card}.textContent`));
+    await new Promise((r) => setTimeout(r, 2200));
+    const v2 = sec(await js(`${card}.textContent`));
+    check("active time O-1: first clock-in today → today's time only (server 13 m; yesterday's 3 h not included)", Math.abs(stored.activeMs - 13 * M) < 2000, `${stored.activeMs} ms`);
+    check("active time B-1: 12 min of not-yet-uploaded single-app work is counted (shows ~25 m; PR #4 froze at server + 3 m = 16 m) and keeps moving", v1 >= 24.5 * 60 && v1 <= 25.5 * 60 && v2 - v1 >= 1 && v2 - v1 <= 3 && !!stored.deviceReportedAt, `shown ${v1}s → ${v2}s, server ${stored.activeMs} ms, reported ${stored.deviceReportedAt}`);
+    await shot("active-time-b1-1280.png");
+    for (const [w, h, name] of [[820, 1180, "active-time-b1-tablet-820.png"], [390, 844, "active-time-b1-mobile-390.png"]]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 2, mobile: w < 800 });
+      await new Promise((r) => setTimeout(r, 400));
+      const fits = await js(`(() => { const r = ${card}.closest('section[aria-label="Today"] > *').getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1; })()`);
+      check(`active time B-1 at ${w} px: card inside the viewport, no horizontal scroll, still counting`, fits && (await js(`${card}.dataset.counting`)) === "true", String(fits));
+      await shot(name);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  }
 } catch (err) {
   check("run aborted", false, String(err?.message ?? err));
   await shot("failure.png").catch(() => undefined);

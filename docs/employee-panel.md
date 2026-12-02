@@ -14,6 +14,17 @@ decision: the panel has no clock buttons, the API rejects device-bound writes fr
 the dashboard and attendance pages say where to clock in. Productive share and application
 labels appear only when an administrator has labelled applications (labels apply at read time).
 
+**Active Time card (`/my`, "Today" row).** Shows `GET /activity/me` `activeTime`: ACTIVE intervals of
+today's attendance session inside clocked-in, non-break time (idle never counted). Today's session = the
+latest one if it is still open (a shift running past midnight stays current) or was clocked in or out on
+the employee's local today; otherwise `activeTime` is `null` and the card says "No shift yet" (earlier
+shifts stay in the timesheet and history). While the server says ACTIVE, the card adds the time since the
+last stored interval (`liveActiveMs`), bounded by the device's last one-minute keepalive
+(`activeTime.deviceReportedAt`) + 3 min: the desktop uploads an interval only when it closes (app switch,
+idle, 15 min in one app), but reports "ACTIVE now" every minute, so the count never stalls between uploads
+and stops within 3 min when the device stops reporting (offline, asleep, quit). No extra requests or writes:
+the keepalive already existed (one `devices` UPDATE per minute); the page polls `/activity/me` every 30 s.
+
 | Page | Route | Endpoints (GET unless noted) |
 | --- | --- | --- |
 | Dashboard | `/my` | `activity/me` (live status, idle threshold, sampling interval), `attendance/current` (+ missing clock-out banner), `attendance/timesheet` (today), `activity/summary` (today), `websites/me/usage` (today), `screenshots/me` (+ `screenshots?pageSize=4` and thumbnails when self-view is on), `task-time/assignments`, `task-time/current`, `leave?status=PENDING` |

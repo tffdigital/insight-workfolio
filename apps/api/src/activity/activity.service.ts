@@ -3,6 +3,7 @@ import { BadRequestException, ForbiddenException, Inject, Injectable, Logger } f
 import { guardViolation, isUniqueViolation, type DatabaseClient, type InStatement } from "@workfolio/database";
 import {
   activeTimeMs,
+  isTodaysSession,
   addDays,
   deriveLiveStatus,
   todayIn,
@@ -68,7 +69,7 @@ type Split = Record<ApplicationCategory, number>;
 const emptySplit = (): Split => ({ PRODUCTIVE: 0, NEUTRAL: 0, UNPRODUCTIVE: 0, UNCLASSIFIED: 0 });
 
 /** Active time of a session: its ACTIVE intervals clipped to clock-in..clock-out (now if open) minus breaks. */
-function activeTimeOf(session: AttendanceSession, rows: Record<string, unknown>[], now: number): ActiveTimeSnapshot {
+function activeTimeOf(session: AttendanceSession, rows: Record<string, unknown>[], now: number, reportedAt: string | null): ActiveTimeSnapshot {
   const segments: { start: number; end: number }[] = [];
   let cursor = Date.parse(session.clockInAt);
   for (const b of [...session.breaks].sort((x, y) => x.startedAt.localeCompare(y.startedAt))) {
@@ -84,6 +85,7 @@ function activeTimeOf(session: AttendanceSession, rows: Record<string, unknown>[
     activeMs: activeTimeMs(intervals, segments),
     observedUntil: intervals.length ? iso(until) : null,
     serverTime: iso(now),
+    deviceReportedAt: reportedAt,
   };
 }
 
@@ -144,15 +146,17 @@ export class ActivityService {
     const s = session!.rows[0];
     const [latestSession = null] = await withBreaks(this.db, latest!.rows);
     const now = Date.now();
+    // Monitoring off or the notice in force not acknowledged: the device's last report is not shown.
+    const report = settings.enabled && consent!.rows[0] ? activityReport(device!.rows[0]) : null;
     return {
-      // Monitoring off or the notice in force not acknowledged: the device's last report is not shown.
-      ...deriveLiveStatus(latestSession, settings.enabled && consent!.rows[0] ? activityReport(device!.rows[0]) : null, now),
+      ...deriveLiveStatus(latestSession, report, now),
       policy,
       notice,
       consent: { noticeVersion: settings.noticeVersion, acknowledgedAt: str(consent!.rows[0]?.acknowledged_at) },
       today: { date: today, activeMs: totals.activeMs, idleMs: totals.idleMs },
       currentSession: s ? { sessionId: String(s.id), activeMs: Number(s.active) * 1000, idleMs: Number(s.idle) * 1000 } : null,
-      activeTime: latestSession ? activeTimeOf(latestSession, active!.rows, now) : null,
+      // Today's card only (O-1): a shift that ended on an earlier day is not shown as today's.
+      activeTime: latestSession && isTodaysSession(latestSession, today, employee.timezone) ? activeTimeOf(latestSession, active!.rows, now, report?.reportedAt ?? null) : null,
       lastReceivedAt: str(last!.rows[0]?.at),
     };
   }
