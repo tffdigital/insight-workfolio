@@ -402,7 +402,8 @@ try {
   const elapsed = Date.parse(cur.serverTime) - Date.parse(cur.session.clockInAt);
   const brk = Date.parse(cur.serverTime) - Date.parse(cur.session.breaks[0].startedAt);
   check("current shift: net = elapsed − break, matching /attendance/current", net0 === fmt(elapsed - brk) || (await tid("current-shift")) === fmt(elapsed - brk), `${net0} vs ${fmt(elapsed - brk)}`);
-  check("idle time: not live while on a break (paused at the stored total)", (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "false" || /ON_BREAK/.test((await api("/activity/me", { bearer: ana.bearer })).body.liveStatus) === false, await tid("idle-time"));
+  const onBreak = (await api("/activity/me", { bearer: ana.bearer })).body;
+  check("idle time: not live while on a break (API ON_BREAK; card paused at the stored total)", onBreak.liveStatus === "ON_BREAK" && (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "false" && (await tid("idle-time")) === fmt(onBreak.idleTime.idleMs), `${onBreak.liveStatus} ${await tid("idle-time")}`);
   await go("/my");
   await waitFor(`!!document.querySelector('[data-testid="current-breaks"]')`, "reloaded");
   check("reload: same break, net and state from the API (On a break, Breaks 0h 01m, same net)", /On a break/.test(await cardOf("Attendance now")) && (await tid("current-breaks")) === "Breaks 0h 01m" && (await tid("current-shift")) === net0, `${await tid("current-breaks")} ${await tid("current-shift")}`);

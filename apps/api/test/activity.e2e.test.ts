@@ -506,6 +506,17 @@ describe("idle time of the local day (GET /activity/me idleTime)", () => {
     assert.ok(near(body.activeTime.activeMs, 40 * M));
   });
 
+  test("idle before clock-in and after clock-out is excluded", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t], ["CLOCK_OUT", t + 30 * M]]);
+    await storeIdle(e, t - 20 * M, t + 10 * M); // 20 min before clock-in, 10 inside
+    await storeIdle(e, t + 20 * M, t + 50 * M); // 10 inside, 20 after clock-out
+    const body = await me(e);
+    const want = inDay(t, t + 10 * M) + inDay(t + 20 * M, t + 30 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+  });
+
   test("an employee sees only their own idle time; ?employeeId= is ignored", async () => {
     const a = await employee();
     const b = await employee();
