@@ -11,7 +11,8 @@ const STATE_LABEL: Record<AttendanceCurrent["state"], string> = { CLOCKED_IN: "C
  * "Attendance now" + "Current shift (net of breaks)". Totals are measured to the server's clock:
  * `serverTime` of the latest /attendance/current poll plus the time since it arrived (`receivedAt` =
  * Date.now() at load). Recomputed every second from the snapshot, so a running break's duration grows
- * and each poll (new break, break ended, clock-out) replaces the snapshot without drift.
+ * and each poll (new break, break ended, clock-out) replaces the snapshot without drift. The break total
+ * itself is shown once, in BreaksTodayCard (same records and attendanceTotals).
  */
 export function CurrentShiftCards({ current, receivedAt, tz, now }: { current: AttendanceCurrent; receivedAt: number; tz: string; now?: number }) {
   const open = current.session?.status === "OPEN" ? current.session : null;
@@ -31,7 +32,6 @@ export function CurrentShiftCards({ current, receivedAt, tz, now }: { current: A
         label="Current shift (net of breaks)"
         value={t ? <span data-testid="current-shift">{formatDuration(t.netMs)}</span> : null}
         reason="No open shift"
-        hint={t ? <span data-testid="current-breaks">Breaks {formatDuration(t.breakMs)}</span> : undefined}
       />
     </>
   );

@@ -7,10 +7,10 @@ Branch `feature/employee-break-idle-kpi` (base `main` @ `f5fdfcd`). Employee das
 | # | Before | After |
 |---|---|---|
 | 1 | Attendance now | Attendance now |
-| 2 | Current shift (net of breaks) · "Breaks Xh YYm" (frozen at page load) | Current shift (net of breaks) · "Breaks Xh YYm" (live) |
+| 2 | Current shift (net of breaks) · "Breaks Xh YYm" (frozen at page load) | Current shift (net of breaks); the break line moved to card 5 (update 2026-12-03) |
 | 3 | Active Time | Active Time (unchanged) |
 | 4 | Shifts today | **Idle Time** |
-| 5 | Breaks today (completed shifts) | Breaks today (completed shifts) |
+| 5 | Breaks today (completed shifts) | **Breaks today**: completed shifts + the open shift, live (update 2026-12-03) |
 
 ## Current shift and Breaks
 
@@ -22,8 +22,26 @@ Branch `feature/employee-break-idle-kpi` (base `main` @ `f5fdfcd`). Employee das
 - "Now" is the server's clock: `serverTime` of the latest response + time elapsed since it arrived. The dashboard
   polls `/attendance/current` every 30 s (while the tab is visible, immediately on return/reconnect) and recomputes
   every second while a shift is open. Each poll replaces the snapshot, so nothing accumulates or drifts.
-- Clock-out: the next poll returns no open session → "No open shift"; the completed shift's breaks appear in
-  "Breaks today (completed shifts)", whose timesheet is now polled on the same 30 s cadence.
+- Clock-out: the next poll returns no open session → "No open shift"; the completed shift's breaks are then part
+  of the timesheet's completed total in "Breaks today" (polled on the same 30 s cadence). See the update below.
+
+## Update 2026-12-03: consolidated "Breaks today"
+
+- "Breaks today" = timesheet `breakMs` of today (completed shifts, unchanged payroll rule) + the breaks of the
+  session from `/attendance/current` if the timesheet has not counted it yet (a completed shift of the day ended
+  after its clock-in) and it is either still open (full accumulated breaks, whatever its clock-in date: Option A,
+  owner-approved 2026-12-03) or closed and clocked in today. Same records and `attendanceTotals` as before; live each
+  second during a break. Clock-out of a same-day shift: every arrival order of the two polls shows the same total
+  (the shift's breaks move from the open-shift part to the completed part). The overnight case is below.
+- The "Breaks Xh YYm" line under Current shift is removed (shown once, in Breaks today). Current shift still
+  shows the net of breaks.
+- Overnight shift (Option A): while open, its full breaks (including those before midnight) show on today's card,
+  with the hint "Includes the shift open since <clock-in date>". At clock-out it becomes a completed shift of its
+  clock-in date (timesheet rule unchanged), so the next day's card drops by its breaks (e.g. 0h 25m → 0h 00m)
+  and the clock-in date's timesheet/card shows the whole shift's breaks, including any taken after midnight. This
+  drop is intentional (completed shifts keep their clock-in-date attribution), not a calculation or
+  double-counting defect: each break is still counted once, on the clock-in date. No new date-attribution policy
+  was introduced. The hint names the clock-in date with the dashboard's `dayLabel` (e.g. "Tue, 1 Dec 2026").
 
 ## Idle Time
 
