@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
+import { fileURLToPath } from "node:url";
 
 /**
  * NEXT_PUBLIC_API_URL is baked into the bundle at build time (src/lib/config.ts). Refuse anything
@@ -44,6 +45,10 @@ const SECURITY_HEADERS = [
 ];
 
 const nextConfig: NextConfig = {
+  // Self-contained server bundle (.next/standalone) for the Docker image; `next start` keeps working unchanged.
+  // Tracing root = monorepo root so workspace packages (@workfolio/shared) are traced in.
+  output: "standalone",
+  outputFileTracingRoot: fileURLToPath(new URL("../..", import.meta.url)),
   cacheComponents: true,
   poweredByHeader: false,
   async headers() {
