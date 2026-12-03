@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# Insight Workfolio dashboard (Next.js standalone). Build from the repo root:
+#   docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> -t workfolio-dashboard:<sha> .
+# NEXT_PUBLIC_API_URL is public (it ships in the browser bundle) and baked at build time, so the image is
+# per environment. It is not a secret. No other build-time values.
+
+# Pinned by multi-arch index digest (node 24.23.0, bookworm-slim, 2026-12-01). Bump deliberately, never implicitly.
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+
+FROM ${NODE_IMAGE} AS base
+ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable
+WORKDIR /repo
+
+# ---- build ---------------------------------------------------------------------------------------
+FROM base AS build
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/api/package.json apps/api/
+COPY apps/dashboard/package.json apps/dashboard/
+COPY apps/desktop/package.json apps/desktop/
+COPY apps/browser-extension/package.json apps/browser-extension/
+COPY packages/database/package.json packages/database/
+COPY packages/shared/package.json packages/shared/
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --filter "@workfolio/dashboard..."
+COPY packages/shared packages/shared
+COPY apps/dashboard apps/dashboard
+ARG NEXT_PUBLIC_API_URL
+# next.config.ts refuses an empty or non-https value (plain http only for localhost).
+RUN test -n "$NEXT_PUBLIC_API_URL" || (echo "NEXT_PUBLIC_API_URL build arg is required" >&2; exit 1)
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NODE_ENV=production
+RUN pnpm --filter @workfolio/shared build && pnpm --filter @workfolio/dashboard exec next build
+
+# ---- runtime: standalone server + static assets only ----------------------------------------------
+FROM ${NODE_IMAGE} AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tini \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /repo/apps/dashboard/.next/standalone ./
+COPY --from=build /repo/apps/dashboard/.next/static apps/dashboard/.next/static
+COPY --from=build /repo/apps/dashboard/public apps/dashboard/public
+# Runtime writes (measured): Next's route cache under .next/server/route-cache and .next/cache.
+# Compose mounts tmpfs on both so the root filesystem can stay read-only. Pre-create them for plain `docker run`.
+RUN mkdir -p apps/dashboard/.next/cache apps/dashboard/.next/server/route-cache \
+ && chown -R node:node apps/dashboard/.next/cache apps/dashboard/.next/server/route-cache
+ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000 NEXT_TELEMETRY_DISABLED=1
+WORKDIR /app/apps/dashboard
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "server.js"]

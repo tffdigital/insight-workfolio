@@ -1,0 +1,79 @@
+# Insight Workfolio: one colour (blue or green) of the Docker deployment. See deploy/docker/README.md.
+#
+#   docker compose -p workfolio-blue  --env-file deploy/docker/blue.env  up -d dashboard   # dashboard only
+#   docker compose -p workfolio-green --env-file deploy/docker/green.env --profile api up -d api
+#
+# Rules this file encodes:
+# - Ports bind to 127.0.0.1 only (Docker's own iptables rules bypass the host firewall). Caddy on the host
+#   is the only public entry. Blue = API 4000 / dashboard 3000, green = API 4001 / dashboard 3001.
+# - The API is behind the "api" profile so `up` never starts it by accident. Exactly ONE API container may
+#   run against a database at any time (API-13: in-memory locks, rate limits, OAuth state and schedulers).
+#   Two dashboards may run at once (stateless): that is the Blue-Green part.
+# - No secrets here or in the images: the API reads them at run time from API_ENV_FILE (/etc/workfolio/api.env).
+# - Containers run as the host workfolio UID:GID so the bind-mounted /var/lib/workfolio keeps its ownership.
+
+name: workfolio-${COLOR:?set COLOR (blue|green) via --env-file}
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  user: "${WORKFOLIO_UID:?set WORKFOLIO_UID}:${WORKFOLIO_GID:?set WORKFOLIO_GID}"
+  pids_limit: 256
+  restart: unless-stopped
+  logging:
+    driver: ${LOG_DRIVER:-journald}
+    options:
+      tag: "{{.Name}}"
+
+services:
+  api:
+    <<: *hardening
+    profiles: [api]
+    image: ${API_IMAGE:?set API_IMAGE, e.g. ghcr.io/<owner>/insight-workfolio-api:<sha>}
+    env_file:
+      - path: ${API_ENV_FILE:-/etc/workfolio/api.env}
+        required: true
+    environment:
+      # Overrides for the container network (the env file's HOST/PORT are for the systemd unit).
+      HOST: 0.0.0.0
+      PORT: "4000"
+      # Caddy on the host reaches the container through this network's gateway, not loopback: trust only it.
+      TRUST_PROXY: ${NETWORK_GATEWAY:?set NETWORK_GATEWAY}
+      FFMPEG_PATH: /usr/bin/ffmpeg
+    ports:
+      - "127.0.0.1:${API_PORT:?set API_PORT}:4000"
+    volumes:
+      # SQLite (WAL), OneDrive token file, timelapse scratch, monitor state: same paths as the systemd unit.
+      - type: bind
+        source: ${WORKFOLIO_DATA_DIR:-/var/lib/workfolio}
+        target: /var/lib/workfolio
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    mem_limit: 2g
+    stop_grace_period: 30s
+    networks: [app]
+
+  dashboard:
+    <<: *hardening
+    image: ${DASHBOARD_IMAGE:?set DASHBOARD_IMAGE, e.g. ghcr.io/<owner>/insight-workfolio-dashboard:<sha>}
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:?set DASHBOARD_PORT}:3000"
+    # Next writes its route cache here at run time (measured); everything else stays read-only.
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/apps/dashboard/.next/cache:size=256m,uid=${WORKFOLIO_UID},gid=${WORKFOLIO_GID}
+      - /app/apps/dashboard/.next/server/route-cache:size=256m,uid=${WORKFOLIO_UID},gid=${WORKFOLIO_GID}
+    mem_limit: 1536m
+    stop_grace_period: 20s
+    networks: [app]
+
+networks:
+  app:
+    ipam:
+      config:
+        - subnet: ${NETWORK_SUBNET:?set NETWORK_SUBNET}
+          gateway: ${NETWORK_GATEWAY}

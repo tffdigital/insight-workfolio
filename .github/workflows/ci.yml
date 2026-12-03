@@ -89,6 +89,16 @@ jobs:
         run: pnpm --filter @workfolio/shared test
       - name: Test packages/database
         run: pnpm --filter @workfolio/database test
+      # The XLSX export tests read workbooks back with an independent reader (openpyxl) and SKIP without it.
+      # Install it so they run in CI, and fail the step if it is missing instead of silently skipping.
+      # (setup-python, not the runner's system Python: Ubuntu 24.04 refuses pip installs there, PEP 668.)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python openpyxl for the XLSX export tests
+        run: |
+          python3 -m pip install --disable-pip-version-check openpyxl==3.1.5
+          python3 -c "import openpyxl; print('openpyxl', openpyxl.__version__)"
       - name: Test apps/api
         run: pnpm --filter @workfolio/api test
       - name: Test browser extension

@@ -1,0 +1,159 @@
+# Docker images: build the API and dashboard images and publish them to GHCR. This workflow does NOT deploy.
+#
+# Triggers:
+#   - push of a version tag v* (for example v0.1.0) → images for the tagged commit;
+#   - manual dispatch with an explicit 40-hex commit SHA (and an optional version). GitHub only offers manual
+#     dispatch for workflows present on the default branch.
+# Gate: the commit must have a successful CI run (lint, typecheck, Node 24 tests, smoke). No CI, no image.
+#
+# Images (linux/amd64; the VPS is x86_64):
+#   ghcr.io/tffdigital/insight-workfolio-api
+#   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in: production origin, see below)
+# Tags: sha-<full 40-hex commit> on every build (deploy by this tag or by digest), plus <version> and
+#       <major>.<minor> for v* tags (or <version> for a dispatch). Never "latest".
+# Supply chain: base images pinned by digest in the Dockerfiles, third-party actions pinned by commit, SBOM and
+# max-mode SLSA provenance attached to every image. Publishing uses GITHUB_TOKEN only; no other secret exists here.
+name: Docker images
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full 40-hex commit SHA to build (must have a green CI run)"
+        required: true
+      version:
+        description: "Optional version tag without the leading v, e.g. 0.1.1 (empty: SHA tag only)"
+        required: false
+        default: ""
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: docker-images-${{ github.event.inputs.sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  # Production dashboard origin (deploy/README.md, "first launch without a domain"). Public: it ships in the
+  # browser bundle. Change it here (reviewed) when the domain arrives.
+  DASHBOARD_PUBLIC_API_URL: https://189.72.144.117
+
+jobs:
+  resolve:
+    name: Resolve commit and check CI
+    # Canonical repository only: a fork must never publish images (they would land under the fork owner).
+    if: github.repository == 'tffdigital/insight-workfolio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+      version: ${{ steps.r.outputs.version }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_SHA: ${{ github.event.inputs.sha }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            sha="$INPUT_SHA"; version="$INPUT_VERSION"
+          else
+            sha="$GITHUB_SHA"; version="${REF_NAME#v}"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
+          [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must be semver (got '$version')"; exit 1; }
+          gh api "repos/$REPO/commits/$sha" --jq .sha > /dev/null || { echo "::error::commit $sha is not in $REPO"; exit 1; }
+          ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=1" --jq '.total_count')
+          [ "$ok" -ge 1 ] || { echo "::error::no successful CI run for $sha; push the branch and wait for CI first"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building $sha${version:+ as $version} (CI green)" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: Build and push ${{ matrix.image }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: apps/api/Dockerfile
+          - image: dashboard
+            dockerfile: apps/dashboard/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Confirm checkout matches the resolved commit
+        env:
+          WANT: ${{ needs.resolve.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$WANT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/tffdigital/insight-workfolio-${{ matrix.image }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=sha-${{ needs.resolve.outputs.sha }}
+            type=raw,value=${{ needs.resolve.outputs.version }},enable=${{ needs.resolve.outputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.resolve.outputs.version }},enable=${{ github.event_name == 'push' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=insight-workfolio-${{ matrix.image }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
+            NEXT_PUBLIC_API_URL=${{ env.DASHBOARD_PUBLIC_API_URL }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ matrix.image }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          {
+            echo "### $IMAGE"
+            echo "- source commit: \`$SHA\`"
+            echo "- digest: \`$DIGEST\`"
+            echo "- tags:"; printf '%s\n' "$TAGS" | sed 's/^/  - `/; s/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"
