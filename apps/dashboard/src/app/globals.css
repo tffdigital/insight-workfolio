@@ -110,11 +110,13 @@ body {
   outline-offset: 2px;
 }
 
+/* Reduced motion: 0s, not 0.01ms. transition-property defaults to `all`, so any non-zero duration here would give every
+   property of every element a transition (computed styles lag a frame behind, e.g. the theme background). */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
   }
 }

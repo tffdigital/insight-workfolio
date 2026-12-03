@@ -489,20 +489,41 @@ try {
   await waitFor(`location.pathname === '/' && !!document.querySelector('nav[aria-label="Main"]')`, "super overview");
 
   // Theme: light by default; the explicit Dark choice applies at once, survives a reload (pre-paint), and Light restores it.
-  const themeOf = () => js(`({ theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, pressed: document.querySelector('[data-testid="theme-toggle"]')?.getAttribute('aria-pressed') })`);
-  await js(`localStorage.removeItem('iw-theme')`);
-  await go("/");
-  const light = await themeOf();
-  await click(`document.querySelector('[data-testid="theme-toggle"]')`);
-  const dark = await themeOf();
-  await go("/attendance");
-  const reloaded = await themeOf();
-  await click(`document.querySelector('[data-testid="theme-toggle"]')`);
-  const back = await themeOf();
-  check("theme: light by default; Dark toggles, persists across reload, Light restores",
-    light.theme === "light" && light.pressed === "false" && dark.theme === "dark" && dark.pressed === "true" && dark.bg !== light.bg &&
-    reloaded.theme === "dark" && reloaded.pressed === "true" && back.theme === "light" && back.bg === light.bg && (await js(`localStorage.getItem('iw-theme')`)) === "light",
-    JSON.stringify({ light, dark, reloaded, back }));
+  // Run twice: no motion preference, then prefers-reduced-motion: reduce (GitHub macOS runners enable Reduce Motion).
+  // Each toggle is read in the same evaluation as the click, with no wait: the background must already be the
+  // new theme's colour (a reduced-motion transition, however short, would return the previous one).
+  const THEME_STATE = `({ theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, pressed: document.querySelector('[data-testid="theme-toggle"]')?.getAttribute('aria-pressed'),
+    reduce: matchMedia('(prefers-reduced-motion: reduce)').matches, bodyTransition: getComputedStyle(document.body).transitionDuration,
+    linkTransition: getComputedStyle(document.querySelector('nav[aria-label="Main"] a')).transitionDuration })`;
+  const themeOf = () => js(THEME_STATE);
+  // One microtask lets React commit aria-pressed; still the same task, so no frame (and no transition tick) runs in between.
+  const toggleTheme = () => js(`(async () => { document.querySelector('[data-testid="theme-toggle"]').click(); await Promise.resolve(); return ${THEME_STATE}; })()`);
+  for (const reduce of [false, true]) {
+    const mode = reduce ? "reduced motion" : "no motion preference";
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduce ? "reduce" : "no-preference" }] });
+    await js(`localStorage.removeItem('iw-theme')`);
+    await go("/");
+    const light = await themeOf();
+    const dark = await toggleTheme();
+    await go("/attendance");
+    const reloaded = await themeOf();
+    const back = await toggleTheme();
+    const stored = await js(`localStorage.getItem('iw-theme')`);
+    const detail = JSON.stringify({ light, dark, reloaded, back, stored });
+    check(`theme (${mode}): light by default; media query is ${reduce ? "reduce" : "no-preference"}`,
+      light.theme === "light" && light.pressed === "false" && [light, dark, reloaded, back].every((s) => s.reduce === reduce), detail);
+    check(`theme (${mode}): light → dark shows the dark background immediately (same as after a reload)`,
+      dark.theme === "dark" && dark.pressed === "true" && dark.bg !== light.bg && dark.bg === reloaded.bg, detail);
+    check(`theme (${mode}): Dark persists across reload`, reloaded.theme === "dark" && reloaded.pressed === "true", detail);
+    check(`theme (${mode}): dark → light shows the light background immediately; Light is stored`,
+      back.theme === "light" && back.pressed === "false" && back.bg === light.bg && stored === "light", detail);
+    // The nav link declares transition-colors: non-zero normally (proves the probe hits a transitioned element), 0s under reduce.
+    check(`theme (${mode}): transitions ${reduce ? "are 0s (none created or kept)" : "are unchanged"}`,
+      reduce ? [light, dark, reloaded, back].every((s) => s.bodyTransition === "0s" && s.linkTransition === "0s")
+        : light.bodyTransition === "0s" && light.linkTransition !== "0s",
+      `body ${light.bodyTransition}, nav link ${light.linkTransition}`);
+  }
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
 
   // Work schedule saved from the page: 11:00 + 15, every day. Applies from the next local day only.
   await go("/settings/schedule");
