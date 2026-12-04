@@ -1,0 +1,106 @@
+# Security checks (CI/CD Phase 1, docs/status/WORKFOLIO-CICD-PHASE-1-IMPLEMENTATION-REPORT.md).
+# Read-only: no secrets, no environments, no deploys, no writes to the repository. Safe for fork pull requests.
+#
+#   dependencies  pnpm audit: FAILS on high/critical advisories in production dependencies (what the API,
+#                 dashboard and desktop UI ship); the full tree incl. dev tooling is reported, never blocking.
+#   rust          cargo audit on apps/desktop/src-tauri/Cargo.lock: FAILS on any RustSec vulnerability (every
+#                 crate in that lockfile ships inside the desktop app); unmaintained/unsound/yanked = warnings.
+#   secrets       gitleaks over the full git history (fetch-depth 0), findings redacted in the log.
+#                 Known false positives are listed by exact fingerprint in .gitleaksignore.
+#   workflows     actionlint (with shellcheck) over EVERY workflow file.
+#
+# Weekly schedule: new advisories appear without any code change.
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC, default branch
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    name: npm dependency audit (pnpm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Third-party actions pinned to a commit (v4 = b906aff…); first-party actions/* by major tag.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4, version from packageManager
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # pnpm audit reads pnpm-lock.yaml; no install needed.
+      - name: Full tree incl. dev tooling (report only)
+        run: |
+          {
+            echo "## pnpm audit (all dependencies, report only)"
+            echo '```'
+            pnpm audit || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Production dependencies, high or critical (blocking)
+        run: pnpm audit --prod --audit-level high
+
+  rust:
+    name: Rust dependency audit (cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The runner's own rustup; no third-party toolchain action.
+      - name: Install cargo-audit (pinned, locked)
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          cargo install cargo-audit --version 0.23.0 --locked
+      - name: cargo audit (blocking on vulnerabilities)
+        run: cargo audit --file apps/desktop/src-tauri/Cargo.lock
+
+  secrets:
+    name: Secret scan (gitleaks, full history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from that release's checksums.txt
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The binary, not gitleaks-action: that action needs a paid license on organization repositories.
+      - name: Install gitleaks (checksum verified)
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
+      - name: gitleaks (redacted)
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 .'
+
+  workflows:
+    name: Workflow lint (actionlint, all workflows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # rhysd/actionlint:1.7.12 pinned by digest (image includes shellcheck).
+      - uses: docker://rhysd/actionlint@sha256:9d36088643581e728c969f35141f88139fec77280b2be23c1f66f8e40e1025e7
+        with:
+          args: -color
