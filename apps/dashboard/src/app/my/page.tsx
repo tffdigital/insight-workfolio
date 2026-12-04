@@ -21,9 +21,10 @@ import {
 } from "@workfolio/shared";
 import { apiBlob } from "@/lib/api";
 import { Card } from "@/components/ui";
-import { EmptyState, PageHeader, StatCard } from "@/components/kit";
+import { EmptyState, PageHeader } from "@/components/kit";
 import { UpdatedAt, dayLabel, timeIn, useApi, useMe, usePolledApi } from "@/components/my-ui";
 import { ActiveTimeCard } from "./_components/active-time";
+import { BreaksTodayCard } from "./_components/breaks-today";
 import { CurrentShiftCards } from "./_components/current-shift";
 import { IdleTimeCard } from "./_components/idle-time";
 import { CategoryTotals } from "./_components/categories";
@@ -88,10 +89,15 @@ export default function MyDashboard() {
           )}
         </Loaded>
         <Loaded load={sheet.load} reload={sheet.reload} label="today's timesheet">
-          {(s) => {
-            const d = s.days.find((x) => x.date === today);
-            return <StatCard label="Breaks today (completed shifts)" value={formatDuration(d?.breakMs ?? 0)} hint="An open shift's breaks are in the current shift" />;
-          }}
+          {(s) => (
+            <BreaksTodayCard
+              day={s.days.find((x) => x.date === today)}
+              current={current.load.state === "ready" ? current.load.data : null}
+              receivedAt={current.load.state === "ready" ? current.load.at : 0}
+              today={today}
+              tz={me.timezone}
+            />
+          )}
         </Loaded>
       </section>
 

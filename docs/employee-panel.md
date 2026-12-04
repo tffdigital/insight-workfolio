@@ -55,9 +55,12 @@ the keepalive already existed (one `devices` UPDATE per minute); the page polls 
 
 ## Today KPI row (`/my`)
 
-Attendance now · Current shift (net of breaks) with its live Breaks total · Active Time · Idle Time · Breaks today
-(completed shifts). `/activity/me`, `/attendance/current` and today's timesheet are polled every 30 s while the tab
-is visible; Current shift/Breaks tick each second from the server's `serverTime`. Idle Time is `/activity/me`
+Attendance now · Current shift (net of breaks) · Active Time · Idle Time · Breaks today. Breaks today = today's
+completed-shift breaks (timesheet) + the current shift's breaks (`/attendance/current`), each break counted once
+(`app/my/_lib/breaks-today.ts`). An open shift counts in full even if it started on an earlier date; a closed shift
+belongs to its clock-in date, as in the timesheet. `/activity/me`,
+`/attendance/current` and today's timesheet are polled every 30 s while the tab is visible; Current shift and a
+running break tick each second from the server's `serverTime`. Idle Time is `/activity/me`
 `idleTime` (stored IDLE of the local day, clipped to clocked-in non-break time, plus the live idle stretch).
 See `docs/features/EMPLOYEE-BREAK-IDLE-KPI.md`.
 

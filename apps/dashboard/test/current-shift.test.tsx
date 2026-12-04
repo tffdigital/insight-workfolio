@@ -30,32 +30,29 @@ test("clocked in, no breaks: labels, state, net advances with now", () => {
   assert.match(html, /Since 04:00/);
   assert.match(html, /Current shift \(net of breaks\)/);
   assert.equal(net(html), "2h 00m");
-  assert.equal(breaks(html), "Breaks 0h 00m");
+  assert.equal(breaks(html), undefined, "no separate break line (shown once, in Breaks today)");
+  assert.doesNotMatch(html, /Breaks/);
   assert.equal(net(render(current(120), RECEIVED + 5 * M)), "2h 05m");
 });
 
-test("break begins: Breaks grows with now while the net stays constant", () => {
+test("break begins: the net stays constant; no break line on this card", () => {
   const c = current(120, [brk(110, null)]);
   const a = render(c);
   const b = render(c, RECEIVED + 5 * M);
   assert.match(a, /On a break/);
-  assert.equal(breaks(a), "Breaks 0h 10m");
-  assert.equal(breaks(b), "Breaks 0h 15m");
+  assert.doesNotMatch(a + b, /Breaks/);
   assert.equal(net(a), "1h 50m");
   assert.equal(net(b), "1h 50m");
 });
 
-test("break ends: the break total is retained and the net resumes", () => {
+test("break ends: the net resumes", () => {
   const c = current(130, [brk(110, 125)]);
-  assert.equal(breaks(render(c)), "Breaks 0h 15m");
-  assert.equal(breaks(render(c, RECEIVED + 10 * M)), "Breaks 0h 15m");
   assert.equal(net(render(c)), "1h 55m");
   assert.equal(net(render(c, RECEIVED + 10 * M)), "2h 05m");
 });
 
-test("multiple breaks aggregate (completed + open)", () => {
+test("multiple breaks (completed + open) are all excluded from the net", () => {
   const c = current(200, [brk(30, 40), brk(100, 120), brk(190, null)]);
-  assert.equal(breaks(render(c)), "Breaks 0h 40m");
   assert.equal(net(render(c)), "2h 40m");
 });
 
@@ -63,7 +60,7 @@ test("net = elapsed − breaks at every tick", () => {
   const c = current(200, [brk(30, 40), brk(190, null)]);
   for (const dt of [0, 1, 7, 33]) {
     const html = render(c, RECEIVED + dt * M);
-    assert.equal(mins(net(html)) + mins(breaks(html)), 200 + dt, `+${dt} min`);
+    assert.equal(mins(net(html)), (200 + dt) - 10 - (10 + dt), `+${dt} min`); // elapsed − (closed 10 + running 10+dt)
   }
 });
 
@@ -71,8 +68,7 @@ test("poll replacement does not double count: new snapshot at the same instant s
   const before = render(current(120, [brk(110, null)]), RECEIVED + 61.5 * M); // 61.5 min since poll 1
   const after = render(current(181.5, [brk(110, null)]), RECEIVED + 61.5 * M, RECEIVED + 61.5 * M);
   assert.equal(net(before), net(after));
-  assert.equal(breaks(before), breaks(after));
-  assert.equal(breaks(after), "Breaks 1h 11m");
+  assert.equal(net(after), "1h 50m");
 });
 
 test("time before receivedAt never runs the clock backwards", () => {
