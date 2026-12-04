@@ -60,7 +60,7 @@ Consequence: features below marked **[C]** but not **[P]** exist only in code.
 | Monorepo, pnpm, TypeScript | ✓ pnpm 11, TS 6, workspaces `apps/*`, `packages/*` |
 | `apps/api` NestJS | ✓ 25 modules (attendance, schedule, alerts, reports, notifications, leave, holidays, teams, roles, projects, screenshots/timelapse, activity, websites, storage, desktop-updates, audit, …) |
 | `apps/dashboard` Next.js | ✓ Next 16.4, React 19.3, Tailwind 4; **no chart library** (charts would be hand-made SVG) |
-| `apps/desktop` Tauri | ✓ Tauri 2, Rust core (offline SQLite queue, activity collector, screenshots, tray, lock→break on Windows) |
+| `apps/desktop` Tauri | ✓ Tauri 2, Rust core (offline SQLite queue, activity collector, screenshots, tray, hand screen lock → break on macOS and Windows, Q8 2026-12-01) |
 | Turso/libSQL | ✓ `@libsql/client`; **production uses a local SQLite file on the VPS** (`file:/var/lib/workfolio/db/workfolio.db`), Turso still supported |
 | OneDrive/SharePoint | ✓ Microsoft Graph delegated, connected in production |
 | Roles | ✓ `ADMIN`/`EMPLOYEE` permission roles + `SUPER_ADMIN` identity + team heads (scoped reads). 39 permissions in `packages/shared/src/roles.ts`; Super-Admin-only: screenshot deletion, storage, roles, update publishing |

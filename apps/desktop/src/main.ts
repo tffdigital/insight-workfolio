@@ -609,8 +609,8 @@ let lockChain: Promise<void> = Promise.resolve();
 function onScreenLock(input: LockInput) {
   lockChain = lockChain
     .then(async () => {
-      // Windows only (Win+L). macOS never emits a hand lock; this also keeps a stale marker inert there.
-      if (app.platform !== "windows" || !app.profile || !app.queue || !app.engine) return;
+      // macOS and Windows (Q8): the collector emits a confirmed hand lock on both.
+      if (!app.profile || !app.queue || !app.engine) return;
       const key = cacheKey("lock_break");
       const marker = await kvGet<LockBreakMarker>(key);
       const step = lockBreakStep(project(app.current, app.queued)?.state ?? null, marker, input);
@@ -623,7 +623,7 @@ function onScreenLock(input: LockInput) {
     .catch((err) => console.error("screen lock break failed", err));
 }
 const checkScreenLock = () => {
-  if (IN_TAURI && app.platform === "windows" && app.profile) void invoke<boolean>("screen_locked").then((locked) => onScreenLock({ kind: "check", locked, nowMs: Date.now() }), () => undefined);
+  if (IN_TAURI && app.profile) void invoke<boolean>("screen_locked").then((locked) => onScreenLock({ kind: "check", locked, nowMs: Date.now() }), () => undefined);
 };
 if (IN_TAURI) {
   void listen<{ locked: boolean; atMs: number }>("screen-lock", ({ payload }) =>

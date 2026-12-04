@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { attendanceTotals, type AttendanceCurrent } from "@workfolio/shared";
 import { lockBreakStep, type LockBreakMarker, type LockInput } from "../src/lock-break.ts";
@@ -104,4 +105,29 @@ test("an unlock stamped before the lock (clock step, reordering) never ends the 
   d.send({ kind: "locked", atMs: at(100) });
   d.send({ kind: "unlocked", atMs: at(50) });
   assert.ok(Date.parse(d.queued[1]!.occurredAt) > Date.parse(d.queued[0]!.occurredAt));
+});
+
+test("unlock or check without a previous lock: nothing queued, manual break still works afterwards", () => {
+  const d = device();
+  d.send({ kind: "unlocked", atMs: at(10) });
+  d.send({ kind: "check", locked: false, nowMs: at(20) });
+  d.send({ kind: "check", locked: true, nowMs: at(30) }); // locked but no lock break marker: not ours
+  assert.equal(d.queued.length, 0);
+  assert.equal(d.state(), "CLOCKED_IN");
+  // Manual break through the same queue (the break buttons): start, a lock/unlock in between, end.
+  const manual = (type: "BREAK_START" | "BREAK_END", s: number) => d.queued.push({ id: crypto.randomUUID(), userId: "u", deviceId: "d", type, occurredAt: new Date(at(s)).toISOString(), status: "PENDING" });
+  manual("BREAK_START", 100);
+  d.send({ kind: "locked", atMs: at(110) });
+  d.send({ kind: "unlocked", atMs: at(200) });
+  manual("BREAK_END", 400);
+  assert.deepEqual(d.queued.map((e) => e.type), ["BREAK_START", "BREAK_END"]);
+  const totals = attendanceTotals({ start: d.session().clockInAt, end: null }, d.session().breaks.map((b) => ({ start: b.startedAt, end: b.endedAt })), at(600));
+  assert.equal(totals.breakMs, 300_000, "the manual break's own times, untouched by the lock");
+});
+
+test("Q8: lock → break is wired on macOS and Windows alike (no platform gate in main.ts)", () => {
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const wiring = main.slice(main.indexOf("// ---- Screen lock → break"), main.indexOf('$<HTMLFormElement>("#login-form")'));
+  assert.match(wiring, /listen<\{ locked: boolean; atMs: number \}>\("screen-lock"/);
+  assert.doesNotMatch(wiring, /platform/, "no macOS/Windows split");
 });
