@@ -204,6 +204,7 @@ function HistoryView({ page, tz, onPage }: { page: Paginated<AttendanceSession>;
                     {s.breaks.map((b) => (
                       <li key={b.id} className="whitespace-nowrap tabular-nums">
                         {timeIn(b.startedAt, tz)}–{b.endedAt ? `${timeIn(b.endedAt, tz)} (${formatDuration(Date.parse(b.endedAt) - Date.parse(b.startedAt))})` : "ongoing"}
+                        {b.cause === "SCREEN_LOCK" && <span className="text-muted"> · screen lock</span>}
                       </li>
                     ))}
                   </ul>

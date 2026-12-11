@@ -305,7 +305,7 @@ async function startSync() {
       client.request<SyncResponse>(
         "POST",
         "/attendance/sync",
-        { sentAt, events: items.map(({ id, type, occurredAt }) => ({ id, type, occurredAt })) },
+        { sentAt, events: items.map(({ id, type, occurredAt, cause }) => ({ id, type, occurredAt, ...(cause ? { cause } : {}) })) },
         deviceHeaders(),
       ),
     {
@@ -574,7 +574,7 @@ const STATE_ACTION = { CLOCK_IN: "Clock in", BREAK_START: "Break start", BREAK_E
 // ---- Actions ------------------------------------------------------------------
 
 /** Queues one attendance event (button or screen lock) at `occurredAt`; false when the state does not allow it. */
-async function recordAttendance(type: AttendanceEventType, occurredAt = new Date().toISOString()): Promise<boolean> {
+async function recordAttendance(type: AttendanceEventType, occurredAt = new Date().toISOString(), cause?: "SCREEN_LOCK"): Promise<boolean> {
   const p = project(app.current, app.queued);
   if (!app.queue || !app.engine || !p || !transition(p.state, type)) return false;
   // Screenshots stop before the break / clock-out time is taken: nothing can be captured after it.
@@ -590,6 +590,7 @@ async function recordAttendance(type: AttendanceEventType, occurredAt = new Date
       type,
       occurredAt,
       status: "PENDING",
+      ...(cause && type === "BREAK_START" ? { cause } : {}),
     });
     await reloadQueue();
   } finally {
@@ -609,21 +610,21 @@ let lockChain: Promise<void> = Promise.resolve();
 function onScreenLock(input: LockInput) {
   lockChain = lockChain
     .then(async () => {
-      // Windows only (Win+L). macOS never emits a hand lock; this also keeps a stale marker inert there.
-      if (app.platform !== "windows" || !app.profile || !app.queue || !app.engine) return;
+      // macOS and Windows (Q8): the collector emits a confirmed hand lock on both.
+      if (!app.profile || !app.queue || !app.engine) return;
       const key = cacheKey("lock_break");
       const marker = await kvGet<LockBreakMarker>(key);
       const step = lockBreakStep(project(app.current, app.queued)?.state ?? null, marker, input);
       // Marker before a BREAK_START (a restart in between still knows the break is the lock's); cleared
       // after a BREAK_END (a failed queue write is retried by the next check).
       if (step.marker && step.marker.lockedAtMs !== marker?.lockedAtMs) await kvSet(key, step.marker);
-      if (step.event) await recordAttendance(step.event.type, new Date(step.event.atMs).toISOString());
+      if (step.event) await recordAttendance(step.event.type, new Date(step.event.atMs).toISOString(), "SCREEN_LOCK");
       if (!step.marker && marker) await kvSet(key, null);
     })
     .catch((err) => console.error("screen lock break failed", err));
 }
 const checkScreenLock = () => {
-  if (IN_TAURI && app.platform === "windows" && app.profile) void invoke<boolean>("screen_locked").then((locked) => onScreenLock({ kind: "check", locked, nowMs: Date.now() }), () => undefined);
+  if (IN_TAURI && app.profile) void invoke<boolean>("screen_locked").then((locked) => onScreenLock({ kind: "check", locked, nowMs: Date.now() }), () => undefined);
 };
 if (IN_TAURI) {
   void listen<{ locked: boolean; atMs: number }>("screen-lock", ({ payload }) =>

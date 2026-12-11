@@ -335,22 +335,22 @@ describe("timesheet XLSX export (draft format)", () => {
     assert.match(x.part("xl/workbook.xml"), /<sheet [^>]*name="Timesheet"[^>]*\/>.*<sheet [^>]*name="Summary"/);
     const sheet = x.part("xl/worksheets/sheet1.xml");
     assert.match(sheet, /<pane ySplit="1"[^>]*state="frozen"\/>/);
-    assert.match(sheet, /<autoFilter ref="A1:P2"\/>/);
+    assert.match(sheet, /<autoFilter ref="A1:Q2"\/>/);
     if (!OPENPYXL) return t.skip("python3 openpyxl not installed: independent reader checks skipped");
     const wb = x.read();
     assert.deepEqual(wb.sheets, ["Timesheet", "Summary"]);
-    assert.deepEqual([wb.Timesheet.freeze, wb.Timesheet.filter], ["A2", "A1:P2"]);
+    assert.deepEqual([wb.Timesheet.freeze, wb.Timesheet.filter], ["A2", "A1:Q2"]);
     assert.deepEqual(wb.Timesheet.rows[0], TIMESHEET_CSV_COLUMNS.map((c) => c.header));
     const csv = records((await api(`/attendance/export?${week()}`, { bearer: a.bearer })).text);
     assert.deepEqual(wb.Timesheet.rows.slice(1), csv.map(asCells), "same rows as the CSV");
-    assert.deepEqual(wb.Timesheet.types[1], ["s", "s", "d", "s", "s", "s", "s", "s", "n", "n", "n", "n", "n", "n", "s", "s"], "text, a date cell, numeric minutes");
+    assert.deepEqual(wb.Timesheet.types[1], ["s", "s", "d", "s", "s", "s", "s", "s", "n", "n", "n", "n", "n", "n", "s", "s", "n"], "text, a date cell, numeric minutes");
     assert.equal(wb.Timesheet.formats[1][2], "yyyy-mm-dd");
   });
 
   test("summary sheet: exact counts and column sums only; no overtime, paid hours or leave", async (t) => {
     if (!OPENPYXL) return t.skip("python3 openpyxl not installed");
     const s = Object.fromEntries((await xlsx(week(), a.bearer)).read().Summary.rows.slice(1).map((r: unknown[]) => [r[0], r[1]]));
-    assert.equal(s.Format, "timesheet-csv-draft-1");
+    assert.equal(s.Format, "timesheet-csv-draft-2");
     assert.deepEqual([s["Work dates from"], s["Work dates to"], s["Time zone"]], [d2, addDays(d2, 6), "UTC"]);
     assert.deepEqual(
       [s["Shifts (rows)"], s["Completed shifts"], s["Open shifts"], s["Worked minutes (sum of the column)"], s["Break minutes (sum of the column)"], s["Active minutes (sum of the column)"], s["No activity record minutes (sum of the column)"]],
@@ -365,7 +365,7 @@ describe("timesheet XLSX export (draft format)", () => {
     const col = (h: string) => open[TIMESHEET_CSV_COLUMNS.findIndex((c) => c.header === h)];
     assert.deepEqual([col("Clock out"), col("Worked minutes"), col("Break minutes"), col("No activity record minutes"), col("Status")], [null, null, null, null, "Open: no clock-out recorded"]);
     const none = await xlsx(week(), empty.bearer);
-    assert.match(none.part("xl/worksheets/sheet1.xml"), /<autoFilter ref="A1:P1"\/>/);
+    assert.match(none.part("xl/worksheets/sheet1.xml"), /<autoFilter ref="A1:Q1"\/>/);
     const wb = none.read();
     assert.equal(wb.Timesheet.rows.length, 1);
     assert.equal(Object.fromEntries(wb.Summary.rows.map((r: unknown[]) => [r[0], r[1]]))["Shifts (rows)"], 0);
@@ -418,7 +418,7 @@ describe("timesheet XLSX export (draft format)", () => {
     assert.ok(ms < 10_000, `${ms} ms`);
     assert.ok(x.bytes.length < 1_000_000, `${x.bytes.length} bytes`);
     assert.ok(process.memoryUsage().heapUsed - heap < 200 * 1024 * 1024, "heap growth under 200 MB");
-    assert.match(x.part("xl/worksheets/sheet1.xml"), /<autoFilter ref="A1:P277"\/>/);
+    assert.match(x.part("xl/worksheets/sheet1.xml"), /<autoFilter ref="A1:Q277"\/>/);
     if (!OPENPYXL) return t.skip("python3 openpyxl not installed");
     const wb = x.read();
     assert.equal(wb.Timesheet.rows.length, 277);

@@ -7,6 +7,10 @@ import type { AttendanceSession, Paginated } from "./api.js";
 export const ATTENDANCE_STATES = ["CLOCKED_OUT", "CLOCKED_IN", "ON_BREAK"] as const;
 export type AttendanceState = (typeof ATTENDANCE_STATES)[number];
 
+/** Why a break started; no cause = by hand. */
+export const BREAK_CAUSES = ["SCREEN_LOCK"] as const;
+export type BreakCause = (typeof BREAK_CAUSES)[number];
+
 export const ATTENDANCE_EVENT_TYPES = ["CLOCK_IN", "BREAK_START", "BREAK_END", "CLOCK_OUT"] as const;
 export type AttendanceEventType = (typeof ATTENDANCE_EVENT_TYPES)[number];
 
@@ -102,6 +106,8 @@ export const syncEventSchema = z.object({
   type: z.enum(ATTENDANCE_EVENT_TYPES),
   /** Device clock when the employee pressed the button. */
   occurredAt: z.iso.datetime({ offset: true }),
+  /** BREAK_START only: the desktop app's hand screen lock started it (absent = manual). Ignored on other types. */
+  cause: z.enum(BREAK_CAUSES).optional(),
 });
 export type SyncEvent = z.infer<typeof syncEventSchema>;
 

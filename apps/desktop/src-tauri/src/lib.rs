@@ -175,7 +175,10 @@ fn activity_status(collector: State<Arc<Collector>>) -> CollectorStatus {
 /// lock opened if the unlock notification was missed, or after a restart (lock_break.ts).
 #[tauri::command]
 fn screen_locked() -> bool {
-    session_events::unobservable_now().0
+    // Locked, or not observable at all (asleep, another user's session in front, RDP disconnected):
+    // a lock break never ends until this user's unlocked screen is actually seen (QA-4).
+    let (locked, away) = session_events::unobservable_now();
+    locked || away
 }
 
 #[tauri::command]
@@ -586,6 +589,17 @@ pub fn run() {
             std::fs::create_dir_all(&config_dir)?;
             let store = prefs::Store { path: config_dir.join("prefs.json"), prefs: Mutex::new(prefs::load(&config_dir.join("prefs.json"))) };
             let stored = *store.prefs.lock().unwrap_or_else(|e| e.into_inner());
+            // Launch at login is ON by default, applied once per install: no prefs file yet and never
+            // registered with the OS. Saving the file marks it done; a later switch-off (in the app,
+            // System Settings or Task Manager) is never overridden.
+            if prefs::first_run(&store.path) && prefs::login_item::never_set() && !cfg!(debug_assertions) {
+                if let Err(e) = prefs::login_item::set(true) {
+                    eprintln!("[lifecycle] default launch at login not applied: {e}");
+                }
+                if let Err(e) = prefs::save(&store.path, &stored) {
+                    eprintln!("[lifecycle] prefs not saved after default launch at login: {e}");
+                }
+            }
             app.manage(tray::Shell::init(app.handle(), stored.show_seconds)?);
             app.manage(store);
             #[cfg(target_os = "macos")]

@@ -68,7 +68,7 @@ pnpm --filter @workfolio/desktop verify:native -- --only=autoswitch   # automati
 
 - **Lock step:** when the banner says so, press Control-Command-Q, stay locked (activity: ~20 s;
   screenshots: ~80 s, longer than the 60 s interval), then unlock with your password/Touch ID.
-  Expected: nothing is recorded while locked (neither active nor idle; the last interval ends at the lock); no screenshot while locked
+  Expected (Q8, corrected 2026-12-01): attendance shows **On break** ~2 s after the lock and **Clocked in** again after the unlock; nothing is recorded while locked (neither active nor idle; the last interval ends at the lock); no screenshot while locked
   (the app shows "Not taken: the screen was locked").
 - **Sleep step:** Apple menu › Sleep (or close the lid), wait at least 60 s, wake and unlock.
   Expected: nothing recorded during sleep, no screenshot at wake (the interval restarts), monitoring

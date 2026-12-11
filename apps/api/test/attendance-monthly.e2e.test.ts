@@ -195,7 +195,7 @@ test("export: CSV and XLSX, one row per employee, one column per day, codes, tot
   assert.equal(csv.headers.get("cache-control"), "no-store, private, max-age=0");
   const lines = csv.text.replace(/^\uFEFF/, "").trim().split("\r\n").map((l) => l.split(","));
   const header = lines[0]!;
-  assert.equal(header.length, 3 + 31 + 8);
+  assert.equal(header.length, 3 + 31 + 9);
   assert.deepEqual(header.slice(0, 4), ["Employee code", "Employee name", "Time zone", "2026-03-01"]);
   const mine = lines.find((l) => l[0] === "MON-EXP")!;
   assert.equal(mine[header.indexOf("2026-03-02")], "09:00–17:30");

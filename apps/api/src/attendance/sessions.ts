@@ -30,14 +30,14 @@ export async function withBreaks(db: DatabaseClient, rows: Row[]): Promise<Atten
   const bySession = new Map<string, AttendanceBreak[]>();
   for (const part of chunks(rows, BREAK_IDS_PER_QUERY)) {
     const { rows: breaks } = await db.execute({
-      sql: `SELECT id, attendance_session_id, started_at, ended_at FROM break_sessions
+      sql: `SELECT id, attendance_session_id, started_at, ended_at, cause FROM break_sessions
             WHERE attendance_session_id IN (${part.map(() => "?").join(", ")}) ORDER BY started_at`,
       args: part.map((r) => String(r.id)),
     });
     for (const b of breaks) {
       const key = String(b.attendance_session_id);
       const list = bySession.get(key) ?? [];
-      list.push({ id: String(b.id), startedAt: String(b.started_at), endedAt: str(b.ended_at) });
+      list.push({ id: String(b.id), startedAt: String(b.started_at), endedAt: str(b.ended_at), cause: (b.cause ?? null) as AttendanceBreak["cause"] });
       bySession.set(key, list);
     }
   }

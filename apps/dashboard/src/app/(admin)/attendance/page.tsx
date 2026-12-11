@@ -256,7 +256,7 @@ function Row({ row, now }: { row: LiveRow; now: number }) {
       </td>
       <td>{open ? formatInZone(s.clockInAt, row.timezone) : "—"}</td>
       <td>
-        {!open || !t ? "—" : openBreak ? `On break since ${formatInZone(openBreak.startedAt, row.timezone)}` : `${s.breaks.length} · ${formatDuration(t.breakMs)}`}
+        {!open || !t ? "—" : openBreak ? `On break since ${formatInZone(openBreak.startedAt, row.timezone)}${openBreak.cause === "SCREEN_LOCK" ? " (screen lock)" : ""}` : `${s.breaks.length} · ${formatDuration(t.breakMs)}`}
       </td>
       <td className="tabular-nums">
         {open && t ? formatDuration(t.netMs) : s && t ? <span className="text-muted">Last shift {formatDuration(t.netMs)}</span> : "—"}

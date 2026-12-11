@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { EmployeeRef, Paginated } from "./api.js";
 import { EXPORT_FORMATS, type Cell, type ExportFormat, type ShiftActivity } from "./export.js";
 import type { DailyAttendanceStatus } from "./schedule.js";
-import { buildTimesheet, dateRangeSchema, localDate, type AttendancePolicy, type TimesheetSessionInput } from "./timesheet.js";
+import { buildTimesheet, dateRangeSchema, localDate, screenLockOnly, type AttendancePolicy, type TimesheetSessionInput } from "./timesheet.js";
 
 export const summaryReportQuerySchema = dateRangeSchema.and(
   z.object({
@@ -26,6 +26,8 @@ export interface SummaryReportFigures {
   /** Recorded ACTIVE / IDLE intervals of those completed shifts, floored. */
   activeMinutes: number;
   idleMinutes: number;
+  /** Part of breakMinutes started by a screen lock (same rules, floored). Reporting only. */
+  screenLockBreakMinutes: number;
 }
 export interface SummaryReportRow extends SummaryReportFigures {
   employee: EmployeeRef;
@@ -60,6 +62,7 @@ export function summaryReportRow(
     workedDays: sheet.days.length,
     workedMinutes: minutes(sheet.totals.netMs),
     breakMinutes: minutes(sheet.totals.breakMs),
+    screenLockBreakMinutes: minutes(buildTimesheet(sessions.map(screenLockOnly), { ...opts, timeZone: employee.timezone }).totals.breakMs),
     activeMinutes: minutes(active),
     idleMinutes: minutes(idle),
   };
@@ -71,11 +74,12 @@ export const SUMMARY_REPORT_FIGURES: [string, keyof SummaryReportFigures][] = [
   ["Active minutes", "activeMinutes"],
   ["Idle minutes", "idleMinutes"],
   ["Break minutes", "breakMinutes"],
+  ["Screen-lock break minutes (part of break minutes)", "screenLockBreakMinutes"],
 ];
 
 /** Column sums (the totals row). */
 export function summaryReportTotals(rows: SummaryReportFigures[]): SummaryReportResponse["totals"] {
-  const t = { employees: rows.length, workedDays: 0, workedMinutes: 0, breakMinutes: 0, activeMinutes: 0, idleMinutes: 0 };
+  const t = { employees: rows.length, workedDays: 0, workedMinutes: 0, breakMinutes: 0, activeMinutes: 0, idleMinutes: 0, screenLockBreakMinutes: 0 };
   for (const r of rows) for (const [, k] of SUMMARY_REPORT_FIGURES) t[k] += r[k];
   return t;
 }
