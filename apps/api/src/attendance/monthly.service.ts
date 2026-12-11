@@ -81,7 +81,7 @@ export class MonthlyService {
       [
         { sql: `SELECT id, employee_id, clock_in_at, clock_out_at FROM attendance_sessions WHERE ${inWindow}`, args: [...ids, ...window] },
         {
-          sql: `SELECT attendance_session_id AS sid, started_at, ended_at FROM break_sessions
+          sql: `SELECT attendance_session_id AS sid, started_at, ended_at, cause FROM break_sessions
                 WHERE attendance_session_id IN (SELECT id FROM attendance_sessions WHERE ${inWindow})`,
           args: [...ids, ...window],
         },
@@ -109,7 +109,7 @@ export class MonthlyService {
           id: String(r.id),
           clockInAt: String(r.clock_in_at),
           clockOutAt: str(r.clock_out_at),
-          breaks: (breaksOf.get(String(r.id)) ?? []).map((b) => ({ startedAt: String(b.started_at), endedAt: str(b.ended_at) })),
+          breaks: (breaksOf.get(String(r.id)) ?? []).map((b) => ({ startedAt: String(b.started_at), endedAt: str(b.ended_at), cause: b.cause === "SCREEN_LOCK" ? ("SCREEN_LOCK" as const) : null })),
         } satisfies TimesheetSessionInput,
       })),
       (x) => x.employeeId,

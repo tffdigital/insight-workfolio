@@ -99,12 +99,19 @@ export interface TimesheetSessionInput {
   id: string;
   clockInAt: string;
   clockOutAt: string | null;
-  breaks: { startedAt: string; endedAt: string | null }[];
+  breaks: { startedAt: string; endedAt: string | null; cause?: "SCREEN_LOCK" | null }[];
   corrected?: boolean;
   clockInSource?: SessionSource;
 }
 
 export type SessionSource = "ONLINE" | "OFFLINE_SYNC" | "CORRECTION";
+
+/**
+ * The same session with only its screen-lock breaks. The usual totals (attendanceTotals / buildTimesheet)
+ * over it give the screen-lock part of the break total: same shifts, same completeness, never more than
+ * the full break total. Reporting only: break, worked and payroll figures always use every break.
+ */
+export const screenLockOnly = <T extends { breaks: readonly { cause?: string | null }[] }>(s: T): T => ({ ...s, breaks: s.breaks.filter((b) => b.cause === "SCREEN_LOCK") });
 
 export interface TimesheetDay {
   /** Local date of clock-in; a midnight-crossing shift belongs to the day it started. */

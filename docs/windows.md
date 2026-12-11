@@ -92,8 +92,8 @@ This needs the owner's explicit sign-off; until then `GetLastInputInfo` stays as
   `Default` (`Winlogon`: lock screen, UAC prompt, Ctrl+Alt+Del; screen saver) means locked.
   Access denied (error 5) when opening also means locked. Any other failure is treated as unknown
   and counts as unlocked, as on macOS, so a broken query never stops monitoring by itself.
-- **A screen locked by hand (Win+L) is a BREAK** (Windows only: `LOCK_BREAKS = cfg!(windows)`; macOS keeps
-  every lock IDLE as before. `collector.rs` `manual_lock`,
+- **A screen locked by hand (Win+L) is a BREAK**, on Windows and macOS alike (owner requirement Q8,
+  corrected 2026-12-01; `docs/status/Q8-SCREEN-LOCK-IS-BREAK.md`. `collector.rs` `manual_lock`,
   `src/lock-break.ts`): while monitoring, a lock with input in the last 30 s, displays on, not going
   to sleep and not within 10 s of a wake, still locked 2 s later, queues an attendance `BREAK_START`
   at the lock time; the unlock queues `BREAK_END` (only for a break a lock opened). Nothing is
@@ -342,10 +342,11 @@ equivalent applied. On macOS `app_local_data_dir` and `app_data_dir` are the sam
    "Unknown app (protected)"; Calculator shows its own name and `calculatorapp.exe`, not "Application Frame Host".
 4. Idle threshold and resume; `Win+L` lock/unlock; sleep and wake (including Modern Standby). **NOT RUN.**
    Expected:
-   - `Win+L`: `[session] Locked` in the log; IDLE from the lock until unlock (no ACTIVE time, even while typing the password), then `[session] Unlocked` and ACTIVE again.
+   - `Win+L` right after typing: `[session] Locked` in the log; attendance shows **On break** within ~2 s (BREAK_START at the lock time); no ACTIVE or IDLE while locked (even while typing the password); `[session] Unlocked`, then BREAK_END and ACTIVE again from the next sample.
+   - Screen saver / display-off lock after the idle threshold: IDLE (not a break) until unlock.
    - Hold one key for 30 s in Notepad: the app never shows "no input for …" and no IDLE is recorded.
    - Leave the PC for the threshold: "Idle since …" in the app, IDLE in the admin and employee dashboards within about a minute; touch the mouse: ACTIVE again within about a minute. Repeat with the window closed to the tray for 10+ minutes.
-   - Windows Hello (face/fingerprint) unlock: the locked time stays IDLE.
+   - Windows Hello (face/fingerprint) unlock: the locked time follows the lock rule above (BREAK after a hand lock, IDLE after an inactivity lock).
    - Sleep (Start → Power → Sleep): `WillSleep`, then after wake `DidWake` (once or twice). The interval closes at sleep.
    - Fast user switch (Start → user icon → other user, then back): `SessionResigned`, then `SessionActive` and `Unlocked`.
    - UAC prompt (e.g. run an installer): IDLE while the prompt is up.

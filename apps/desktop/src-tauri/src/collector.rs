@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// Screen lock by hand = break is a Windows feature (Win+L). On macOS a lock stays IDLE as it always was.
-const LOCK_BREAKS: bool = cfg!(windows);
+// Q8 (owner, corrected 2026-12-01): a screen lock by hand is a BREAK on macOS (Ctrl+Cmd+Q, menu, hot
+// corner) and Windows (Win+L) alike. Inactivity is IDLE; the two are separate events.
 
 /// A lock counts as by hand only with keyboard/mouse input this recent (the lock shortcut, the menu, a
 /// hot corner): a screen saver or display-sleep lock comes after inactivity and stays IDLE as before.
@@ -71,8 +71,8 @@ pub struct CollectorStatus {
     pub idle_since_ms: Option<i64>,
     /// Latest unobserved stretch while monitoring (sleep, suspended app, clock change): [start, end] ms.
     pub last_gap_ms: Option<(i64, i64)>,
-    /// Windows: a hand lock is a break (from the lock until unlock; set while it is being confirmed
-    /// too). Nothing is attributed meanwhile. Always false on macOS.
+    /// A hand lock is a break (from the lock until unlock; set while it is being confirmed too).
+    /// Nothing is attributed meanwhile. macOS and Windows.
     pub lock_break: bool,
 }
 
@@ -117,8 +117,6 @@ pub struct Collector {
     started: Instant,
     /// Set by `configure` to take the first sample right away instead of one period later.
     wake: AtomicBool,
-    /// Whether a hand lock is a break (LOCK_BREAKS; tests set it to cover the Windows behaviour anywhere).
-    lock_breaks: bool,
 }
 
 fn now_ms() -> i64 {
@@ -138,7 +136,6 @@ impl Collector {
             }),
             started: Instant::now(),
             wake: AtomicBool::new(false),
-            lock_breaks: LOCK_BREAKS,
         }
     }
 
@@ -218,13 +215,17 @@ impl Collector {
                     st.status.last_gap_ms = None;
                 }
             }
-            WillSleep | SessionResigned => {
-                // A lock still being confirmed was the sleep's or the switch's: not a break.
+            // A lock still being confirmed was the sleep's, the switch's, the display going off (lid
+            // close / power button before a slow suspend) or the wake's lock screen (a lock queued
+            // ahead of DidWake in the same batch): not a break.
+            WillSleep | SessionResigned | ScreensSlept | DidWake => {
                 if st.pending_lock.take().is_some() {
                     st.status.lock_break = false;
                 }
+                if t.event == DidWake {
+                    st.last_wake_ms = Some(t.at_ms);
+                }
             }
-            DidWake => st.last_wake_ms = Some(t.at_ms),
             _ => {}
         }
         if st.mode != "ACTIVE" {
@@ -242,7 +243,7 @@ impl Collector {
             st.tracker.interrupt(t.at_ms)
         } else if st.status.lock_break {
             Vec::new() // a repeated lock notification: the break is already under way
-        } else if self.lock_breaks && manual_lock(&session, idle_ms, tracker_idle, st.last_wake_ms, t.at_ms) {
+        } else if manual_lock(&session, idle_ms, tracker_idle, st.last_wake_ms, t.at_ms) {
             st.pending_lock = Some(t.at_ms);
             st.status.lock_break = true;
             st.tracker.interrupt(t.at_ms)
@@ -267,7 +268,7 @@ impl Collector {
         let mut st = self.lock_state();
         let at_ms = st.pending_lock.filter(|at| now_ms - at >= LOCK_CONFIRM_MS)?;
         st.pending_lock = None;
-        if st.mode != "ACTIVE" || !session.locked || session.asleep || session.session_inactive {
+        if st.mode != "ACTIVE" || !session.locked || session.asleep || session.display_asleep || session.session_inactive {
             st.status.lock_break = false;
             return None;
         }
@@ -629,53 +630,58 @@ mod tests {
         c.configure(db, mode.into(), Some(("user-1".into(), "device-1".into())), Config::new(15, 300));
     }
 
-    /// The Windows collector, on any host: WTS_SESSION_LOCK/UNLOCK, PBT_APMSUSPEND/RESUME and the console
-    /// display state arrive as these Event values (win/session.rs `event_for`, tested there).
-    fn windows_collector() -> Collector {
-        Collector { lock_breaks: true, ..Collector::new() }
+    /// The lock/unlock events of each platform, on any host. Windows through the real
+    /// WM_WTSSESSION_CHANGE mapping (win/session.rs `event_for`); macOS as the Locked/Unlocked that
+    /// session_events maps com.apple.screenIsLocked/screenIsUnlocked to.
+    fn lock_events() -> [(&'static str, session_events::Event, session_events::Event); 2] {
+        use crate::win::session::{event_for, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
+        let w = |p: u32| event_for(WM_WTSSESSION_CHANGE, p as usize).unwrap();
+        [("windows", w(WTS_SESSION_LOCK), w(WTS_SESSION_UNLOCK)), ("macos", session_events::Event::Locked, session_events::Event::Unlocked)]
+    }
+
+    /// Q8: a hand lock (Win+L; Ctrl+Cmd+Q, Apple menu, hot corner) is a BREAK on both platforms.
+    #[test]
+    fn hand_lock_is_a_break_never_idle_on_windows_and_macos_and_activity_resumes_only_after_the_unlock() {
+        for (os_name, lock, unlock) in lock_events() {
+            let (path, db) = db();
+            let c = Collector::new();
+            active(&c);
+            let mut os = SessionState::default();
+            feed(&c, &db, sample(0, "Code", 0));
+            feed(&c, &db, sample(15, "Code", 0));
+            deliver_input(&c, &db, &mut os, lock, 20, 400); // the lock shortcut was the last input
+            assert_eq!(rows(&db, "PENDING"), vec![("ACTIVE".into(), Some("Code".into()), 0, 20)], "{os_name}: activity ends at the lock");
+            assert!(rows(&db, "OPEN").is_empty(), "{os_name}: no IDLE interval opens");
+            assert!(!c.status().idle && c.status().locked);
+            assert_eq!(c.due_lock_break(21_000, os), None, "not before LOCK_CONFIRM_MS");
+            assert_eq!(c.due_lock_break(22_000, os), Some(20_000), "{os_name}: break starts at the lock time");
+            assert_eq!(c.due_lock_break(30_000, os), None, "reported once");
+            assert!(c.status().lock_break);
+            // Repeated lock notifications while locked: still one break, still nothing idle.
+            deliver_input(&c, &db, &mut os, lock, 25, 0);
+            assert_eq!(c.due_lock_break(40_000, os), None, "{os_name}: no duplicate break");
+            // Locked samples before the webview pauses monitoring: unobserved, never IDLE.
+            feed(&c, &db, Sample { away: true, ..locked(30) });
+            assert!(rows(&db, "OPEN").is_empty() && rows(&db, "PENDING").len() == 1);
+            set_mode(&c, &db, "PAUSED_BREAK");
+            deliver_input(&c, &db, &mut os, unlock, 600, 0);
+            assert!(!c.status().lock_break && !c.status().locked);
+            set_mode(&c, &db, "ACTIVE"); // BREAK_END queued by the webview
+            // Activity detection resumes from the first sample after the unlock; nothing assumed before it.
+            feed(&c, &db, sample(601, "Mail", 0));
+            feed(&c, &db, sample(616, "Mail", 0));
+            assert_eq!(rows(&db, "OPEN"), vec![("ACTIVE".into(), Some("Mail".into()), 601, 616)]);
+            assert_eq!(c.status().last_gap_ms, None, "a break is not an unobserved gap");
+            assert!(rows(&db, "PENDING").iter().all(|r| r.0 != "IDLE"), "{os_name}: no idle anywhere");
+            crate::queue::tests::remove_db(&path);
+        }
     }
 
     #[test]
-    fn windows_win_l_is_a_break_never_idle_and_activity_resumes_only_after_the_unlock() {
+    fn suspend_resume_display_off_and_screen_saver_locks_are_not_breaks() {
         use session_events::Event::*;
         let (path, db) = db();
-        let c = windows_collector();
-        active(&c);
-        let mut os = SessionState::default();
-        feed(&c, &db, sample(0, "Code", 0));
-        feed(&c, &db, sample(15, "Code", 0));
-        deliver_input(&c, &db, &mut os, Locked, 20, 400); // the lock shortcut was the last input
-        assert_eq!(rows(&db, "PENDING"), vec![("ACTIVE".into(), Some("Code".into()), 0, 20)], "activity ends at the lock");
-        assert!(rows(&db, "OPEN").is_empty(), "no IDLE interval opens");
-        assert!(!c.status().idle && c.status().locked);
-        assert_eq!(c.due_lock_break(21_000, os), None, "not before LOCK_CONFIRM_MS");
-        assert_eq!(c.due_lock_break(22_000, os), Some(20_000), "break starts at the lock time");
-        assert_eq!(c.due_lock_break(30_000, os), None, "reported once");
-        assert!(c.status().lock_break);
-        // Repeated lock notifications while locked: still one break, still nothing idle.
-        deliver_input(&c, &db, &mut os, Locked, 25, 0);
-        assert_eq!(c.due_lock_break(40_000, os), None, "no duplicate break");
-        // Locked samples before the webview pauses monitoring: unobserved, never IDLE.
-        feed(&c, &db, Sample { away: true, ..locked(30) });
-        assert!(rows(&db, "OPEN").is_empty() && rows(&db, "PENDING").len() == 1);
-        set_mode(&c, &db, "PAUSED_BREAK");
-        deliver_input(&c, &db, &mut os, Unlocked, 600, 0);
-        assert!(!c.status().lock_break && !c.status().locked);
-        set_mode(&c, &db, "ACTIVE"); // BREAK_END queued by the webview
-        // Activity detection resumes from the first sample after the unlock; nothing assumed before it.
-        feed(&c, &db, sample(601, "Mail", 0));
-        feed(&c, &db, sample(616, "Mail", 0));
-        assert_eq!(rows(&db, "OPEN"), vec![("ACTIVE".into(), Some("Mail".into()), 601, 616)]);
-        assert_eq!(c.status().last_gap_ms, None, "a break is not an unobserved gap");
-        assert!(rows(&db, "PENDING").iter().all(|r| r.0 != "IDLE"), "no idle anywhere");
-        crate::queue::tests::remove_db(&path);
-    }
-
-    #[test]
-    fn windows_suspend_resume_display_off_and_screen_saver_locks_are_not_breaks() {
-        use session_events::Event::*;
-        let (path, db) = db();
-        let c = windows_collector();
+        let c = Collector::new();
         active(&c);
         let mut os = SessionState::default();
         feed(&c, &db, sample(0, "Code", 0));
@@ -690,7 +696,8 @@ mod tests {
         deliver_input(&c, &db, &mut os, Locked, 3_605, 0);
         assert_eq!(c.due_lock_break(3_700_000, os), None, "lock at wake");
         deliver_input(&c, &db, &mut os, Unlocked, 3_700, 0);
-        // Display slept after inactivity, then the screen locked: idle as before.
+        // Display slept, then the screen locked (inactivity, or a hot corner "Put Display to Sleep"):
+        // IDLE, never a screen-lock break. Owner decision 2026-12-11 (SCREEN-LOCK-BREAK-FINAL-REPORT §6).
         feed(&c, &db, Sample { mono_ms: 3_000, ..sample(3_701, "Code", 0) });
         deliver_input(&c, &db, &mut os, ScreensSlept, 3_710, 0);
         deliver_input(&c, &db, &mut os, Locked, 3_711, 0);
@@ -706,7 +713,21 @@ mod tests {
         deliver_input(&c, &db, &mut os, Locked, 4_000, 100);
         deliver_input(&c, &db, &mut os, Unlocked, 4_001, 0);
         assert_eq!(c.due_lock_break(4_010_000, os), None, "quick lock/unlock");
-        // While not monitoring (clocked out, on a break, no consent): never a break from a lock.
+        // QA-2: lid close / power button with a slow suspend: lock, display off, suspend > 2 s later.
+        deliver_input(&c, &db, &mut os, Locked, 4_100, 100);
+        deliver_input(&c, &db, &mut os, ScreensSlept, 4_101, 100);
+        assert_eq!(c.due_lock_break(4_110_000, os), None, "display off while confirming: not a break");
+        assert!(!c.status().lock_break);
+        deliver_input(&c, &db, &mut os, ScreensWoke, 4_200, 0);
+        deliver_input(&c, &db, &mut os, Unlocked, 4_200, 0);
+        // QA-3: the wake's lock screen delivered ahead of DidWake (same batch): not a break.
+        deliver_input(&c, &db, &mut os, Locked, 4_300, 100);
+        deliver_input(&c, &db, &mut os, DidWake, 4_300, 100);
+        assert_eq!(c.due_lock_break(4_310_000, os), None, "lock queued before DidWake: not a break");
+        deliver_input(&c, &db, &mut os, Unlocked, 4_400, 0);
+        // While not monitoring (clocked out, on a break, org monitoring off, notice not accepted): no lock
+        // detection at all, so no break. Owner decision 2026-12-11: consent/privacy gate kept; the locked
+        // time stays unobserved ("No activity record"), never productive.
         set_mode(&c, &db, "STOPPED");
         deliver_input(&c, &db, &mut os, Locked, 5_000, 100);
         assert_eq!(c.due_lock_break(5_010_000, os), None, "not monitoring");
@@ -727,30 +748,36 @@ mod tests {
         assert!(!manual_lock(&SessionState { session_inactive: true, ..awake }, 500, false, None, 100_000));
     }
 
-    /// macOS keeps its behaviour: a lock is IDLE from the lock to the unlock, even right after input,
-    /// and nothing is ever sent to start a break (com.apple.screenIsLocked is the same Locked event).
+    /// Q8: inactivity is IDLE on both platforms (no attendance event), and a lock that comes after
+    /// the inactivity (screen saver, display sleep) stays IDLE: lock and inactivity are separate events.
     #[test]
-    fn macos_lock_stays_idle_and_never_starts_a_break() {
-        use session_events::Event::*;
-        #[cfg(target_os = "macos")]
-        assert!(!Collector::new().lock_breaks, "lock breaks are off in the macOS build");
-        let (path, db) = db();
-        let c = Collector { lock_breaks: false, ..Collector::new() };
-        active(&c);
-        let mut os = SessionState::default();
-        feed(&c, &db, sample(0, "Code", 0));
-        feed(&c, &db, sample(15, "Code", 0));
-        deliver_input(&c, &db, &mut os, Locked, 20, 400); // Ctrl+Cmd+Q, right after typing
-        assert_eq!(rows(&db, "OPEN"), vec![("IDLE".into(), None, 20, 20)], "idle starts at the lock, as before");
-        assert_eq!(c.due_lock_break(30_000, os), None, "no break");
-        assert!(!c.status().lock_break && c.status().idle && c.status().locked);
-        for t in (30..=90).step_by(15) {
-            feed(&c, &db, locked(t));
+    fn inactivity_is_idle_on_windows_and_macos_and_a_later_lock_stays_idle() {
+        for (os_name, lock, unlock) in lock_events() {
+            let (path, db) = db();
+            let c = Collector::new();
+            active(&c); // idle threshold 300 s
+            let mut os = SessionState::default();
+            feed(&c, &db, sample(0, "Code", 0));
+            feed(&c, &db, sample(15, "Code", 0));
+            // No input from 15 s: crosses the threshold at 315 s; idle counts from the last input.
+            for t in (30..=330).step_by(15) {
+                feed(&c, &db, sample(t, "Code", t - 15));
+            }
+            assert!(c.status().idle, "{os_name}: idle after the threshold");
+            assert_eq!(rows(&db, "OPEN"), vec![("IDLE".into(), None, 15, 330)], "{os_name}: IDLE from the last input");
+            // Screen saver locks at 340 s, 325 s after the last input: not by hand, stays IDLE.
+            deliver_input(&c, &db, &mut os, lock, 340, 325_000);
+            assert_eq!(c.due_lock_break(400_000, os), None, "{os_name}: an inactivity lock is not a break");
+            assert!(!c.status().lock_break && c.status().idle && c.status().locked);
+            for t in (345..=390).step_by(15) {
+                feed(&c, &db, locked(t));
+            }
+            deliver_input(&c, &db, &mut os, unlock, 400, 0);
+            feed(&c, &db, sample(400, "Code", 0));
+            feed(&c, &db, sample(415, "Code", 0));
+            assert_eq!(rows(&db, "PENDING"), vec![("ACTIVE".into(), Some("Code".into()), 0, 15), ("IDLE".into(), None, 15, 400)], "{os_name}: durations");
+            assert_eq!(rows(&db, "OPEN"), vec![("ACTIVE".into(), Some("Code".into()), 400, 415)]);
+            crate::queue::tests::remove_db(&path);
         }
-        assert_eq!(rows(&db, "OPEN"), vec![("IDLE".into(), None, 20, 90)], "IDLE while locked");
-        deliver_input(&c, &db, &mut os, Unlocked, 95, 0);
-        feed(&c, &db, sample(95, "Code", 0));
-        assert_eq!(rows(&db, "PENDING"), vec![("ACTIVE".into(), Some("Code".into()), 0, 20), ("IDLE".into(), None, 20, 95)]);
-        crate::queue::tests::remove_db(&path);
     }
 }

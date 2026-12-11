@@ -21,6 +21,9 @@ pub struct QueuedEvent {
     pub status: String,
     #[serde(default)]
     pub reason: Option<String>,
+    /// Why a BREAK_START happened: `SCREEN_LOCK` when the hand screen lock started it, else none (manual).
+    #[serde(default)]
+    pub cause: Option<String>,
 }
 
 fn pending() -> String {
@@ -58,7 +61,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
            type        TEXT NOT NULL CHECK (type IN ('CLOCK_IN', 'BREAK_START', 'BREAK_END', 'CLOCK_OUT')),
            occurred_at TEXT NOT NULL,
            status      TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'REJECTED')),
-           reason      TEXT
+           reason      TEXT,
+           cause       TEXT CHECK (cause IN ('SCREEN_LOCK'))
          ) STRICT;
          CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
          -- Activity intervals awaiting upload. OPEN = still being extended (checkpointed every
@@ -111,6 +115,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     if !conn.prepare("SELECT 1 FROM pragma_table_info('screenshots') WHERE name = 'blurred'")?.exists([])? {
         conn.execute_batch("ALTER TABLE screenshots ADD COLUMN blurred INTEGER NOT NULL DEFAULT 0 CHECK (blurred IN (0, 1))")?;
     }
+    // Queues created before break causes: their events were all manual.
+    if !conn.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'cause'")?.exists([])? {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN cause TEXT CHECK (cause IN ('SCREEN_LOCK'))")?;
+    }
     Ok(conn)
 }
 
@@ -137,9 +145,13 @@ pub fn open_or_recover(path: &Path) -> rusqlite::Result<(Connection, Option<Path
 
 /// Idempotent: re-adding an existing event id is a no-op.
 pub fn add(conn: &Connection, e: &QueuedEvent) -> rusqlite::Result<()> {
+    // INSERT OR IGNORE would also swallow the CHECK: refuse loudly instead of dropping the event.
+    if e.cause.as_deref().is_some_and(|c| c != "SCREEN_LOCK") {
+        return Err(rusqlite::Error::InvalidParameterName("cause".into()));
+    }
     conn.execute(
-        "INSERT OR IGNORE INTO events (id, user_id, device_id, type, occurred_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![e.id, e.user_id, e.device_id, e.kind, e.occurred_at],
+        "INSERT OR IGNORE INTO events (id, user_id, device_id, type, occurred_at, cause) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![e.id, e.user_id, e.device_id, e.kind, e.occurred_at, e.cause],
     )?;
     Ok(())
 }
@@ -147,7 +159,7 @@ pub fn add(conn: &Connection, e: &QueuedEvent) -> rusqlite::Result<()> {
 /// Pending and rejected events of one employee on one registered device, oldest first.
 pub fn list(conn: &Connection, user_id: &str, device_id: &str) -> rusqlite::Result<Vec<QueuedEvent>> {
     let mut stmt = conn.prepare(
-        "SELECT id, user_id, device_id, type, occurred_at, status, reason FROM events
+        "SELECT id, user_id, device_id, type, occurred_at, status, reason, cause FROM events
          WHERE user_id = ?1 AND device_id = ?2 ORDER BY seq",
     )?;
     stmt.query_map(params![user_id, device_id], |r| {
@@ -159,6 +171,7 @@ pub fn list(conn: &Connection, user_id: &str, device_id: &str) -> rusqlite::Resu
             occurred_at: r.get(4)?,
             status: r.get(5)?,
             reason: r.get(6)?,
+            cause: r.get(7)?,
         })
     })?
     .collect()
@@ -353,6 +366,7 @@ pub mod tests {
             occurred_at: "2026-10-12T09:00:00.000Z".into(),
             status: pending(),
             reason: None,
+            cause: None,
         }
     }
 
@@ -385,6 +399,30 @@ pub mod tests {
         let conn = open(&path).unwrap();
         let ids: Vec<_> = list(&conn, "u1", "dev-1").unwrap().into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["e1", "e2", "e3"]);
+        remove_db(&path);
+    }
+
+    #[test]
+    fn break_cause_round_trips_and_older_queues_gain_the_column() {
+        let path = temp_db();
+        {
+            // A queue from before break causes, with a pending event in it.
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
+                   device_id TEXT NOT NULL, type TEXT NOT NULL, occurred_at TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'PENDING', reason TEXT) STRICT;
+                 INSERT INTO events (id, user_id, device_id, type, occurred_at) VALUES ('old', 'u1', 'dev-1', 'BREAK_START', 'x');",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        add(&conn, &QueuedEvent { cause: Some("SCREEN_LOCK".into()), ..event("lock", "u1", "BREAK_START") }).unwrap();
+        let causes: Vec<_> = list(&conn, "u1", "dev-1").unwrap().into_iter().map(|e| (e.id, e.cause)).collect();
+        assert_eq!(causes, [("old".to_string(), None), ("lock".to_string(), Some("SCREEN_LOCK".to_string()))]);
+        assert!(add(&conn, &QueuedEvent { cause: Some("SLEEP".into()), ..event("bad", "u1", "BREAK_START") }).is_err(), "only SCREEN_LOCK");
+        assert_eq!(list(&conn, "u1", "dev-1").unwrap().len(), 2);
+        drop(conn);
         remove_db(&path);
     }
 

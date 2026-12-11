@@ -31,6 +31,13 @@ pub fn load(path: &Path) -> Prefs {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// No prefs file yet = this install has never run (any in-app preference change, including turning
+/// launch at login off, writes the file). The caller also requires the OS to show no registration,
+/// so a switch-off in System Settings / Task Manager is never undone.
+pub fn first_run(path: &Path) -> bool {
+    !path.exists()
+}
+
 pub fn save(path: &Path, prefs: &Prefs) -> std::io::Result<()> {
     let json = serde_json::json!({ "showSeconds": prefs.show_seconds, "hideDockIcon": prefs.hide_dock_icon });
     let mut opts = std::fs::OpenOptions::new();
@@ -55,6 +62,11 @@ pub mod login_item {
 
     pub fn enabled() -> bool {
         unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
+    }
+
+    /// Never registered (a switch-off in System Settings leaves RequiresApproval, not this).
+    pub fn never_set() -> bool {
+        unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::NotRegistered }
     }
 
     pub fn set(on: bool) -> Result<(), String> {
@@ -148,6 +160,11 @@ pub mod login_item {
         ours && super::startup_approved(read(APPROVED, RRF_RT_REG_BINARY).as_deref())
     }
 
+    /// No Run value and no Task Manager switch: never registered, never switched off.
+    pub fn never_set() -> bool {
+        read(RUN, RRF_RT_REG_SZ).is_none() && read(APPROVED, RRF_RT_REG_BINARY).is_none()
+    }
+
     pub fn set(on: bool) -> Result<(), String> {
         if !on {
             return match delete(RUN) {
@@ -174,6 +191,10 @@ pub mod login_item {
         false
     }
 
+    pub fn never_set() -> bool {
+        false
+    }
+
     pub fn set(on: bool) -> Result<(), String> {
         if on { Err("Launch at login is only available on macOS in this version.".into()) } else { Ok(()) }
     }
@@ -189,7 +210,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("prefs.json");
         assert_eq!(load(&path), Prefs::default());
+        assert!(first_run(&path), "no file: first run, launch at login gets its default");
         std::fs::write(&path, "{not json").unwrap();
+        assert!(!first_run(&path), "any saved file: the employee's choice stands");
         assert_eq!(load(&path), Prefs::default());
         let p = Prefs { show_seconds: true, hide_dock_icon: true, launch_at_login: true };
         save(&path, &p).unwrap();

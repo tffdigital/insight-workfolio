@@ -86,3 +86,20 @@ test("fresh file database: 0001-0017 and 0019 apply once, re-run applies nothing
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("P0/Leave coordination: 0039_break_cause applied first, a later 0038_* (leave) is gap-filled once", async () => {
+  const db = createDatabase({ url: ":memory:" });
+  await migrate(db);
+  assert.equal((await ids(db)).at(-1), "0039_break_cause");
+  const leave = { id: "0038_leave_probe", statements: ["CREATE TABLE leave_probe (x INTEGER) STRICT"] };
+  const at = MIGRATIONS.findIndex((m) => m.id === "0039_break_cause");
+  MIGRATIONS.splice(at, 0, leave);
+  try {
+    assert.deepEqual(await migrate(db), [leave.id]);
+    assert.deepEqual(await migrate(db), []);
+    await db.execute("INSERT INTO break_sessions (id, attendance_session_id, started_at, status, cause) SELECT 'x', 'y', 'z', 'OPEN', 'SCREEN_LOCK' WHERE 0");
+  } finally {
+    MIGRATIONS.splice(at, 1);
+  }
+  db.close();
+});

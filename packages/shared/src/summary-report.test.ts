@@ -26,7 +26,7 @@ test("IST range: cross-midnight shift belongs to its start day; open shift and o
   const sheet = buildTimesheet(sessions, { ...range, timeZone: "Asia/Kolkata" });
   assert.equal(r.workedMinutes, Math.floor(sheet.totals.netMs / 60_000));
   assert.equal(r.breakMinutes, Math.floor(sheet.totals.breakMs / 60_000));
-  assert.deepEqual({ ...r, employee: undefined }, { employee: undefined, workedDays: 4, workedMinutes: 1049 /* 479.75 + 510 + 60, floored once */, breakMinutes: 30, activeMinutes: 450 + 60, idleMinutes: 30 });
+  assert.deepEqual({ ...r, employee: undefined }, { employee: undefined, workedDays: 4, workedMinutes: 1049 /* 479.75 + 510 + 60, floored once */, breakMinutes: 30, activeMinutes: 450 + 60, idleMinutes: 30, screenLockBreakMinutes: 0 });
 });
 
 test("DST week in America/New_York: elapsed time, not wall time", () => {
@@ -39,9 +39,9 @@ test("DST week in America/New_York: elapsed time, not wall time", () => {
 test("empty: zeros, totals row, query validation", () => {
   const r = summaryReportRow(emp("UTC"), [], new Map(), { from: "2026-03-01", to: "2026-03-01" });
   assert.deepEqual([r.workedDays, r.workedMinutes, r.activeMinutes], [0, 0, 0]);
-  assert.deepEqual(summaryReportTotals([r, { ...r, workedMinutes: 5, workedDays: 1 }]), { employees: 2, workedDays: 1, workedMinutes: 5, breakMinutes: 0, activeMinutes: 0, idleMinutes: 0 });
+  assert.deepEqual(summaryReportTotals([r, { ...r, workedMinutes: 5, workedDays: 1 }]), { employees: 2, workedDays: 1, workedMinutes: 5, breakMinutes: 0, activeMinutes: 0, idleMinutes: 0, screenLockBreakMinutes: 0 });
   const cells = summaryReportCells([{ ...r, workedMinutes: 7 }]);
-  assert.deepEqual(cells, [["S-1", "Synthetic One", "UTC", 0, 7, 0, 0, 0], ["All employees", "1 employees", null, 0, 7, 0, 0, 0]]);
+  assert.deepEqual(cells, [["S-1", "Synthetic One", "UTC", 0, 7, 0, 0, 0, 0], ["All employees", "1 employees", null, 0, 7, 0, 0, 0, 0]]);
   const ok = (q: Record<string, string>) => summaryReportQuerySchema.safeParse(q).success;
   assert.equal(ok({ from: "2026-01-01", to: "2026-04-02" }), true, "92 days");
   assert.equal(ok({ from: "2026-01-01", to: "2026-04-03" }), false, "93 days");

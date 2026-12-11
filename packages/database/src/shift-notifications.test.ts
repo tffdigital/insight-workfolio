@@ -16,7 +16,7 @@ test("0037 creates the settings row with safe defaults and enforces reminder row
   await db.execute("INSERT INTO employee_profiles (id, user_id, employee_code, full_name) VALUES ('p1', 'u1', 'EMP-1', 'E')");
   const profiles = (await db.execute("SELECT * FROM employee_profiles")).rows;
 
-  assert.deepEqual(await migrate(db), ["0037_shift_notifications"]);
+  assert.deepEqual(await migrate(db), ["0037_shift_notifications", "0039_break_cause"]);
   assert.deepEqual((await db.execute("SELECT * FROM employee_profiles")).rows, profiles, "existing data untouched");
 
   const s = (await db.execute("SELECT * FROM shift_notification_settings")).rows;

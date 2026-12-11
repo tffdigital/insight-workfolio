@@ -119,7 +119,7 @@ Test coverage (hosts) | Runtime verification | Final Windows status. Paths: Rust
 | A5 ACTIVE/IDLE transitions | `Tracker::sample` | same (A07) | Same | ~35 tracker tests incl. fuzz and QA adversarial M CM CW | — | PASS |
 | A6 Foreground app | CGWindowList owner | `GetForegroundWindow` → exe name/FileDescription, UWP host resolution, protected process fallback (A10-A12) | Equivalent | helpers M CM CW; native smoke CW | none | BLOCKED |
 | A7 Idle-excluded apps | bundle id | exe file name (A08) | Same (server list must use `name.exe`) | M CM CW | — | PASS |
-| A8 Lock = IDLE | CGSession lock + notifications | `OpenInputDesktop` level + WTS lock events (A13-A16); secure desktop = locked | Equivalent (UAC differs) | lock tests M CM CW; native smoke CW | none | BLOCKED |
+| A8 Hand lock = BREAK; inactivity (and a lock after it) = IDLE (Q8, corrected 2026-12-01) | CGSession lock + `com.apple.screenIsLocked/Unlocked` → `manual_lock` → `screen-lock` → `lock-break.ts` | `OpenInputDesktop` level + WTS lock events (A13-A16) → same path; secure desktop = locked | Same (one code path; Windows-only `LOCK_BREAKS = cfg!(windows)` gate removed so macOS matches) | `hand_lock_is_a_break_never_idle_on_windows_and_macos…`, `inactivity_is_idle_on_windows_and_macos…`, `suspend_resume_display_off…` M; `lock-break.test.ts` M; physical lock on neither OS yet | none | BLOCKED |
 | A9 Sleep/wake | `NSWorkspaceWillSleep/DidWake` + stalled clock | `PBT_APMSUSPEND/RESUME*` + gap rule; Modern Standby unknown (A17, A18) | Equivalent (mechanism differs) | mapping M CM CW; thread start CW | none | BLOCKED |
 | A10 Display sleep (informational) | `ScreensDidSleep/Wake` | `GUID_CONSOLE_DISPLAY_STATE` (A19) | Equivalent | mapping M CM CW | none | BLOCKED |
 | A11 User switching / logout | session resign/active | WTS console/connect state (A20) | Equivalent | `session_in_front…` M CM CW; native CW | none | BLOCKED |
@@ -288,7 +288,7 @@ do not observe input, lock or sleep.
 | Resets the idle timer | Yes: idle backdated to last input, wrap-safe | `idle_ticks_wrap_at_49_7_days` M CM CW PASS | PASS (logic) |
 | IDLE after the configured threshold | At the first sample past the threshold (≤ 15 s default) | tracker tests incl. fuzz CW PASS | PASS (logic) |
 | ACTIVE when input resumes | From the input time, at the next sample | CW PASS | PASS (logic) |
-| Lock/unlock | Polled input-desktop level + WTS events; locked = IDLE | logic CW PASS; events never observed | BLOCKED |
+| Lock/unlock | Polled input-desktop level + WTS events; hand lock (Win+L) = BREAK, lock after inactivity = IDLE (Q8) | logic M PASS (2026-12-01); events never observed | BLOCKED |
 | Sleep/wake | Suspend/resume messages + gap rule | logic CW PASS; Modern Standby unknown | BLOCKED |
 | Sends live state | Same code as macOS, on webview timers | `live-state.test.ts` CW PASS; hidden-window throttling unverified | BLOCKED |
 | Ignores synthetic input | **No**: injected input counts | documented; hooks need owner approval | PARTIAL |

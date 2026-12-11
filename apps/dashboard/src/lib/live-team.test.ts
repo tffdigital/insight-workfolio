@@ -39,6 +39,11 @@ test("on break: open break wins, even with a stale device", () => {
   assert.equal(c.workedMs, (3 * 60 + 48) * 60_000);
 });
 
+test("on break by screen lock: the reason is shown", () => {
+  const s = session({ breaks: [{ startedAt: "2026-11-20T07:30:00Z", endedAt: null, cause: "SCREEN_LOCK" } as AttendanceSession["breaks"][number]] });
+  assert.equal(describeMember(row({ session: s }), ts(), NOW).statusLine, "On break since 13:00 (screen lock)");
+});
+
 test("stale device while clocked in is Offline, never Working; fresh-but-not-online is still Working", () => {
   assert.equal(describeMember(row({ session: session({}), lastSeenAt: min(31), online: false }), NO_EXTRAS, NOW).state, "OFFLINE");
   const c = describeMember(row({ session: session({}), lastSeenAt: min(10), online: false }), NO_EXTRAS, NOW);

@@ -231,6 +231,8 @@ export interface AttendanceBreak {
   id: string;
   startedAt: string;
   endedAt: string | null;
+  /** SCREEN_LOCK = started by the employee locking the screen; null = started by hand. */
+  cause?: "SCREEN_LOCK" | null;
 }
 
 export interface AttendanceSession {

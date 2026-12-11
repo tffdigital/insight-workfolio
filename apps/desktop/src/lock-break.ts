@@ -1,5 +1,5 @@
-// Windows only: screen lock by hand (Win+L) → attendance break. macOS keeps a lock as IDLE (collector.rs
-// LOCK_BREAKS; main.ts ignores this on macOS). The native collector decides what a hand lock is (while
+// Q8: screen lock by hand → attendance break, on macOS (Ctrl+Cmd+Q, menu, hot corner) and Windows (Win+L).
+// Inactivity stays IDLE (collector.rs). The native collector decides what a hand lock is (while
 // monitoring, recent input, not sleep/wake/display sleep; collector.rs) and emits `screen-lock`. This
 // decides the attendance event, using the one attendance state machine (BREAK_START / BREAK_END
 // through the durable offline queue). Pure (no DOM, no Tauri) so node tests cover it.

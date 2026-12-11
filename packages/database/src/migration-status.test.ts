@@ -8,7 +8,7 @@ const PENDING_AFTER_0016 = [
   "0017_work_schedule_and_app_categories", "0019_screenshot_blur_policy", "0021_leave_types", "0022_holidays", "0023_session_device",
   "0024_teams", "0025_person_overrides", "0026_alert_rules", "0027_team_labels_self_view", "0028_auto_timelapse",
   "0029_device_live_state", "0030_account_invitations", "0031_multi_device_single_session", "0032_desktop_updates",
-  "0033_notifications", "0034_notification_rules", "0035_report_schedule_kinds", "0036_employee_shifts", "0037_shift_notifications",
+  "0033_notifications", "0034_notification_rules", "0035_report_schedule_kinds", "0036_employee_shifts", "0037_shift_notifications", "0039_break_cause",
 ];
 
 /** A database migrated by a build that ended at 0016 (staging today). MIGRATIONS is restored afterwards. */

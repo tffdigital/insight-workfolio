@@ -244,7 +244,7 @@ describe("GET /attendance/timesheets/export (organisation)", () => {
     assert.equal(a[3], "2", "shifts");
     const total = summary.find((x) => x[0] === "All employees")!;
     assert.equal(total[3], "3");
-    assert.ok(summary.some((x) => x[0] === "Format" && x[1] === "timesheet-csv-draft-1"));
+    assert.ok(summary.some((x) => x[0] === "Format" && x[1] === "timesheet-csv-draft-2"));
   });
 });
 
