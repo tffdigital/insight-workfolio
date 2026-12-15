@@ -1,0 +1,131 @@
+# Insight Workfolio on Hostinger Docker Manager. Guide: docs/deployment-hostinger-docker.md
+#
+# Docker Manager clones this repository and looks for the compose file at the repository ROOT, so this
+# file must stay here. deploy/docker/compose.yml is the separate host Blue/Green plan (prebuilt GHCR images,
+# host bind mounts, coexists with systemd): it is not used here.
+#
+# What this stack is:
+# - Two services built from this repository: api (NestJS) and dashboard (Next.js standalone). Both are
+#   production builds, with no dev servers.
+# - Ports bind to 127.0.0.1 only. Caddy on the host (it owns 80/443) is the only public entry. Nothing here
+#   binds 80/443, so the stack cannot take over the running site.
+# - Its own data volume (SQLite, OneDrive token, timelapse scratch). It never touches /var/lib/workfolio of
+#   the systemd deployment. Exactly ONE api container per database (API-13: in-memory locks and schedulers).
+# - Settings come from the Docker Manager environment variables (the project .env). See .env.example.
+#   No secrets are in this file or in the images.
+# - Migrations never run implicitly. The migrate service does a read-only dry run unless
+#   WORKFOLIO_RUN_MIGRATIONS=true. The production API refuses to boot while a migration is pending.
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-api-build: &api-build
+  context: .
+  dockerfile: apps/api/Dockerfile
+  args:
+    WORKFOLIO_BUILD_COMMIT: ${WORKFOLIO_BUILD_COMMIT:-}
+
+x-api-env: &api-env
+  # Container paths. Override DATABASE_URL only for a hosted database (libsql:// or https://).
+  NODE_ENV: production
+  HOST: 0.0.0.0
+  PORT: "4000"
+  DATABASE_URL: ${DATABASE_URL:-file:/var/lib/workfolio/db/workfolio.db}
+  TIMELAPSE_DIR: /var/lib/workfolio/tmp/timelapses
+  FFMPEG_PATH: /usr/bin/ffmpeg
+  # Host Caddy reaches the container through this network's gateway: trust only that address.
+  TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
+
+services:
+  migrate:
+    <<: *hardening
+    build: *api-build
+    image: insight-workfolio-api:local
+    pull_policy: build
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *api-env
+      WORKFOLIO_RUN_MIGRATIONS: ${WORKFOLIO_RUN_MIGRATIONS:-false}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ "$$WORKFOLIO_RUN_MIGRATIONS" = "true" ]; then exec node dist/cli/migrate.js; fi
+        echo "WORKFOLIO_RUN_MIGRATIONS is not true: dry run only (read-only)."
+        exec node dist/cli/migrate.js --dry-run
+    volumes:
+      - workfolio-data:/var/lib/workfolio
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    restart: "no"
+    networks: [app]
+
+  api:
+    <<: *hardening
+    build: *api-build
+    image: insight-workfolio-api:local
+    pull_policy: build
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment: *api-env
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-4100}:4000"
+    volumes:
+      - workfolio-data:/var/lib/workfolio
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    mem_limit: 2g
+    stop_grace_period: 30s
+    networks: [app]
+    # The image HEALTHCHECK probes /api/v1/health (liveness). /api/v1/ready also checks storage, so a
+    # OneDrive outage must not restart the API. Check it by hand after a deploy.
+
+  dashboard:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: apps/dashboard/Dockerfile
+      args:
+        # Public (ships in the browser bundle) and baked at build time. Must be https.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (https) in the Docker Manager environment}
+    image: insight-workfolio-dashboard:local
+    pull_policy: build
+    restart: unless-stopped
+    # The browser calls the API at NEXT_PUBLIC_API_URL; the dashboard makes no server-side API calls,
+    # so it does not wait for the api service.
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-3100}:3000"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/apps/dashboard/.next/cache:size=256m,uid=1000,gid=1000
+      - /app/apps/dashboard/.next/server/route-cache:size=256m,uid=1000,gid=1000
+    mem_limit: 1536m
+    stop_grace_period: 20s
+    networks: [app]
+
+volumes:
+  workfolio-data:
+    # Fixed name: renaming or recreating the Docker Manager project must not orphan the database.
+    name: insight-workfolio-data
+
+networks:
+  app:
+    ipam:
+      config:
+        - subnet: ${DOCKER_NETWORK_SUBNET:-172.31.252.0/24}
+          gateway: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}

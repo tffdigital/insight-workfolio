@@ -66,6 +66,10 @@ ENV NODE_ENV=production \
     PORT=4000 \
     FFMPEG_PATH=/usr/bin/ffmpeg
 WORKDIR /app/apps/api
+# Mount point owned by the app user, so a fresh named volume (root compose.yaml, Hostinger) is writable.
+# A bind mount (deploy/docker/compose.yml) replaces it and keeps the host's ownership.
+RUN mkdir -p /var/lib/workfolio/db /var/lib/workfolio/secrets /var/lib/workfolio/tmp/timelapses \
+ && chown -R node:node /var/lib/workfolio
 # Image files are root-owned and read-only to the app. Compose runs it as the host workfolio UID:GID so the
 # bind-mounted /var/lib/workfolio (SQLite, token file, timelapse scratch) keeps its ownership.
 USER node
