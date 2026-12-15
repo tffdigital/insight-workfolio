@@ -44,11 +44,19 @@ const SECURITY_HEADERS = [
     : []),
 ];
 
+/**
+ * Docker only (apps/dashboard/Dockerfile sets WORKFOLIO_DASHBOARD_STANDALONE=1): a self-contained server in
+ * .next/standalone, run with `node server.js`. Every other build, above all the systemd one (deploy.sh, then
+ * `next start`), stays without it: Next does not support `next start` on a standalone build.
+ * Tracing root = monorepo root so workspace packages (@workfolio/shared) are traced in.
+ */
+const STANDALONE: NextConfig =
+  process.env.WORKFOLIO_DASHBOARD_STANDALONE === "1"
+    ? { output: "standalone", outputFileTracingRoot: fileURLToPath(new URL("../..", import.meta.url)) }
+    : {};
+
 const nextConfig: NextConfig = {
-  // Self-contained server bundle (.next/standalone) for the Docker image; `next start` keeps working unchanged.
-  // Tracing root = monorepo root so workspace packages (@workfolio/shared) are traced in.
-  output: "standalone",
-  outputFileTracingRoot: fileURLToPath(new URL("../..", import.meta.url)),
+  ...STANDALONE,
   cacheComponents: true,
   poweredByHeader: false,
   async headers() {

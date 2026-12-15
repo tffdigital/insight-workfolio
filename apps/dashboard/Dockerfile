@@ -28,7 +28,8 @@ COPY apps/dashboard apps/dashboard
 ARG NEXT_PUBLIC_API_URL
 # next.config.ts refuses an empty or non-https value (plain http only for localhost).
 RUN test -n "$NEXT_PUBLIC_API_URL" || (echo "NEXT_PUBLIC_API_URL build arg is required" >&2; exit 1)
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NODE_ENV=production
+# Standalone output is opt-in (next.config.ts): the systemd build must stay compatible with `next start`.
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NODE_ENV=production WORKFOLIO_DASHBOARD_STANDALONE=1
 RUN pnpm --filter @workfolio/shared build && pnpm --filter @workfolio/dashboard exec next build
 
 # ---- runtime: standalone server + static assets only ----------------------------------------------

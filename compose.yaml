@@ -13,6 +13,7 @@
 #   the systemd deployment. Exactly ONE api container per database (API-13: in-memory locks and schedulers).
 # - Settings come from the Docker Manager environment variables (the project .env). See .env.example.
 #   No secrets are in this file or in the images.
+# - Screenshots go to their own OneDrive folder (InsightWorkfolio-Docker), never the production one by default.
 # - Migrations never run implicitly. The migrate service does a read-only dry run unless
 #   WORKFOLIO_RUN_MIGRATIONS=true. The production API refuses to boot while a migration is pending.
 
@@ -39,6 +40,9 @@ x-api-env: &api-env
   DATABASE_URL: ${DATABASE_URL:-file:/var/lib/workfolio/db/workfolio.db}
   TIMELAPSE_DIR: /var/lib/workfolio/tmp/timelapses
   FFMPEG_PATH: /usr/bin/ffmpeg
+  # Own OneDrive folder: the API default (InsightWorkfolio) is the production one, so this stack never falls back
+  # to it. The migrate service refuses that name unless WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true (cutover only).
+  ONEDRIVE_ROOT_FOLDER: ${ONEDRIVE_ROOT_FOLDER:-InsightWorkfolio-Docker}
   # Host Caddy reaches the container through this network's gateway: trust only that address.
   TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
 
@@ -54,9 +58,16 @@ services:
     environment:
       <<: *api-env
       WORKFOLIO_RUN_MIGRATIONS: ${WORKFOLIO_RUN_MIGRATIONS:-false}
+      WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        # OneDrive names ignore case. A failure here keeps the api service from starting.
+        folder=$$(printf %s "$$ONEDRIVE_ROOT_FOLDER" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+        if [ "$$folder" = insightworkfolio ] && [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != "true" ]; then
+          echo "REFUSED: ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name." >&2
+          exit 1
+        fi
         if [ "$$WORKFOLIO_RUN_MIGRATIONS" = "true" ]; then exec node dist/cli/migrate.js; fi
         echo "WORKFOLIO_RUN_MIGRATIONS is not true: dry run only (read-only)."
         exec node dist/cli/migrate.js --dry-run

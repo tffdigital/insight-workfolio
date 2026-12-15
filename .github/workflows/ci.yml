@@ -120,6 +120,25 @@ jobs:
         working-directory: apps/dashboard
         run: node scripts/smoke.mjs
 
+  # Docker images and the root compose.yaml (docs/deployment-hostinger-docker.md), started on this disposable runner
+  # with placeholder credentials. Not a publish and not a deploy: no registry login, no secret, read-only token.
+  # (docker-images.yml publishes, on v* tags or by hand only.) Pull requests and main; other branches get it by PR.
+  docker-stack:
+    name: Docker images build and compose stack runs (no push)
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Script lint
+        run: shellcheck deploy/docker/ci-check.sh
+      - name: Compose and Docker versions
+        run: docker version && docker compose version
+      - name: Build, start and check the stack
+        run: bash deploy/docker/ci-check.sh
+
   # macOS desktop: clippy and tests, then (not on pull requests) the UNSIGNED DMG. One job, like
   # windows-desktop, so the macOS runner sets up, compiles and tests once.
   # Universal = one app holding an arm64 and an x86_64 slice, the target desktop-publish.yml ships. Both slices
