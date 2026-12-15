@@ -29,6 +29,9 @@ pass=0; fail=0
 ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL: $*" >&2; fail=$((fail + 1)); [ -n "${SELFTEST_DEBUG:-}" ] && [ -n "${debug_file:-}" ] && [ -f "$debug_file" ] && sed 's/^/      | /' "$debug_file" >&2; return 0; }
 debug_file=""
+# Permission bits. GNU stat first: on Linux `stat -f` is "file system status", prints to stdout and then fails, so
+# trying the BSD/macOS form first would mix its output into the answer.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 check() { local msg=$1; shift; if "$@"; then ok "$msg"; else bad "$msg"; fi; }
 
 # Production-shaped environment with placeholder (non-secret, non-working) OneDrive values: the API must
@@ -65,7 +68,7 @@ schema=$(sqlite3 "$WORKFOLIO_DB" 'SELECT max(id) FROM schema_migrations;')
 echo "2. backup-db.sh"
 check "backup runs" "$here/backup-db.sh"
 backup=$(ls -1 "$WORKFOLIO_BACKUP_DIR"/workfolio-*.db.gz | head -1)
-check "backup file exists, mode 600" bash -c "[ -f '$backup' ] && [ \"\$(stat -f %Lp '$backup' 2>/dev/null || stat -c %a '$backup')\" = 600 ]"
+check "backup file exists, mode 600" bash -c "[ -f '$backup' ] && [ '$(mode_of "$backup")' = 600 ]"
 check "backup is a valid gzip" gzip -t "$backup"
 gzip -dc "$backup" > "$tmp/check.db"
 check "backup copy passes integrity_check and carries the schema" bash -c "[ \"\$(sqlite3 '$tmp/check.db' 'PRAGMA integrity_check;')\" = ok ] && [ \"\$(sqlite3 '$tmp/check.db' 'SELECT max(id) FROM schema_migrations;')\" = '$schema' ]"
@@ -90,7 +93,7 @@ aside=$(ls -1d "$WORKFOLIO_BACKUP_DIR"/pre-restore-* | head -1)
 ls -la "$aside" > "$tmp/aside.log" 2>&1; debug_file="$tmp/aside.log"
 check "previous database moved aside with its sidecars" bash -c "[ -f '$aside/workfolio.db' ] && ls '$aside' | grep -qE 'workfolio.db-(wal|shm)'"
 check "restored file is WAL, integrity ok, marker table gone (it is the backup, not the old file)" bash -c "[ \"\$(sqlite3 '$WORKFOLIO_DB' 'PRAGMA journal_mode;')\" = wal ] && [ \"\$(sqlite3 '$WORKFOLIO_DB' 'PRAGMA integrity_check;')\" = ok ] && [ \"\$(sqlite3 '$WORKFOLIO_DB' \"SELECT count(*) FROM sqlite_master WHERE name='selftest_marker';\")\" = 0 ]"
-check "restored file mode 600" test "$(stat -f %Lp "$WORKFOLIO_DB" 2>/dev/null || stat -c %a "$WORKFOLIO_DB")" = 600
+check "restored file mode 600" test "$(mode_of "$WORKFOLIO_DB")" = 600
 
 echo "4. restore of an older-schema backup stops before starting the API"
 node --input-type=module -e "

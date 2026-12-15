@@ -6,8 +6,8 @@ The repository-root `compose.yaml` is the Docker Manager entry point. This guide
 
 | Item | Value |
 |---|---|
-| Compose file | `compose.yaml` at the **repository root**. Docker Manager clones the repo to `/docker/<project>` and looks there only. |
-| Branch | `deploy/hostinger-compose`. `main` has no Docker files yet. |
+| Compose file | `compose.yaml` at the **repository root**. `docker compose` and Hostinger's GitHub Action find it there. |
+| What to deploy | A commit, not a branch: see §5. Merging to `main` deploys nothing. |
 | Dockerfiles | `apps/api/Dockerfile`, `apps/dashboard/Dockerfile` (build context = repo root, `.dockerignore` at the root) |
 | Env template | `.env.example` (names and placeholders only) |
 | Not used here | `deploy/docker/compose.yml`: the separate host Blue/Green plan (GHCR images, host bind mounts) |
@@ -16,9 +16,9 @@ The repository-root `compose.yaml` is the Docker Manager entry point. This guide
 
 | Service | What | Port on the VPS | Health |
 |---|---|---|---|
-| `migrate` | One-off. A read-only dry run, or applies migrations when `WORKFOLIO_RUN_MIGRATIONS=true`. Exits. | none | exit code (the API waits for exit 0) |
+| `migrate` | One-off. A read-only dry run, or applies migrations when `WORKFOLIO_RUN_MIGRATIONS=true`. Refuses the production OneDrive folder. Exits. | none | exit code (the API waits for exit 0) |
 | `api` | NestJS production build (`node dist/main.js`), with FFmpeg | `127.0.0.1:4100` | image healthcheck `GET /api/v1/health` |
-| `dashboard` | Next.js standalone (`node server.js`) | `127.0.0.1:3100` | image healthcheck `GET /login` |
+| `dashboard` | Next.js standalone (`node server.js`). Only this image is built standalone (`WORKFOLIO_DASHBOARD_STANDALONE=1` in its Dockerfile); the systemd build stays on `next start` | `127.0.0.1:3100` | image healthcheck `GET /login` |
 
 - **Data:** the named volume `insight-workfolio-data` is mounted at `/var/lib/workfolio`. It holds `db/workfolio.db` (SQLite, WAL), `secrets/` (OneDrive token) and `tmp/timelapses`. Screenshots are stored off-box (OneDrive or Graph), never in the volume. On the VPS the data lives at `/var/lib/docker/volumes/insight-workfolio-data/_data`.
 - **Network:** a private bridge network `172.31.252.0/24`. The API trusts only its gateway as a proxy (`TRUST_PROXY`), because that is where host Caddy's requests come from.
@@ -31,7 +31,7 @@ The stack is built to **coexist** with production, not replace it:
 
 - It binds no public port and nothing on 80/443, 3000 or 4000. Production traffic is unchanged.
 - It uses its own volume. It cannot read or write `/var/lib/workfolio` or `/etc/workfolio`.
-- **Builds run on the VPS.** Building the Next.js dashboard and the API takes CPU and about 1–2 GB of RAM for several minutes, on the same host that serves production. Deploy in a quiet window and watch `free -m`.
+- **Builds run on the VPS.** Building the Next.js dashboard and the API takes CPU and memory on the same host that serves production. Measured on a 2-core Linux machine (2026-12-15): `next build` peaked at about 1.1 GB, the API build at about 0.7 GB, and Compose builds them in parallel. Have at least 2 GB of RAM free, plus the running containers (limits: API 2 GB, dashboard 1.5 GB). Deploy in a quiet window and watch `free -m`.
 - Making it public means **editing the host Caddyfile**, which is production infrastructure (§6). That is a separate, approved step.
 - Switching production over to it means **moving the data** (§8). That is a separate, approved cutover. Until then the stack is a parallel instance with an empty database.
 
@@ -45,7 +45,13 @@ Enter them in Docker Manager's environment variables. Values are never committed
 
 **Required by the API in production:** `JWT_SECRET`, `CORS_ORIGINS`, `DASHBOARD_URL` and `SCREENSHOT_STORAGE`. With `onedrive`, also `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_TOKEN_FILE`, `ONEDRIVE_TOKEN_KEY` and `ONEDRIVE_ACCOUNT_EMAIL`. `graph` needs `GRAPH_*` instead.
 
-**Optional:** `API_HOST_PORT`, `DASHBOARD_HOST_PORT`, `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY`, `WORKFOLIO_RUN_MIGRATIONS`, `WORKFOLIO_BUILD_COMMIT`, `DATABASE_URL` / `DATABASE_AUTH_TOKEN` (hosted libSQL only), `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE`, `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER`, `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED`, `DESKTOP_UPDATER_PUBKEY`.
+**OneDrive folder (`ONEDRIVE_ROOT_FOLDER`):** every file this stack stores goes under this folder. The API's default, `InsightWorkfolio`, is the production folder, so:
+- Compose uses `InsightWorkfolio-Docker` when the variable is absent or empty.
+- `migrate` refuses `InsightWorkfolio` (in any letter case), and the API then does not start. `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true` lifts that, for an approved cutover only (§8).
+- The API refuses a connection file that was made for another folder, for example production's `onedrive.json` copied into the volume. Connect this stack itself (Settings › Microsoft OneDrive).
+- `SCREENSHOT_STORAGE=graph` or `google-drive` has no such guard: give the stack its own drive or folder by hand.
+
+**Optional:** `API_HOST_PORT`, `DASHBOARD_HOST_PORT`, `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY`, `WORKFOLIO_RUN_MIGRATIONS`, `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE`, `WORKFOLIO_BUILD_COMMIT`, `ONEDRIVE_ROOT_FOLDER`, `DATABASE_URL` / `DATABASE_AUTH_TOKEN` (hosted libSQL only), `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE`, `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER`, `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED`, `DESKTOP_UPDATER_PUBKEY`.
 
 Rules:
 - Leave a variable out rather than setting it empty. Enums such as `SCREENSHOT_STORAGE` reject an empty value.
@@ -56,17 +62,47 @@ Rules:
 
 ## 5. Deploy procedure (Docker Manager)
 
-1. Merge or push `deploy/hostinger-compose`. Docker Manager deploys a repository's **default branch** unless it offers a branch choice. If it does not, either make this the default branch or merge it into `main` first.
-2. hPanel → VPS → Docker Manager → the `insight-workfolio` project (or create one) → source: `https://github.com/tffdigital/insight-workfolio`. The repo is private, so the VPS needs a read-only deploy key (Hostinger: "deploy from private GitHub repository").
-3. Environment: enter the variables from §4, with `WORKFOLIO_RUN_MIGRATIONS=true` for the **first** deploy only (empty database).
-4. Deploy. Expected order: images build → `migrate` applies every migration and exits 0 → `api` starts → `dashboard` starts.
+### Which commit gets deployed
+
+Hostinger's documentation describes the source in three ways. They are not equivalent:
+
+| Method | What is known | For this repository |
+|---|---|---|
+| Plain repository URL `https://github.com/<owner>/<repo>` | Hostinger's API reference says it resolves to `docker-compose.yaml` in the **`master`** branch. | The default branch here is `main` and the file is `compose.yaml`. **Do not rely on it**, also not after merging. |
+| Commit-pinned URL `https://github.com/<owner>/<repo>/blob/<40-hex sha>/…` | This is what Hostinger's own GitHub Action (`hostinger/deploy-on-vps`) sends to the API. Its README lists `compose.yaml` among the files it detects. The branch does not matter. | **Preferred:** the commit is explicit, so it is also the rollback mechanism. |
+| Pasted YAML | The API field is limited to 8192 characters. | **Does not work:** the images are built from the repository (`build:`), which pasted YAML does not include. |
+
+**Not verified. Check on a test project before relying on it:**
+- that the hPanel field "Compose from URL" accepts a commit-pinned URL (Hostinger documents only the API and the Action this way);
+- that Docker Manager checks out the whole repository at that commit as the build context (the Action's README shows `build: .`, but does not say how the context is fetched);
+- that variables typed in hPanel are written to the project's `.env`. This stack reads them from there.
+
+**The GitHub Action** needs a Hostinger API key and the VM id as GitHub secrets/variables, and deploys every time its workflow runs. This repository has **no** such workflow, so nothing deploys by itself. Adding one is a separate decision. The Docker Manager API is marked experimental by Hostinger, and a project created with an existing name **replaces** that project.
+
+### Prerequisites
+
+- **Docker Manager on the VPS:** hPanel → Docker Manager → *Install*. **Never** change the VPS operating system to a Docker template for this: that erases the server, production included. If hPanel offers only the template, stop.
+- **Docker Compose 2.24.0 or newer** (`docker compose version`): the optional `env_file` syntax needs it.
+- **Repository access:** check the repository's visibility on GitHub first. Public: nothing to set up. Private: the VPS needs a read-only deploy key (Hostinger: "deploy from private GitHub repository").
+- **Free RAM and disk for the build** (§3), and ports 4100 and 3100 free on loopback.
+- **Every variable of §4**, with a OneDrive folder that is not the production one.
+- **Entra:** this stack's redirect URI added to the app registration. **DNS and Caddy** (§6), only to make it public.
+- **A backup job for the new volume** (§7). The nightly systemd backup does not cover it.
+
+### Steps
+
+1. Pick the commit: CI green, including "Docker images build and compose stack runs".
+2. hPanel → VPS → Docker Manager → new project `insight-workfolio`, from the commit-pinned URL above.
+3. Environment: enter the variables from §4, with `WORKFOLIO_RUN_MIGRATIONS=true` for the **first** deploy only (empty database) and `WORKFOLIO_BUILD_COMMIT=<the sha>`.
+4. Deploy. Expected order: images build → `migrate` applies every migration and exits 0 → `api` starts. `dashboard` starts independently.
 5. Set `WORKFOLIO_RUN_MIGRATIONS=false` and redeploy. `migrate` now does a dry run and lists nothing pending.
 6. Verify from the VPS terminal:
    ```bash
-   docker compose -p <project> ps                    # api and dashboard "healthy", migrate "exited (0)"
-   curl -s http://127.0.0.1:4100/api/v1/health       # 200, status ok
+   docker compose -p <project> ps -a                 # api and dashboard "healthy", migrate "exited (0)"
+   curl -s http://127.0.0.1:4100/api/v1/health       # 200, and "commit" is the sha you picked
    curl -s http://127.0.0.1:4100/api/v1/ready        # 200 (503 means storage or DB not ready: read the body)
    curl -sI http://127.0.0.1:3100/login              # 200
+   docker compose -p <project> exec api printenv ONEDRIVE_ROOT_FOLDER   # not InsightWorkfolio
    docker compose -p <project> logs migrate api --tail 100
    ```
 7. First admin (once):
@@ -75,7 +111,7 @@ Rules:
    ```
    It prints a one-time setup link (72 h). Its host is `DASHBOARD_URL`.
 
-**Redeploys** rebuild both images from the selected commit (`pull_policy: build`). Docker Manager does not redeploy on push. Use its redeploy button, or add a GitHub Actions workflow later.
+**Redeploys** build both images again (`pull_policy: build`).
 
 ## 6. Domain and TLS
 
@@ -121,15 +157,39 @@ Not part of this change. Outline only:
 2. Stop the systemd API. From then on there is one writer.
 3. Copy the DB with `sqlite3 -readonly … ".backup"` into the volume's `db/workfolio.db`, and the OneDrive token file into `secrets/`. Use the same `ONEDRIVE_TOKEN_KEY`. Then `chown 1000:1000`.
 4. The deployed commit must match the DB schema. Run a dry run first. A newer schema than the build makes the API refuse to boot.
-   This branch is based on `main` 1e3def5 (migrations up to `0037_shift_notifications`). The systemd production build 91d5e3f stops at `0036`, so a copied production DB shows exactly one pending migration (0037, additive: new table + settings). Back up, then apply it with `WORKFOLIO_RUN_MIGRATIONS=true`. After that the old systemd build refuses the copied DB, so roll back with the pre-migration backup, not the migrated file.
+   A production DB at `0036` shows exactly one pending migration, `0037` (§9). Back up, then apply it with `WORKFOLIO_RUN_MIGRATIONS=true`.
+   For the copied OneDrive connection, set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
 5. Point Caddy's `/api/*` and `/*` at 4100/3100 and restart Caddy.
 6. Keep the systemd units installed but stopped, for rollback.
 
-## 9. Rollback
+## 9. Migration 0037 and rollback
 
-| Situation | Action |
+**Where production is.** The production build `91d5e3f` ends at `0036_employee_shifts`. Its live database was not inspected for this guide; confirm before any release:
+```bash
+sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations;'
+```
+
+**What 0037 changes.** It adds two tables, `shift_notification_settings` (one row, every reminder off) and `shift_notifications`, with three indexes and one trigger. It changes no existing table or row.
+
+**Why the old build then stops working.** Every build refuses to start on a database that records a migration it does not know (`Database has migrations this build does not know (0037_shift_notifications); refusing to start`). That is deliberate, and it holds although 0037 is additive. There are no down-migrations. **So after 0037, going back to old code always means going back to the old database.**
+
+This applies to the systemd release of `main` as much as to Docker, because `main` already contains 0037.
+
+**Before applying 0037:** take a backup and check it. Keep the file name; it is the only way back.
+- systemd: `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Then run `deploy/scripts/verify-backup.sh`.
+- Docker: the backup command in §7.
+
+**Rolling back after 0037, systemd.** The order matters:
+1. `sudo deploy/scripts/restore-db.sh <backup taken before 0037>`. It stops the API, keeps the current database aside in `pre-restore-<ts>/`, and ends with exit 3 and the API stopped, because the current release sees 0037 as pending. That is expected here. Do **not** run `--migrate-only`.
+2. `deploy/scripts/deploy.sh --rollback`. It switches to the previous release and starts it.
+
+`deploy.sh --rollback` on its own is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving.
+
+**What is lost.** Everything written after the backup: attendance, breaks, leave, settings, users, and the records of screenshots taken since (their files stay in OneDrive without a record). Nothing merges the two databases. Take the backup right before migrating, in a quiet window, and decide about a rollback early.
+
+| Situation (Docker stack) | Action |
 |---|---|
-| Bad deploy, no migration applied | Redeploy the previous commit (revert on the branch, or select it) |
-| Bad deploy after a migration | Stop `api`. Restore the pre-migration backup into the volume (`sqlite3 … ".backup"` copy, with `-wal`/`-shm` removed), redeploy the previous commit. An old build refuses a DB with unknown migrations. |
-| Docker stack unwanted | `docker compose -p <project> down` (keeps the volume). Remove the Caddy site block. Production on systemd was never touched. |
-| After a cutover (§8) | Revert the Caddyfile, `systemctl start workfolio-api workfolio-dashboard`. Data written after the cutover stays in the Docker DB. |
+| Bad deploy, no migration applied | Deploy the previous commit (§5) |
+| Bad deploy after a migration | Stop `api`. Restore the pre-migration backup into the volume (`db/workfolio.db`, owner 1000:1000, `-wal`/`-shm` removed), then deploy the previous commit |
+| Docker stack unwanted | `docker compose -p <project> down` (keeps the volume). Remove the Caddy site block. Production on systemd was never touched |
+| After a cutover (§8) | Revert the Caddyfile, `systemctl start workfolio-api workfolio-dashboard`. Data written after the cutover stays in the Docker DB |
