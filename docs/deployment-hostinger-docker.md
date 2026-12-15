@@ -185,6 +185,8 @@ This applies to the systemd release of `main` as much as to Docker, because `mai
 
 `deploy.sh --rollback` on its own is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving.
 
+After step 2 the "previous" release is the newer one, so running `--rollback` a second time is refused too: its migrations are pending on the restored database and its API would not start. To go forward again, use `deploy.sh <ref> --migrate`.
+
 **What is lost.** Everything written after the backup: attendance, breaks, leave, settings, users, and the records of screenshots taken since (their files stay in OneDrive without a record). Nothing merges the two databases. Take the backup right before migrating, in a quiet window, and decide about a rollback early.
 
 | Situation (Docker stack) | Action |

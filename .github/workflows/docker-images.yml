@@ -155,5 +155,5 @@ jobs:
             echo "### $IMAGE"
             echo "- source commit: \`$SHA\`"
             echo "- digest: \`$DIGEST\`"
-            echo "- tags:"; printf '%s\n' "$TAGS" | sed 's/^/  - `/; s/$/`/'
+            echo "- tags:"; while IFS= read -r tag; do echo "  - \`$tag\`"; done <<< "$TAGS"
           } >> "$GITHUB_STEP_SUMMARY"

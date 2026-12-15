@@ -143,7 +143,7 @@ rc=$?
 set -e
 check "healthcheck.sh with STORAGE_EXPECTED_DOWN=1: exit 0, storage reported as expected, database up" bash -c "[ $rc = 0 ] && grep -q 'database up, storage not connected (expected' '$tmp/health2.log' && ! grep -q WARNING '$tmp/health2.log'"
 
-echo "5b. deploy.sh --rollback: refused while the database is newer than the previous release"
+echo "5b. deploy.sh --rollback: refused while the database is newer or older than the previous release"
 # Both releases are this build; a newer database is one that records a migration this build does not know.
 root="$tmp/root"; mkdir -p "$root/releases/old/apps" "$root/releases/new/apps"
 ln -s "$api" "$root/releases/old/apps/api"; ln -s "$api" "$root/releases/new/apps/api"
@@ -160,6 +160,10 @@ else
   sqlite3 "$tmp/newer.db" "DELETE FROM schema_migrations WHERE id = '9999_from_a_newer_build';"
   rollback
   check "after the matching backup is restored: rollback switches current and passes the health check" bash -c "[ $rc = 0 ] && [ \"\$(readlink -f '$root/current')\" = '$(readlink -f "$root/releases/old")' ]"
+  # --rollback again: the previous release is now the newer one. A database without its last migration stands for that.
+  sqlite3 "$tmp/newer.db" "DELETE FROM schema_migrations WHERE id = '$schema';"
+  rollback
+  check "older database: refused, the pending migration is named, current is not switched" bash -c "[ $rc != 0 ] && grep -q '^PENDING  $schema' '$tmp/rollback.log' && grep -q 'Nothing was switched' '$tmp/rollback.log' && [ \"\$(readlink -f '$root/current')\" = '$(readlink -f "$root/releases/old")' ]"
 fi
 debug_file=""
 

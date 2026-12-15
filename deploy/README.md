@@ -125,7 +125,7 @@ encoder threads, 150 MB output cap, 15 min per job) and from the unit's `MemoryM
 ```bash
 deploy/scripts/deploy.sh                 # build origin/main; refuses to activate while migrations are pending
 deploy/scripts/deploy.sh v1.2.0 --migrate   # back up, apply migrations, then activate
-deploy/scripts/deploy.sh --rollback      # previous release; refused while the database is newer than it (restore the backup first)
+deploy/scripts/deploy.sh --rollback      # previous release; refused while the database is newer (restore the backup first) or older (use --migrate) than it
 deploy/scripts/deploy.sh --migrate-only  # after a restore of an older-schema backup
 ```
 
