@@ -28,3 +28,4 @@ export * from "./timeline.js";
 export * from "./activity-apps.js";
 export * from "./risk-users.js";
 export * from "./shifts.js";
+export * from "./shift-notifications.js";

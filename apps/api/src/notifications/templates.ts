@@ -1,4 +1,4 @@
-import { NOTIFICATION_ROUTES, type NotificationRecipientRole, type NotificationSeverity, type NotificationType } from "@workfolio/shared";
+import { NOTIFICATION_ROUTES, toZonedLocal, type NotificationRecipientRole, type NotificationSeverity, type NotificationType, type ShiftNotificationType } from "@workfolio/shared";
 import type { MailMessage } from "../reports/mail.js";
 
 /**
@@ -156,3 +156,65 @@ export function renderAttendance(p: { type: NotificationType; digestDate: string
 }
 /** ponytail: fixed digest length; a bigger organisation reads the rest in the dashboard. */
 export const DIGEST_MAX_ITEMS = 200;
+
+/** One shift reminder (docs/features/AUTOMATED-SHIFT-EMAIL-NOTIFICATIONS.md): only name, date and times. */
+export interface ShiftReminderEmailInput {
+  type: ShiftNotificationType;
+  to: string;
+  employeeName: string;
+  /** Local date (shift zone) the shift starts on, YYYY-MM-DD. */
+  occurrenceDate: string;
+  shiftStartAt: string;
+  shiftEndAt: string;
+  timezone: string;
+  /** When the open session will be clocked out automatically, else null. */
+  autoClockOutAt: string | null;
+  dashboardUrl: string;
+  sender: string;
+}
+
+/** YYYY-MM-DD read as a calendar date (UTC), so the server's zone never shifts it. */
+const longDate = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const shortDate = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const calendar = (fmt: Intl.DateTimeFormat, date: string) => fmt.format(new Date(`${date}T00:00:00Z`));
+
+export function renderShiftReminder(p: ShiftReminderEmailInput): MailMessage {
+  const [startDate, start] = toZonedLocal(p.shiftStartAt, p.timezone).split("T") as [string, string];
+  const [endDate, end] = toZonedLocal(p.shiftEndAt, p.timezone).split("T") as [string, string];
+  const time = endDate === startDate ? `${start} – ${end}` : `${start} (${calendar(shortDate, startDate)}) – ${end} (${calendar(shortDate, endDate)})`;
+  const auto = p.autoClockOutAt ? toZonedLocal(p.autoClockOutAt, p.timezone).split("T") : null;
+  const autoLocal = auto ? (auto[0] === startDate ? auto[1]! : `${auto[1]} on ${calendar(shortDate, auto[0]!)}`) : null;
+  const copy: Record<ShiftNotificationType, { subject: string; body: string; severity: NotificationSeverity }> = {
+    CLOCK_IN_REMINDER: {
+      subject: `Reminder: your shift starts at ${start}`,
+      body: `Your shift starts at ${start} (${p.timezone}). Please clock in from the Workfolio desktop app.`,
+      severity: "INFO",
+    },
+    CLOCK_OUT_REMINDER: {
+      subject: `Reminder: your shift ends at ${end} — remember to clock out`,
+      body: `Your shift ends at ${end} (${p.timezone}). Please clock out from the Workfolio desktop app when you are done.`,
+      severity: "INFO",
+    },
+    MISSED_CLOCK_OUT: {
+      subject: `You have not clocked out — your shift ended at ${end}`,
+      body: "Your shift has ended but you are still clocked in. Please clock out now, or request a correction if you already stopped working.",
+      severity: "WARNING",
+    },
+  };
+  const c = copy[p.type];
+  const subject = c.subject.replace(/[\r\n]+/g, " ").slice(0, 200);
+  const body = layout({
+    heading: subject,
+    severity: c.severity,
+    paragraphs: [`Hi ${p.employeeName},`, c.body, ...(autoLocal ? [`If you do not clock out, you will be clocked out automatically at ${autoLocal} (${p.timezone}).`] : [])],
+    facts: [
+      ["Shift date", calendar(longDate, p.occurrenceDate)],
+      ["Shift time", `${time} (${p.timezone})`],
+      ["Time zone", p.timezone],
+      ...(autoLocal ? [["Automatic clock-out", `${autoLocal} (${p.timezone})`] as [string, string]] : []),
+    ],
+    link: { href: new URL("/my/attendance", p.dashboardUrl).href, label: "Open my attendance" },
+    sender: p.sender,
+  });
+  return { to: p.to, subject, ...body };
+}

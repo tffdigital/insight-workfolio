@@ -71,17 +71,17 @@ const policy = (selfView, effectiveAt = Date.now()) =>
   });
 await policy(true, Date.now() - 2 * 86_400_000);
 const yesterday = addDays(localDate(Date.now(), "UTC"), -1);
-async function employee(n, name) {
+async function employee(n, name, { openToday = true, consentAgo = 300 * M } = {}) {
   const email = `panel${n}@example.com`;
   const r = ok(await api("/employees", { method: "POST", cookie: adminCookie, body: { email, employeeCode: `MP-${n}`, fullName: name, timezone: "UTC" } }), "employee");
   await api("/auth/setup-password", { method: "POST", body: { token: r.setup.token, password: PASSWORD } });
   const bearer = (await api("/auth/login", { method: "POST", body: { email, password: PASSWORD, client: "desktop" } })).body.accessToken;
   const e = { id: r.employee.id, email, bearer, device: randomUUID() };
   ok(await api("/devices/register", { method: "POST", bearer, body: { installationId: e.device, deviceName: `${name.split(" ")[0]}'s Mac`, platform: "macos" } }), "device");
-  for (const v of [SHOT_NOTICE, ACTIVITY_NOTICE]) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, v, iso(Date.now() - 300 * M)] });
+  for (const v of [SHOT_NOTICE, ACTIVITY_NOTICE]) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, v, iso(Date.now() - consentAgo)] });
   // Yesterday 09:00–17:00 UTC with a 30-minute break; today an open shift since two hours ago.
   const y = (h, m = 0) => iso(Date.parse(`${yesterday}T00:00:00Z`) + (h * 60 + m) * M);
-  const events = [["CLOCK_IN", y(9)], ["BREAK_START", y(12)], ["BREAK_END", y(12, 30)], ["CLOCK_OUT", y(17)], ["CLOCK_IN", iso(Date.now() - 120 * M)]];
+  const events = [["CLOCK_IN", y(9)], ["BREAK_START", y(12)], ["BREAK_END", y(12, 30)], ["CLOCK_OUT", y(17)], ...(openToday ? [["CLOCK_IN", iso(Date.now() - 120 * M)]] : [])];
   const sync = ok(await api("/attendance/sync", { method: "POST", bearer, device: e.device, body: { sentAt: iso(Date.now()), events: events.map(([type, occurredAt]) => ({ id: randomUUID(), type, occurredAt })) } }), "attendance");
   if (!sync.results.every((x) => x.status === "ACCEPTED")) throw new Error(`attendance sync: ${JSON.stringify(sync)}`);
   return e;
@@ -201,6 +201,36 @@ try {
   check("dashboard: thumbnails load as blob URLs through the API (no image URL in the page)", !(await js(`document.documentElement.outerHTML`)).includes("/content"));
   check("dashboard: no productivity score or ranking", !/score|rank/i.test(t));
   await shot("my-dashboard.png");
+
+  // ---- Active Time card (third card): server value, live while ACTIVE, paused when idle/on break ----------
+  const card = `document.querySelector('[data-testid="active-time"]')`;
+  const shownAt = () => js(`${card}?.textContent`);
+  const meActive = () => api("/activity/me", { bearer: ana.bearer }).then((r) => r.body.activeTime);
+  const sec = (txt) => { const m = /^(?:(\d+)h )?(\d+)m(?: (\d+)s)?$/.exec(txt ?? ""); return m ? (+(m[1] ?? 0) * 3600 + +m[2] * 60 + +(m[3] ?? 0)) : NaN; };
+  const labels = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => c.querySelector('p')?.textContent)`);
+  const tops = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => Math.round(c.getBoundingClientRect().top))`);
+  check("active time: five cards (Attendance, Current shift, Active Time, Idle Time, Breaks today), one row at 1280 px", JSON.stringify(labels) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Idle Time", "Breaks today"]) && new Set(tops).size === 1, `${JSON.stringify(labels)} ${JSON.stringify(tops)}`);
+  const first = await meActive();
+  check("active time: equals the API's activeTime (Code Editor 30 m + Mail 20 m; the 10 m idle excluded); paused while the device has not reported", Math.abs(first.activeMs - 50 * M) < 2000 && (await shownAt()) === "50m 00s" && (await js(`${card}.dataset.counting`)) === "false", `${first.activeMs} ${await shownAt()}`);
+  // The desktop uploads Mail up to 30 s ago and reports ACTIVE now; "online" makes the page refresh at once (reconnect path).
+  ok(await api("/activity/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [{ id: randomUUID(), kind: "ACTIVE", applicationIdentifier: "com.example.Mail", applicationName: "Mail", startedAt: iso(Date.now() - 40 * M), endedAt: iso(Date.now() - 30_000) }], current: { state: "ACTIVE", since: iso(Date.now() - 40 * M) } } }), "ana active now");
+  await js(`window.__noReload = 1; window.dispatchEvent(new Event("online"))`);
+  await waitFor(`${card}?.dataset.counting === "true"`, "card counting after refresh");
+  const a1 = sec(await shownAt());
+  await new Promise((r) => setTimeout(r, 3200));
+  const a2 = sec(await shownAt());
+  const live = await meActive();
+  check("active time: WORKING → counts up every second without a page reload, from the server total", a2 - a1 >= 2 && a2 - a1 <= 4 && a1 * 1000 >= live.activeMs && (await js(`window.__noReload`)) === 1, `${a1}s → ${a2}s; server ${live.activeMs} ms`);
+  await shot("my-dashboard-active-time.png");
+  // The desktop reports IDLE (inactivity). The card pauses at the server total.
+  ok(await api("/activity/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "IDLE", since: iso(Date.now() - 20_000) } } }), "ana idle");
+  await js(`window.dispatchEvent(new Event("online"))`);
+  await waitFor(`${card}?.dataset.counting === "false"`, "card paused after idle");
+  const p1 = await shownAt();
+  await new Promise((r) => setTimeout(r, 2200));
+  const idleNow = await meActive();
+  check("active time: IDLE → paused at the server total, no increments", p1 === (await shownAt()) && sec(p1) === Math.floor(idleNow.activeMs / 1000) && /idle/.test(await text()), `${p1} vs ${idleNow.activeMs} ms`);
+
 
   await go("/my/attendance");
   await js(setReact(`document.querySelector('main input[type=date]')`, yesterday));
@@ -351,6 +381,57 @@ try {
   check("screenshots: self-view off → clear explanation, no list, no images", /has not enabled viewing your own screenshots/.test(await text()) && !(await js(`!!document.querySelector('ul[aria-label="My screenshots list"]')`)));
   await go("/my");
   check("dashboard: self-view off → recent screenshots replaced by an explanation", /not enabled by your organization/.test(await text()) && !(await js(`!!document.querySelector('ul[aria-label="Recent screenshots"]')`)));
+
+  // ---- Idle Time + Breaks (Feature 02; self-view off, so no thumbnail views are audited): values match the API, live break, net of breaks, reload --------------
+  const cardOf = (label) => js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].find((c) => c.querySelector('p')?.textContent === ${JSON.stringify(label)})?.innerText ?? null`);
+  const tid = (id) => js(`document.querySelector('[data-testid="${id}"]')?.textContent ?? null`);
+  const fmt = (ms) => `${Math.floor(ms / 3_600_000)}h ${String(Math.floor((ms % 3_600_000) / M)).padStart(2, "0")}m`;
+  const meIdle = (await api("/activity/me", { bearer: ana.bearer })).body;
+  check("idle time: API idleTime = the stored 10 m IDLE (ACTIVE excluded); card shows it and is live while IDLE", Math.abs(meIdle.idleTime.idleMs - 10 * M) < 2000 && (await tid("idle-time")) === "0h 10m" && (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "true" && /Idle now/.test(await cardOf("Idle Time")), `${meIdle.idleTime.idleMs} ${await tid("idle-time")}`);
+  const sheetToday = (await api(`/attendance/timesheet?from=${localDate(Date.now(), "UTC")}&to=${localDate(Date.now(), "UTC")}`, { bearer: ana.bearer })).body.days.find((d) => d.date === localDate(Date.now(), "UTC"));
+  const cur0 = (await api("/attendance/current", { bearer: ana.bearer })).body;
+  const openBreaksMs = cur0.session?.status === "OPEN" ? cur0.session.breaks.reduce((n, b) => n + (Date.parse(b.endedAt ?? cur0.serverTime) - Date.parse(b.startedAt)), 0) : 0;
+  check("breaks today: = timesheet completed-shift breaks + the open shift's breaks", (await tid("breaks-today")) === fmt((sheetToday?.breakMs ?? 0) + openBreaksMs), `${sheetToday?.breakMs} + ${openBreaksMs} vs ${await tid("breaks-today")}`);
+  const mins = (t) => { const [, h, m] = /(\d+)h (\d+)m/.exec(t ?? "") ?? [0, 0, 0]; return Number(h) * 60 + Number(m); };
+  // The desktop starts a break 50 s ago; "online" refreshes /attendance/current at once.
+  ok(await api("/attendance/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "BREAK_START", occurredAt: iso(Date.now() - 50_000) }] } }), "ana break start");
+  await js(`window.__noReload = 1; window.dispatchEvent(new Event("online"))`);
+  await waitFor(`/On a break/.test(document.querySelector('section[aria-label="Today"]').innerText)`, "attendance on a break");
+  const net0 = await tid("current-shift");
+  const bt0 = await tid("breaks-today");
+  await waitFor(`document.querySelector('[data-testid="breaks-today"]')?.textContent !== ${JSON.stringify(bt0)}`, "breaks today grows by a minute without reload", 75_000);
+  const bt1 = await tid("breaks-today");
+  check("breaks today: running break grows live (+1 min) without reload while the net stays constant", mins(bt1) - mins(bt0) === 1 && (await tid("current-shift")) === net0 && (await js(`window.__noReload`)) === 1 && (await js(`document.querySelector('[data-testid="breaks-today"]').dataset.live`)) === "true", `${bt0} → ${bt1}; net ${net0} → ${await tid("current-shift")}`);
+  check("current shift: no separate break line (shown once, in Breaks today)", (await tid("current-breaks")) === null && !/Breaks/.test(await cardOf("Current shift (net of breaks)")), await cardOf("Current shift (net of breaks)"));
+  const cur = (await api("/attendance/current", { bearer: ana.bearer })).body;
+  const elapsed = Date.parse(cur.serverTime) - Date.parse(cur.session.clockInAt);
+  const brk = Date.parse(cur.serverTime) - Date.parse(cur.session.breaks[0].startedAt);
+  check("current shift: net = elapsed − break, matching /attendance/current", net0 === fmt(elapsed - brk) || (await tid("current-shift")) === fmt(elapsed - brk), `${net0} vs ${fmt(elapsed - brk)}`);
+  const onBreak = (await api("/activity/me", { bearer: ana.bearer })).body;
+  check("idle time: not live while on a break (API ON_BREAK; card paused at the stored total)", onBreak.liveStatus === "ON_BREAK" && (await js(`document.querySelector('[data-testid="idle-time"]').dataset.idling`)) === "false" && (await tid("idle-time")) === fmt(onBreak.idleTime.idleMs), `${onBreak.liveStatus} ${await tid("idle-time")}`);
+  await go("/my");
+  await waitFor(`!!document.querySelector('[data-testid="breaks-today"]') && !!document.querySelector('[data-testid="current-shift"]')`, "reloaded");
+  const bt2 = await tid("breaks-today");
+  check("reload: same break total, net and state from the API (On a break, same Breaks today, same net)", /On a break/.test(await cardOf("Attendance now")) && mins(bt2) - mins(bt1) <= 1 && mins(bt2) >= mins(bt1) && (await tid("current-shift")) === net0, `${bt1} → ${bt2} ${await tid("current-shift")}`);
+  ok(await api("/attendance/sync", { method: "POST", bearer: ana.bearer, device: ana.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "BREAK_END", occurredAt: iso(Date.now()) }] } }), "ana break end");
+  await js(`window.dispatchEvent(new Event("online"))`);
+  await waitFor(`/Clocked in/.test(document.querySelector('section[aria-label="Today"]').innerText)`, "attendance clocked in after the break");
+  const cur1 = (await api("/attendance/current", { bearer: ana.bearer })).body;
+  const keptMs = cur1.session.breaks.reduce((n, b) => n + (Date.parse(b.endedAt ?? cur1.serverTime) - Date.parse(b.startedAt)), 0);
+  check("break ends: Breaks today keeps the total (completed + this shift's breaks) and stops ticking", (await tid("breaks-today")) === fmt((sheetToday?.breakMs ?? 0) + keptMs) && (await js(`document.querySelector('[data-testid="breaks-today"]').dataset.live`)) === "false", `${await tid("breaks-today")} vs ${fmt((sheetToday?.breakMs ?? 0) + keptMs)}`);
+  await shot("my-dashboard-kpis-1280.png");
+  for (const [w, h, cols] of [[768, 1024, 3], [390, 844, 1]]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 2, mobile: w < 600 });
+    await go("/my");
+    await waitFor(`!!document.querySelector('[data-testid="idle-time"]')`, `kpis at ${w}`);
+    const lefts = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => Math.round(c.getBoundingClientRect().left))`);
+    const lbl = await js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].map((c) => c.querySelector('p')?.textContent)`);
+    check(`responsive (${w} px): five KPI cards in order, ${cols} per row, no horizontal scroll`, JSON.stringify(lbl) === JSON.stringify(["Attendance now", "Current shift (net of breaks)", "Active Time", "Idle Time", "Breaks today"]) && new Set(lefts).size === cols && !(await js(`document.documentElement.scrollWidth > window.innerWidth + 1`)), `${JSON.stringify(lefts)}`);
+    await shot(`my-dashboard-kpis-${w}.png`);
+  }
+  await cdp("Emulation.clearDeviceMetricsOverride");
+  await go("/my");
+
   await policy(true);
 
   // ---- Responsive: phone width ---------------------------------------------------------------------
@@ -403,6 +484,46 @@ try {
   check("audit page: source filter (Account only) and no edit or delete controls", /ACCOUNT_CREATED/.test(audit) && !(await js(`[...document.querySelectorAll('main button')].some((b) => /delete|edit|remove/i.test(b.textContent))`)));
   await go("/account");
   check("admin My account page: email, role and own sessions", /it@example.com/.test(await text()) && /Admin/.test(await text()) && /This session/.test((await table("My sessions")) ?? ""));
+
+  // ---- O-1: before today's first clock-in the Active Time card shows no shift, not yesterday's total --------
+  {
+    const cara = await employee(3, "Cara Morning", { openToday: false, consentAgo: 3 * 24 * 60 * M }); // only yesterday 09:00–17:00 UTC
+    const ago = (hm) => (Date.now() - Date.parse(`${yesterday}T${hm}:00Z`)) / M;
+    const up = ok(await activity(cara, [["Cara App", ago("09:30"), ago("11:30")], ["Cara App", ago("13:00"), ago("14:00")]]), "cara yesterday's activity"); // 3 h, around the break
+    if (!up.results.every((x) => x.status === "ACCEPTED")) throw new Error(`cara yesterday: ${JSON.stringify(up)}`);
+    await signIn(cara.email);
+    await waitFor(`location.pathname === '/my' && !!document.querySelector('section[aria-label="Today"]')`, "cara lands on /my");
+    await waitFor(`![...document.querySelectorAll('[role=status]')].some((e) => /^Loading/.test(e.textContent))`, "cara /my loaded");
+    const cardText = () => js(`[...document.querySelectorAll('section[aria-label="Today"] > *')].find((c) => c.querySelector('p')?.textContent === 'Active Time')?.innerText`);
+    const me = (await api("/activity/me", { bearer: cara.bearer })).body;
+    const before = await cardText();
+    check("active time O-1: no clock-in today → \"No shift yet\", not yesterday's 3h total; API activeTime null; yesterday kept in history", /No shift yet/.test(before) && !/3h/.test(before) && me.activeTime === null && me.currentSession?.activeMs === 3 * 60 * M, before?.replace(/\n/g, " | "));
+    await shot("active-time-o1-no-shift-1280.png");
+    // First clock-in today, 25 min ago. B-1: 13 min uploaded (an app switch 12 min ago), then 12 min in one app,
+    // not uploaded yet (the desktop closes it on a switch, idle or at 15 min) while its keepalive says ACTIVE.
+    const t0 = Date.now() - 25 * M;
+    ok(await api("/attendance/sync", { method: "POST", bearer: cara.bearer, device: cara.device, body: { sentAt: iso(Date.now()), events: [{ id: randomUUID(), type: "CLOCK_IN", occurredAt: iso(t0) }] } }), "cara clock-in");
+    ok(await activity(cara, [["Cara App", 25, 12]]), "cara uploaded interval");
+    ok(await api("/activity/sync", { method: "POST", bearer: cara.bearer, device: cara.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(t0) } } }), "cara keepalive");
+    await js(`window.dispatchEvent(new Event("online"))`);
+    const card = `document.querySelector('[data-testid="active-time"]')`;
+    await waitFor(`${card}?.dataset.counting === "true"`, "cara counting");
+    const stored = (await api("/activity/me", { bearer: cara.bearer })).body.activeTime;
+    const v1 = sec(await js(`${card}.textContent`));
+    await new Promise((r) => setTimeout(r, 2200));
+    const v2 = sec(await js(`${card}.textContent`));
+    check("active time O-1: first clock-in today → today's time only (server 13 m; yesterday's 3 h not included)", Math.abs(stored.activeMs - 13 * M) < 2000, `${stored.activeMs} ms`);
+    check("active time B-1: 12 min of not-yet-uploaded single-app work is counted (shows ~25 m; PR #4 froze at server + 3 m = 16 m) and keeps moving", v1 >= 24.5 * 60 && v1 <= 25.5 * 60 && v2 - v1 >= 1 && v2 - v1 <= 3 && !!stored.deviceReportedAt, `shown ${v1}s → ${v2}s, server ${stored.activeMs} ms, reported ${stored.deviceReportedAt}`);
+    await shot("active-time-b1-1280.png");
+    for (const [w, h, name] of [[820, 1180, "active-time-b1-tablet-820.png"], [390, 844, "active-time-b1-mobile-390.png"]]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 2, mobile: w < 800 });
+      await new Promise((r) => setTimeout(r, 400));
+      const fits = await js(`(() => { const r = ${card}.closest('section[aria-label="Today"] > *').getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1; })()`);
+      check(`active time B-1 at ${w} px: card inside the viewport, no horizontal scroll, still counting`, fits && (await js(`${card}.dataset.counting`)) === "true", String(fits));
+      await shot(name);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  }
 } catch (err) {
   check("run aborted", false, String(err?.message ?? err));
   await shot("failure.png").catch(() => undefined);

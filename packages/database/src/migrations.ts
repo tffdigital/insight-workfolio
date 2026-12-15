@@ -1507,6 +1507,56 @@ export const MIGRATIONS: Migration[] = [
       "CREATE INDEX auto_clock_out_failures_at ON auto_clock_out_failures(failed_at)",
     ],
   },
+  {
+    id: "0037_shift_notifications",
+    statements: [
+      // Shift email reminders (docs/features/AUTOMATED-SHIFT-EMAIL-NOTIFICATIONS.md). Additive only.
+      // Org-wide switches: one row, everything OFF. Nothing is emailed until an admin turns reminders on in
+      // Settings (audited) after verifying the mail provider. The admin/HR shift-based trigger also needs a
+      // MISSING_CLOCK_OUT notification rule with recipients.
+      `CREATE TABLE shift_notification_settings (
+        id                        INTEGER PRIMARY KEY CHECK (id = 1),
+        clock_in_reminder         INTEGER NOT NULL DEFAULT 0 CHECK (clock_in_reminder IN (0, 1)),
+        clock_out_reminder        INTEGER NOT NULL DEFAULT 0 CHECK (clock_out_reminder IN (0, 1)),
+        missed_clock_out_reminder INTEGER NOT NULL DEFAULT 0 CHECK (missed_clock_out_reminder IN (0, 1)),
+        admin_missed_clock_out    INTEGER NOT NULL DEFAULT 0 CHECK (admin_missed_clock_out IN (0, 1)),
+        updated_by                TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        updated_at                TEXT NOT NULL DEFAULT ${NOW}
+      ) STRICT`,
+      "INSERT INTO shift_notification_settings (id) VALUES (1)",
+      "CREATE TRIGGER shift_notification_settings_no_delete BEFORE DELETE ON shift_notification_settings BEGIN SELECT RAISE(ABORT, 'settings_row_required'); END",
+      // One row per (type, employee, shift occurrence): the idempotency key is UNIQUE, so a second worker, a
+      // restart or a repeated scan can never queue (or send) the same reminder twice. The shift is copied as it
+      // was when queued; a changed shift makes the row stale (SKIPPED) and queues a new key.
+      `CREATE TABLE shift_notifications (
+        id                  TEXT PRIMARY KEY,
+        idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 200),
+        employee_id         TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        type                TEXT NOT NULL CHECK (type IN ('CLOCK_IN_REMINDER', 'CLOCK_OUT_REMINDER', 'MISSED_CLOCK_OUT')),
+        occurrence_date     TEXT NOT NULL,
+        shift_start_at      TEXT NOT NULL,
+        shift_end_at        TEXT NOT NULL,
+        shift_timezone      TEXT NOT NULL,
+        scheduled_at        TEXT NOT NULL,
+        expires_at          TEXT NOT NULL,
+        status              TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSING', 'SENT', 'SKIPPED', 'FAILED')),
+        skip_reason         TEXT CHECK (skip_reason IS NULL OR length(skip_reason) BETWEEN 1 AND 40),
+        attempts            INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        next_attempt_at     TEXT NOT NULL,
+        sent_at             TEXT,
+        provider_message_id TEXT CHECK (provider_message_id IS NULL OR length(provider_message_id) <= 200),
+        last_error          TEXT CHECK (last_error IS NULL OR length(last_error) <= 300),
+        created_at          TEXT NOT NULL DEFAULT ${NOW},
+        updated_at          TEXT NOT NULL DEFAULT ${NOW},
+        CHECK (expires_at > scheduled_at),
+        CHECK (status <> 'SENT' OR sent_at IS NOT NULL),
+        CHECK (status <> 'SKIPPED' OR skip_reason IS NOT NULL)
+      ) STRICT`,
+      "CREATE INDEX shift_notifications_due ON shift_notifications(status, next_attempt_at)",
+      "CREATE INDEX shift_notifications_employee ON shift_notifications(employee_id, scheduled_at)",
+      "CREATE INDEX shift_notifications_scheduled ON shift_notifications(scheduled_at)",
+    ],
+  },
 ];
 
 const checksum = (m: Migration) => createHash("sha256").update(JSON.stringify(m.statements)).digest("hex");

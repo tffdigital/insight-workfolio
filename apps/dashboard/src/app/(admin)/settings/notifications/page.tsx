@@ -14,6 +14,7 @@ import {
 import { Button, EmptyState, ErrorState, PageHeader, SkeletonRows, StatusBadge } from "@/components/kit";
 import { Card, Field, inputClass, Notice } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { ShiftRemindersCard } from "@/components/shift-reminders-card";
 import { candidatesFor, groupRules, MODE_LABEL, ruleChanges, ruleSummary, teamsWithoutRule, TYPE_LABEL, type Candidate, type TeamLite } from "@/lib/notification-rules";
 
 const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
@@ -72,6 +73,7 @@ export default function NotificationRulesPage() {
           {" "}See <Link href="/notifications" className="underline">Notifications</Link>.
         </Notice>
       )}
+      <ShiftRemindersCard />
       <datalist id="iw-timezones">{TIMEZONES.map((z) => <option key={z} value={z} />)}</datalist>
       {lookupError && <ErrorState title="Could not load teams or admin accounts" message={lookupError} onRetry={loadLookups} />}
       {rulesError && <ErrorState title="Could not load notification rules" message={rulesError} onRetry={loadRules} />}

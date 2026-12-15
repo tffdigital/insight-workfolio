@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ActivityPeriodTotals, ActivityReportDay, ActivitySummaryResponse, ActivityTimelineItem, EmployeeRef, Paginated } from "./api.js";
-import { DEVICE_ACTIVITY_STATES } from "./attendance.js";
+import { DEVICE_ACTIVITY_STATES, LIVE_STATUS_STALE_MS, type LiveStatus } from "./attendance.js";
 import { DEVICE_SCREENSHOT_STATES } from "./screenshots.js";
 import { addDays, localDate, zonedToUtc } from "./timesheet.js";
 
@@ -251,6 +251,106 @@ export function summarizeActivity(intervals: ActivityIntervalRecord[], opts: { f
     applications: [...apps.values()].sort((a, b) => b.activeMs - a.activeMs),
     days: dayList,
   };
+}
+
+// ---- Active time of the current shift ------------------------------------------------------
+
+/** GET /activity/me `activeTime`: synced ACTIVE time of the employee's latest attendance session. */
+export interface ActiveTimeSnapshot {
+  sessionId: string;
+  /** false once clocked out: the total is final. */
+  open: boolean;
+  /** ACTIVE intervals (overlaps merged) inside clock-in..clock-out minus breaks. Idle is never counted. */
+  activeMs: number;
+  /** End of the latest stored ACTIVE interval of the session; null when none yet. */
+  observedUntil: string | null;
+  /** Server clock when this was computed, so clients extrapolate without trusting their own clock. */
+  serverTime: string;
+  /**
+   * When the server last received the device's "now" report (the desktop's one-minute keepalive), server
+   * clock; null when there is none to believe. Bounds the live extrapolation. Absent from older APIs.
+   */
+  deviceReportedAt?: string | null;
+}
+
+/**
+ * Milliseconds of `kind` time inside `segments` (disjoint). Intervals of that kind are merged first, so
+ * overlapping or duplicate records never count twice; other kinds are ignored.
+ */
+export function kindTimeMs(kind: ActivityKind, intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number {
+  const merged: [number, number][] = [];
+  for (const i of intervals.filter((x) => x.kind === kind && x.end > x.start).sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    if (last && i.start <= last[1]) last[1] = Math.max(last[1], i.end);
+    else merged.push([i.start, i.end]);
+  }
+  let ms = 0;
+  for (const [s, e] of merged) for (const g of segments) ms += Math.max(0, Math.min(e, g.end) - Math.max(s, g.start));
+  return ms;
+}
+
+/** ACTIVE time inside `segments` (clocked-in, non-break; disjoint); IDLE is ignored. */
+export const activeTimeMs = (intervals: { kind: ActivityKind; start: number; end: number }[], segments: { start: number; end: number }[]): number =>
+  kindTimeMs("ACTIVE", intervals, segments);
+
+/**
+ * What to show now: the server total, plus — only while the server says ACTIVE right now — the
+ * stretch since the last stored interval, measured on the server's clock (`elapsedMs` = time since the
+ * response arrived). Idle, break, unknown or clocked out: the server total as is.
+ *
+ * The desktop uploads an ACTIVE interval only when it closes (app switch, idle, or 15 min in one app),
+ * but reports "ACTIVE now" every minute. So the count may run up to the device's last report plus the
+ * live-status staleness limit — never past it: a device that stops reporting (offline, asleep, quit)
+ * stops the count within LIVE_STATUS_STALE_MS, and the next refresh shows UNKNOWN at the server total.
+ * Without `deviceReportedAt` (older API) the extrapolation is capped at LIVE_STATUS_STALE_MS as before.
+ */
+export function liveActiveMs(snap: ActiveTimeSnapshot, liveStatus: LiveStatus, liveSince: string | null, elapsedMs: number): number {
+  if (!snap.open || liveStatus !== "ACTIVE" || !liveSince) return snap.activeMs;
+  const base = Math.max(Date.parse(liveSince), snap.observedUntil ? Date.parse(snap.observedUntil) : -Infinity);
+  const extra = Date.parse(snap.serverTime) - base + Math.max(0, elapsedMs);
+  const reported = snap.deviceReportedAt ? Date.parse(snap.deviceReportedAt) : NaN;
+  const cap = Number.isFinite(reported) ? Math.max(0, reported - base) + LIVE_STATUS_STALE_MS : LIVE_STATUS_STALE_MS;
+  return snap.activeMs + Math.min(Math.max(0, extra), cap);
+}
+
+/**
+ * Whether the latest session belongs on today's card (O-1): still open (a shift running past midnight
+ * stays current), or clocked in or out on `today` in the employee's time zone. A shift that ended on an
+ * earlier day is history: the card shows "No shift yet" until today's first clock-in.
+ */
+export function isTodaysSession(session: { clockInAt: string; clockOutAt: string | null }, today: string, timeZone: string): boolean {
+  return !session.clockOutAt || localDate(Date.parse(session.clockInAt), timeZone) === today || localDate(Date.parse(session.clockOutAt), timeZone) === today;
+}
+
+// ---- Idle time of the local day -------------------------------------------------------------
+
+/** GET /activity/me `idleTime`: stored IDLE time of the employee's current local day. */
+export interface IdleTimeSnapshot {
+  /** The employee's local date (their time zone). */
+  date: string;
+  /** Local-day bounds as UTC instants: midnight to next midnight. */
+  dayStart: string;
+  dayEnd: string;
+  /** IDLE intervals (overlaps merged) clipped to the day and to clocked-in, non-break time. ACTIVE and breaks never count. */
+  idleMs: number;
+  /** End of the latest stored IDLE interval overlapping the day; null when none. */
+  observedUntil: string | null;
+  /** Server clock when this was computed. */
+  serverTime: string;
+}
+
+/**
+ * What to show now: the server total plus — only while the server says IDLE right now — the idle stretch
+ * since the last stored IDLE interval (and not before the day began), on the server's clock. The stretch up
+ * to `serverTime` is not capped: the server only reports IDLE from a fresh device report (deriveLiveStatus),
+ * and the desktop backdates idle by the threshold and uploads it in chunks of up to 15 min. Only the local
+ * seconds since the response arrived are capped (staleness limit), and never past the end of the day.
+ */
+export function liveIdleMs(snap: IdleTimeSnapshot, liveStatus: LiveStatus, liveSince: string | null, elapsedMs: number): number {
+  if (liveStatus !== "IDLE" || !liveSince) return snap.idleMs;
+  const base = Math.max(Date.parse(liveSince), Date.parse(snap.dayStart), snap.observedUntil ? Date.parse(snap.observedUntil) : -Infinity);
+  const now = Math.min(Date.parse(snap.serverTime) + Math.min(Math.max(0, elapsedMs), LIVE_STATUS_STALE_MS), Date.parse(snap.dayEnd));
+  return snap.idleMs + Math.max(0, now - base);
 }
 
 /** Local date helper re-exported for clients computing "today". */

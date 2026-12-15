@@ -14,6 +14,7 @@ const { AppModule } = await import("../dist/app.module.js");
 const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { hashPassword } = await import("../dist/auth/crypto.js");
+const { AuthService } = await import("../dist/auth/auth.service.js");
 const { DEFAULT_NOTICE_VERSION, localDate } = await import("@workfolio/shared");
 
 const ORIGIN = "http://localhost:3000";
@@ -77,6 +78,10 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
+  // Every request here comes from 127.0.0.1; the per-IP limits are covered in auth.e2e.test.ts.
+  const auth = app.get(AuthService);
+  auth.loginByIp.hit = () => true;
+  auth.setupByIp.hit = () => true;
   await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
   const r = await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } });
   admin = r.res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
@@ -222,5 +227,322 @@ describe("authorization", () => {
     assert.equal((await api(`/activity/summary?${q}`, { cookie: admin })).status, 403, "admin without profile must pick an employee");
     assert.equal((await api("/activity/me")).status, 401);
     assert.equal((await api("/activity/sync", { method: "POST", cookie: admin, body: {} })).status, 400);
+  });
+});
+
+describe("active time of the current shift (GET /activity/me activeTime)", () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 2_000;
+  const timelineActive = async (e: Emp, from: number) => {
+    const tl = await api(`/activity/timeline?from=${localDate(from, TZ)}&to=${localDate(Date.now(), TZ)}&pageSize=200`, { bearer: e.bearer });
+    return tl.body.items.filter((i: { kind: string }) => i.kind === "ACTIVE").reduce((n: number, i: { startedAt: string; endedAt: string }) => n + Date.parse(i.endedAt) - Date.parse(i.startedAt), 0);
+  };
+
+  test("working, idle, break, duplicates: only ACTIVE inside clocked-in non-break time; matches the timeline", async () => {
+    const e = await employee();
+    const t = Date.now() - 3 * H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 60 * M], ["BREAK_END", t + 90 * M]]);
+    const batch = [
+      interval({ start: t, end: t + 30 * M }),
+      interval({ kind: "IDLE", start: t + 30 * M, end: t + 40 * M }), // inactivity
+      interval({ start: t + 40 * M, end: t + 60 * M }),
+      interval({ start: t + 65 * M, end: t + 80 * M }), // during the break: refused at upload
+      interval({ start: t + 90 * M, end: t + 120 * M }),
+      interval({ kind: "IDLE", start: t + 120 * M, end: t + 125 * M }),
+      interval({ start: t + 125 * M, end: t + 150 * M }),
+    ];
+    assert.deepEqual(statuses(await upload(e, batch)), ["ACCEPTED", "ACCEPTED", "ACCEPTED", "REJECTED", "ACCEPTED", "ACCEPTED", "ACCEPTED"]);
+    assert.deepEqual(statuses(await upload(e, batch)), ["DUPLICATE", "DUPLICATE", "DUPLICATE", "REJECTED", "DUPLICATE", "DUPLICATE", "DUPLICATE"], "retry of the whole batch");
+    // Working right now (reported with the upload, as the desktop does).
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(t + 150 * M) } } });
+
+    const me = await api("/activity/me", { bearer: e.bearer });
+    const at = me.body.activeTime;
+    assert.equal(at.open, true);
+    assert.ok(near(at.activeMs, (30 + 20 + 30 + 25) * M), `activeMs ${at.activeMs}`);
+    assert.ok(near(Date.parse(at.observedUntil), t + 150 * M));
+    assert.ok(Math.abs(Date.parse(at.serverTime) - Date.now()) < 5_000);
+    assert.equal(at.sessionId, me.body.currentSession.sessionId);
+    assert.equal(me.body.liveStatus, "ACTIVE");
+    assert.ok(near(at.activeMs, await timelineActive(e, t)), "same total as the stored timeline");
+
+    // Now idle → the device reports IDLE: the live state pauses; the stored total does not move.
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "windows", intervals: [], current: { state: "IDLE", since: iso(Date.now() - 2 * M) } } });
+    const idle = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(idle.body.liveStatus, "IDLE");
+    assert.equal(idle.body.activeTime.activeMs, at.activeMs);
+  });
+
+  test("clock-out stops it: the total is final and closed", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 50 * M }), interval({ kind: "IDLE", start: t + 50 * M, end: t + 60 * M })]);
+    await attendance(e, [["CLOCK_OUT", t + 60 * M]]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(me.body.liveStatus, "NOT_CLOCKED_IN");
+    assert.equal(me.body.activeTime.open, false);
+    assert.ok(near(me.body.activeTime.activeMs, 50 * M));
+    assert.deepEqual(statuses(await upload(e, [interval({ start: t + 70 * M, end: t + 80 * M })])), ["REJECTED"], "nothing after clock-out");
+  });
+
+  // Today's local midnight in TZ; `d` = time since it (> 0 unless the run starts exactly at midnight).
+  const todayMidnight = () => Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
+  const keepalive = (e: Emp, since: number) =>
+    api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(since) } } });
+
+  test("#11 a shift across local midnight counts as one shift (ended today: still today's card)", async () => {
+    const e = await employee();
+    const m0 = todayMidnight();
+    const out = m0 + Math.floor((Date.now() - m0) / 2); // today, before now
+    await attendance(e, [["CLOCK_IN", m0 - H], ["CLOCK_OUT", out]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: m0 - H, end: m0 - 1 }), interval({ start: m0 - 1, end: out })])), ["ACCEPTED", "ACCEPTED"]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(near(me.body.activeTime.activeMs, H + (out - m0)), `${me.body.activeTime.activeMs}`);
+    assert.equal(me.body.activeTime.open, false);
+  });
+
+  test("#12/#13 O-1: before today's first clock-in the card has no shift; yesterday stays in the history; today's clock-in shows only today's", async () => {
+    const e = await employee({ consent: false });
+    await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, DEFAULT_NOTICE_VERSION, iso(Date.now() - 72 * H)] });
+    const m0 = todayMidnight();
+    const y = m0 - 10 * H; // yesterday 14:00 local
+    await attendance(e, [["CLOCK_IN", y], ["CLOCK_OUT", y + 4 * H]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: y, end: y + 3 * H })])), ["ACCEPTED"]);
+    const before = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(before.body.activeTime, null, "yesterday's 3 h is not today's Active Time");
+    assert.equal(before.body.liveStatus, "NOT_CLOCKED_IN");
+    // History is untouched: the session, its totals and its intervals are all still there.
+    assert.ok(near(before.body.currentSession.activeMs, 3 * H), "latest-session totals unchanged");
+    const yesterday = localDate(y, TZ);
+    const tl = await api(`/activity/timeline?from=${yesterday}&to=${yesterday}&pageSize=200`, { bearer: e.bearer });
+    assert.equal(tl.body.items.filter((i: { kind: string }) => i.kind === "ACTIVE").length, 1);
+    const sheet = await api(`/attendance/timesheet?from=${yesterday}&to=${yesterday}`, { bearer: e.bearer });
+    assert.equal(sheet.status, 200, sheet.text);
+    assert.deepEqual([sheet.body.days[0].shifts, sheet.body.days[0].netMs], [1, 4 * H], "yesterday's shift still in the timesheet");
+
+    const start = Math.max(m0, Date.now() - 20 * M);
+    await attendance(e, [["CLOCK_IN", start]]);
+    const first = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(first.body.activeTime.open, true);
+    assert.equal(first.body.activeTime.activeMs, 0, "first clock-in today: starts at zero, nothing of yesterday");
+    await upload(e, [interval({ start, end: start + (Date.now() - start) / 2 })]);
+    const later = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(near(later.body.activeTime.activeMs, (Date.now() - start) / 2), `${later.body.activeTime.activeMs}`);
+    assert.notEqual(later.body.activeTime.sessionId, before.body.currentSession.sessionId);
+  });
+
+  test("#11 an open shift that began yesterday is still the current shift after midnight", async () => {
+    const e = await employee();
+    const m0 = todayMidnight();
+    const start = Math.min(m0 - M, Date.now() - 2 * H);
+    await attendance(e, [["CLOCK_IN", start]]);
+    await upload(e, [interval({ start, end: start + H })]);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    assert.ok(me.body.activeTime, "open session shown whatever day it began");
+    assert.ok(near(me.body.activeTime.activeMs, H));
+  });
+
+  test("B-1: activeTime carries the device's last keepalive (server clock) so the card can count past +3 min", async () => {
+    const e = await employee();
+    const t = Date.now() - 40 * M;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 20 * M })]); // then 20 min in one app, not yet uploaded
+    const none = await api("/activity/me", { bearer: e.bearer });
+    assert.equal(none.body.activeTime.deviceReportedAt, null, "no report yet");
+    const sent = Date.now();
+    await keepalive(e, t + 20 * M);
+    const me = await api("/activity/me", { bearer: e.bearer });
+    const at = me.body.activeTime;
+    assert.equal(me.body.liveStatus, "ACTIVE");
+    assert.ok(Date.parse(at.deviceReportedAt) >= sent - 1000 && Date.parse(at.deviceReportedAt) <= Date.parse(at.serverTime), "received time, server clock");
+    const { liveActiveMs } = await import("@workfolio/shared");
+    const shown = liveActiveMs(at, me.body.liveStatus, me.body.liveSince, 0);
+    assert.ok(shown - at.activeMs > 19 * M, `counts the unuploaded 20 min (shown +${(shown - at.activeMs) / M} min), not frozen at +3`);
+    assert.ok(near(at.activeMs, 20 * M), "stored total unchanged by the keepalive: it is never counted as activity");
+  });
+
+  test("#15 write frequency: a keepalive is one device UPDATE and no activity row; reading /activity/me writes nothing", async () => {
+    const e = await employee();
+    await attendance(e, [["CLOCK_IN", Date.now() - H]]);
+    const rows = async () => Number((await db.execute({ sql: "SELECT count(*) AS n FROM activity_intervals WHERE employee_id = ?", args: [e.id] })).rows[0]!.n);
+    /** Row count of every table: a read that wrote anything anywhere would change it. */
+    const everything = async () => {
+      const tables = (await db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")).rows.map((r) => String(r.name));
+      const out: Record<string, number> = {};
+      for (const t of tables) out[t] = Number((await db.execute(`SELECT count(*) AS n FROM "${t}"`)).rows[0]!.n);
+      return out;
+    };
+    const r0 = await rows();
+    for (let i = 0; i < 10; i++) assert.equal((await keepalive(e, Date.now() - 30 * M)).status, 200); // 10 minutes of heartbeats
+    assert.equal(await rows(), r0, "heartbeats never create activity records (no duplicates possible)");
+    const dev = await db.execute({ sql: "SELECT count(*) AS n FROM devices WHERE employee_id = ?", args: [e.id] });
+    assert.equal(Number(dev.rows[0]!.n), 1, "the state lives on the one device row, overwritten in place");
+    const all0 = await everything();
+    for (let i = 0; i < 20; i++) assert.equal((await api("/activity/me", { bearer: e.bearer })).status, 200); // 10 minutes of 30-s polls
+    assert.deepEqual(await everything(), all0, "polling /activity/me inserts nothing in any table");
+  });
+
+  test("an employee sees only their own active time", async () => {
+    const a = await employee();
+    const b = await employee();
+    await attendance(a, [["CLOCK_IN", Date.now() - H]]);
+    await upload(a, [interval({ start: Date.now() - 30 * M, end: Date.now() - 10 * M })]);
+    const other = await api(`/activity/me?employeeId=${a.id}`, { bearer: b.bearer });
+    assert.equal(other.status, 200);
+    assert.equal(other.body.activeTime, null, "b has no shift; a's is never returned");
+    const own = await api("/activity/me", { bearer: a.bearer });
+    assert.ok(near(own.body.activeTime.activeMs, 20 * M));
+    // #14 b clocks in; a's device keeps reporting: b's card never carries a's report or intervals.
+    await attendance(b, [["CLOCK_IN", Date.now() - 10 * M]]);
+    await keepalive(a, Date.now() - 5 * M);
+    const bMe = await api("/activity/me", { bearer: b.bearer });
+    assert.equal(bMe.body.activeTime.activeMs, 0);
+    assert.equal(bMe.body.activeTime.deviceReportedAt, null, "a's keepalive is not b's");
+    assert.equal(bMe.body.liveStatus, "UNKNOWN");
+    assert.notEqual(bMe.body.activeTime.sessionId, own.body.activeTime.sessionId);
+    assert.ok((await api("/activity/me", { bearer: a.bearer })).body.activeTime.deviceReportedAt);
+  });
+});
+
+/** UTC instant of local midnight starting `date` in TZ. */
+function zonedMidnight(date: string) {
+  return new Date(Date.parse(`${date}T00:00:00+05:30`)).toISOString();
+}
+
+describe("idle time of the local day (GET /activity/me idleTime)", () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 2_000;
+  /** Expected idle: [s, e) clipped to today's local window (Asia/Kolkata) and to now. */
+  const today = () => {
+    const start = Date.parse(zonedMidnight(localDate(Date.now(), TZ)));
+    return { start, end: start + 24 * H };
+  };
+  const inDay = (s: number, e: number) => Math.max(0, Math.min(e, Date.now()) - Math.max(s, today().start));
+  const me = async (e: Emp, q = "") => (await api(`/activity/me${q}`, { bearer: e.bearer })).body;
+  /** Stores an interval directly, bypassing upload rules (e.g. a lock-break IDLE synced late, overlapping a break). */
+  async function storeIdle(e: Emp, start: number, end: number) {
+    const s = (await db.execute({ sql: "SELECT id, device_id FROM attendance_sessions WHERE employee_id = ? ORDER BY clock_in_at DESC LIMIT 1", args: [e.id] })).rows[0]!;
+    await db.execute({
+      sql: `INSERT INTO activity_intervals (id, employee_id, device_id, attendance_session_id, kind, application_identifier, application_name, started_at, ended_at,
+              active_seconds, idle_seconds, source, device_started_at, received_at, idempotency_key) VALUES (?, ?, ?, ?, 'IDLE', NULL, NULL, ?, ?, 0, ?, 'DESKTOP_MACOS', ?, ?, ?)`,
+      args: [randomUUID(), e.id, s.device_id, s.id, iso(start), iso(end), Math.round((end - start) / 1000), iso(start), iso(Date.now()), randomUUID()],
+    });
+  }
+
+  test("zero when there is no idle: day window in the employee's time zone, observedUntil null", async () => {
+    const e = await employee();
+    const it = (await me(e)).idleTime;
+    assert.equal(it.idleMs, 0);
+    assert.equal(it.observedUntil, null);
+    assert.equal(it.date, localDate(Date.now(), TZ));
+    assert.equal(Date.parse(it.dayStart), today().start, "local midnight, Asia/Kolkata");
+    assert.equal(Date.parse(it.dayEnd), today().end);
+    assert.ok(Math.abs(Date.parse(it.serverTime) - Date.now()) < 5_000);
+  });
+
+  test("one completed IDLE interval counts; ACTIVE never does; activeTime unchanged", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    assert.deepEqual(statuses(await upload(e, [interval({ start: t, end: t + 30 * M }), interval({ kind: "IDLE", start: t + 30 * M, end: t + 45 * M }), interval({ start: t + 45 * M, end: t + 60 * M })])), ["ACCEPTED", "ACCEPTED", "ACCEPTED"]);
+    const body = await me(e);
+    assert.ok(near(body.idleTime.idleMs, inDay(t + 30 * M, t + 45 * M)), `idleMs ${body.idleTime.idleMs}`);
+    assert.ok(near(Date.parse(body.idleTime.observedUntil), t + 45 * M));
+    assert.ok(near(body.activeTime.activeMs, 45 * M), "activeTime unaffected by idle");
+  });
+
+  test("multiple IDLE intervals aggregate", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    const r = await upload(e, [
+      interval({ kind: "IDLE", start: t, end: t + 10 * M }),
+      interval({ start: t + 10 * M, end: t + 20 * M }),
+      interval({ kind: "IDLE", start: t + 20 * M, end: t + 25 * M }),
+      interval({ start: t + 25 * M, end: t + 60 * M }),
+      interval({ kind: "IDLE", start: t + 60 * M, end: t + 90 * M }),
+    ]);
+    assert.deepEqual(statuses(r), Array(5).fill("ACCEPTED"), r.text);
+    const body = await me(e);
+    const want = inDay(t, t + 10 * M) + inDay(t + 20 * M, t + 25 * M) + inDay(t + 60 * M, t + 90 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(near(body.activeTime.activeMs, 45 * M));
+  });
+
+  test("idle overlapping a break (lock break synced late) is excluded", async () => {
+    const e = await employee();
+    const t = Date.now() - 3 * H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 60 * M], ["BREAK_END", t + 90 * M]]);
+    await upload(e, [interval({ start: t, end: t + 45 * M })]); // gap: uploads are skew-corrected by a few ms
+    await storeIdle(e, t + 50 * M, t + 100 * M); // 10 min before, 30 min inside, 10 min after the break
+    const body = await me(e);
+    const want = inDay(t + 50 * M, t + 60 * M) + inDay(t + 90 * M, t + 100 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(near(body.activeTime.activeMs, 45 * M), "activeTime unchanged");
+  });
+
+  test("midnight: yesterday's portion of an overnight idle is excluded (non-UTC time zone)", async () => {
+    const e = await employee();
+    const midnight = today().start;
+    await attendance(e, [["CLOCK_IN", midnight - H]]);
+    await storeIdle(e, midnight - 30 * M, midnight + 30 * M);
+    const body = await me(e);
+    const want = Math.min(30 * M, Date.now() - midnight);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+    assert.ok(body.idleTime.idleMs <= 30 * M, "the 30 min before midnight never count");
+    assert.equal(body.activeTime.activeMs, 0);
+  });
+
+  test("device reports IDLE now: liveStatus IDLE with liveSince; stored idleMs is not extrapolated by the server", async () => {
+    const e = await employee();
+    const t = Date.now() - H;
+    await attendance(e, [["CLOCK_IN", t]]);
+    await upload(e, [interval({ start: t, end: t + 40 * M }), interval({ kind: "IDLE", start: t + 40 * M, end: t + 50 * M })]);
+    const since = t + 50 * M;
+    await api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "IDLE", since: iso(since) } } });
+    const body = await me(e);
+    assert.equal(body.liveStatus, "IDLE");
+    assert.ok(near(Date.parse(body.liveSince), since), `liveSince ${body.liveSince}`);
+    assert.ok(near(body.idleTime.idleMs, inDay(t + 40 * M, t + 50 * M)));
+    assert.ok(near(body.activeTime.activeMs, 40 * M));
+  });
+
+  test("idle before clock-in and after clock-out is excluded", async () => {
+    const e = await employee();
+    const t = Date.now() - 2 * H;
+    await attendance(e, [["CLOCK_IN", t], ["CLOCK_OUT", t + 30 * M]]);
+    await storeIdle(e, t - 20 * M, t + 10 * M); // 20 min before clock-in, 10 inside
+    await storeIdle(e, t + 20 * M, t + 50 * M); // 10 inside, 20 after clock-out
+    const body = await me(e);
+    const want = inDay(t, t + 10 * M) + inDay(t + 20 * M, t + 30 * M);
+    assert.ok(near(body.idleTime.idleMs, want), `idleMs ${body.idleTime.idleMs} want ${want}`);
+  });
+
+  test("an employee sees only their own idle time; ?employeeId= is ignored", async () => {
+    const a = await employee();
+    const b = await employee();
+    const t = Date.now() - H;
+    await attendance(a, [["CLOCK_IN", t]]);
+    await attendance(b, [["CLOCK_IN", t]]); // B is clocked in over A's idle window, so leaked rows would count
+    await upload(a, [interval({ kind: "IDLE", start: t, end: t + 20 * M })]);
+    const other = await me(b, `?employeeId=${a.id}`);
+    assert.equal(other.idleTime.idleMs, 0);
+    assert.equal(other.idleTime.observedUntil, null);
+    assert.equal(other.activeTime.activeMs, 0);
+    assert.ok(near((await me(a)).idleTime.idleMs, inDay(t, t + 20 * M)));
+  });
+});
+
+describe("GET /attendance/current during a break", () => {
+  test("open break: session.breaks has endedAt null and serverTime is present", async () => {
+    const e = await employee();
+    const t = Date.now() - H;
+    await attendance(e, [["CLOCK_IN", t], ["BREAK_START", t + 30 * M]]);
+    const r = await api("/attendance/current", { bearer: e.bearer });
+    assert.equal(r.body.state, "ON_BREAK");
+    assert.equal(r.body.session.status, "OPEN");
+    assert.equal(r.body.session.breaks.length, 1);
+    assert.equal(r.body.session.breaks[0].endedAt, null);
+    assert.ok(Math.abs(Date.parse(r.body.session.breaks[0].startedAt) - (t + 30 * M)) < 2_000);
+    assert.ok(Math.abs(Date.parse(r.body.serverTime) - Date.now()) < 5_000);
   });
 });

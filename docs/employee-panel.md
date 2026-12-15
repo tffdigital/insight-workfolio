@@ -14,6 +14,17 @@ decision: the panel has no clock buttons, the API rejects device-bound writes fr
 the dashboard and attendance pages say where to clock in. Productive share and application
 labels appear only when an administrator has labelled applications (labels apply at read time).
 
+**Active Time card (`/my`, "Today" row).** Shows `GET /activity/me` `activeTime`: ACTIVE intervals of
+today's attendance session inside clocked-in, non-break time (idle never counted). Today's session = the
+latest one if it is still open (a shift running past midnight stays current) or was clocked in or out on
+the employee's local today; otherwise `activeTime` is `null` and the card says "No shift yet" (earlier
+shifts stay in the timesheet and history). While the server says ACTIVE, the card adds the time since the
+last stored interval (`liveActiveMs`), bounded by the device's last one-minute keepalive
+(`activeTime.deviceReportedAt`) + 3 min: the desktop uploads an interval only when it closes (app switch,
+idle, 15 min in one app), but reports "ACTIVE now" every minute, so the count never stalls between uploads
+and stops within 3 min when the device stops reporting (offline, asleep, quit). No extra requests or writes:
+the keepalive already existed (one `devices` UPDATE per minute); the page polls `/activity/me` every 30 s.
+
 | Page | Route | Endpoints (GET unless noted) |
 | --- | --- | --- |
 | Dashboard | `/my` | `activity/me` (live status, idle threshold, sampling interval), `attendance/current` (+ missing clock-out banner), `attendance/timesheet` (today), `activity/summary` (today), `websites/me/usage` (today), `screenshots/me` (+ `screenshots?pageSize=4` and thumbnails when self-view is on), `task-time/assignments`, `task-time/current`, `leave?status=PENDING` |
@@ -41,6 +52,17 @@ labels appear only when an administrator has labelled applications (labels apply
   employee's own endpoints are read (no admin endpoints). Limitation: holidays are admin-only data, so a day without
   an expected window while a schedule exists shows "Day off or holiday" (OFF); without any schedule days show
   "No schedule". Leave of any portion marks the day On leave.
+
+## Today KPI row (`/my`)
+
+Attendance now · Current shift (net of breaks) · Active Time · Idle Time · Breaks today. Breaks today = today's
+completed-shift breaks (timesheet) + the current shift's breaks (`/attendance/current`), each break counted once
+(`app/my/_lib/breaks-today.ts`). An open shift counts in full even if it started on an earlier date; a closed shift
+belongs to its clock-in date, as in the timesheet. `/activity/me`,
+`/attendance/current` and today's timesheet are polled every 30 s while the tab is visible; Current shift and a
+running break tick each second from the server's `serverTime`. Idle Time is `/activity/me`
+`idleTime` (stored IDLE of the local day, clipped to clocked-in non-break time, plus the live idle stretch).
+See `docs/features/EMPLOYEE-BREAK-IDLE-KPI.md`.
 
 ## Status, timeline and screenshot state
 

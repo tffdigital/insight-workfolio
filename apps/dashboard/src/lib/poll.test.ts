@@ -41,3 +41,15 @@ test("hidden: no request until shown; nothing delivered after stop", async () =>
   await tick();
   assert.deepEqual(got, []);
 });
+
+test("tab shown again: refreshes at once, then keeps polling (the /my KPI polls, Breaks today included)", async () => {
+  const doc = fakeDoc("visible");
+  let calls = 0;
+  const stop = pollWhileVisible(async () => ++calls, () => {}, () => {}, 60_000, doc as never);
+  assert.equal(calls, 1, "initial load");
+  doc.hide();
+  assert.equal(calls, 1, "no request while hidden");
+  doc.show();
+  assert.equal(calls, 2, "immediate refresh on becoming visible");
+  stop();
+});
