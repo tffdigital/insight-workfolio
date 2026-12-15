@@ -1,4 +1,4 @@
-# Security checks (CI/CD Phase 1, docs/status/WORKFOLIO-CICD-PHASE-1-IMPLEMENTATION-REPORT.md).
+# Security checks: dependency, secret and workflow audits.
 # Read-only: no secrets, no environments, no deploys, no writes to the repository. Safe for fork pull requests.
 #
 #   dependencies  pnpm audit: FAILS on high/critical advisories in production dependencies (what the API,
