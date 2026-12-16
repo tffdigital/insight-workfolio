@@ -189,7 +189,7 @@ sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FRO
 This applies to the systemd release of `main` as much as to Docker, because `main` already contains 0037.
 
 **Before applying 0037:** take a backup and check it. Keep the file name; it is the only way back.
-- systemd: `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Then run `deploy/scripts/verify-backup.sh`.
+- systemd: `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Then run `deploy/scripts/verify-backup.sh`. Load `/etc/workfolio/backup.env` in that shell first, or this backup is unencrypted and stays only on the VPS (`docs/releases/P0-PRE-MERGE-CHECKLIST.md` §3).
 - Docker: the backup command in §7.
 
 **Rolling back after 0037, systemd.** The order matters:
@@ -197,6 +197,8 @@ This applies to the systemd release of `main` as much as to Docker, because `mai
 2. `deploy/scripts/deploy.sh --rollback`. It switches to the previous release and starts it.
 
 `deploy.sh --rollback` on its own is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving.
+
+If another release was deployed after the migration, step 2 is refused too, because the previous release is also newer than the restored database. Deploy the old commit by name instead: `deploy.sh <old commit>`.
 
 After step 2 the "previous" release is the newer one, so running `--rollback` a second time is refused too: its migrations are pending on the restored database and its API would not start. To go forward again, use `deploy.sh <ref> --migrate`.
 

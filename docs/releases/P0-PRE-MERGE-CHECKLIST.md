@@ -24,7 +24,7 @@ The 66 physical tests are **not** a merge condition (owner decision, 2026-12-16)
 | Number | 0038 is reserved for Leave Management and is filled in later, once |
 | Production today | Believed to be at `0036`, so **0037 and 0039 would run together**. Not checked on the server |
 | Reversible | **No down-migration.** Every older API build refuses to start once 0039 is recorded |
-| Tested | On a populated database at 0037: data, indexes and triggers unchanged, a second run does nothing. Never run on production or a copy of it |
+| Tested | On a populated database at 0037: data, indexes and triggers unchanged, a second run does nothing. On 2026-12-16 also from 0036 with the real scripts and the production commit `91d5e3f` (section 4). Never run on production or a copy of its data |
 
 - [ ] Read the real version first (read only): `sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations;'`
 - [ ] The reviewer accepts that 0037 (shift reminders, all off) goes live with it if production is still at `0036`.
@@ -34,7 +34,9 @@ The 66 physical tests are **not** a merge condition (owner decision, 2026-12-16)
 - [ ] Quiet window chosen, with no shift change: everything written after the backup is lost if you go back.
 - [ ] Last night's backup exists and `verify-backup.sh` passes on it, passphrase included.
 - [ ] A copy of that backup is off the VPS (OneDrive `db-backups`).
-- [ ] `deploy.sh <merge commit> --migrate` takes a fresh backup before migrating. Write down its file name and run `verify-backup.sh` on it.
+- [ ] **Load the backup settings first**, in the same shell, as the `workfolio` user: `set -a; . /etc/workfolio/backup.env; set +a`. Without it, the backup that `deploy.sh` takes is **not encrypted and stays only on the VPS**: only the nightly service loads that file.
+- [ ] `deploy.sh <merge commit> --migrate` takes a fresh backup, then migrates at once. Write down the file name.
+- [ ] Run `verify-backup.sh <that file>`. After the deployment it must end with `RESTORABLE`. It also lists 0037 and 0039 as `PENDING` and suggests `--migrate-only`: expected, the backup is older than the release. Do **not** run `--migrate-only` when you are rolling back.
 - [ ] The line in [`DEPLOY-RECORD-TEMPLATE.md`](DEPLOY-RECORD-TEMPLATE.md) is prepared: commit, migrations, backup file, operator.
 
 ## 4. Rollback
@@ -44,22 +46,32 @@ The 66 physical tests are **not** a merge condition (owner decision, 2026-12-16)
 | Merged, not deployed | Revert the merge in a new PR | None |
 | Server deployment fails before the migration | Nothing is activated; the current release keeps serving | None |
 | Server problem **after** 0039 | Prefer a fix and a new deployment | None |
-| Going back is unavoidable after 0039 | `restore-db.sh <backup taken before>` (ends with exit 3 and the API stopped, as expected), then `deploy.sh --rollback` | **Everything since the backup**, for everyone |
+| Going back is unavoidable after 0039 | The three steps below | **Everything since the backup**, for everyone |
 | Desktop defect | Disable the release, then publish a higher version from good code. Do not touch the database | None |
 
-Full steps: [`deployment-hostinger-docker.md`](../deployment-hostinger-docker.md) §9 and `deploy/README.md` "Restore". `deploy.sh --rollback` alone is refused after the migration.
+**Going back after 0039:**
+
+1. As **root**: `restore-db.sh <backup taken before>`. An encrypted file needs the passphrase: `BACKUP_GPG_PASSPHRASE_FILE=/var/lib/workfolio/secrets/backup-passphrase sudo -E deploy/scripts/restore-db.sh <file>.gpg`. It ends with exit 3 and the API **stopped**. That is expected.
+2. As **`workfolio`** (refused as root):
+   - `deploy.sh --rollback`, if the upgrade was the last deployment;
+   - `deploy.sh 91d5e3fa32841b9c0254613fdeb2649d5958f05e`, if another release (a fix, a redeployment) came after it. `--rollback` is refused then, because the "previous" release is also newer than the restored database. This builds the old commit first, so the API stays down longer. Use the commit that `/api/v1/health` showed before the upgrade.
+3. Check `/api/v1/health`: it must show the old commit.
+
+Rehearsed on 2026-12-16 on a throwaway Linux machine with these scripts, synthetic data and a stand-in for systemd: 0036 → 0037 and 0039 → refused `--rollback` → restore → rollback, with a plain and an encrypted backup, and with a second release in between. The VPS itself was not used.
+
+Full background: [`deployment-hostinger-docker.md`](../deployment-hostinger-docker.md) §9 and `deploy/README.md` "Restore". `deploy.sh --rollback` alone is refused after the migration.
 
 - [ ] One person is named who decides about a rollback, with a time limit (suggested: 30 minutes after the deployment).
-- [ ] A restore of an **encrypted** backup has been rehearsed on the VPS. The drill of 2026-11-20 passed, but on a developer machine and unencrypted ([`BACKUP-RESTORE-DRILL.md`](../status/BACKUP-RESTORE-DRILL.md)).
+- [ ] A restore of an **encrypted** backup has been rehearsed on the VPS. The rehearsals so far (2026-11-20 and section 4) were not on the VPS ([`BACKUP-RESTORE-DRILL.md`](../status/BACKUP-RESTORE-DRILL.md)).
 
 ## 5. Deployment risks
 
 | Risk | Effect | What limits it |
 |---|---|---|
 | Lock, sleep, lid and login behaviour never tried on a real computer | Wrong breaks, so wrong working time | Server first. Desktop stays unpublished until the 66 tests are done, then 10 to 25% of devices |
-| A Mac locked by hand becomes a break | Net time, and any overtime, go down | Employees are told first; corrections work as usual |
+| A screen locked by hand becomes a break, on Macs and for Windows employees on 0.2.1 | Net time, and any overtime, go down | Employees are told first; corrections work as usual |
 | The monitoring notice says a locked screen is idle | Employees have agreed to a wrong description | New wording approved and published first ([steps](P0-EMPLOYEE-CHANGES.md)) |
-| Export has a new last column and `draft2` file names | Payroll imports that check names, column count or format can break. **Starts with the server deployment** | Tell whoever imports the files before step 2 |
+| Export has a new last column and `draft2` file names | Payroll imports that check names, column count or format can break. **Starts with the server deployment.** The app names its own files, so until it is updated they say `draft1` with the new column inside | Tell whoever imports the files before step 2 |
 | Server and desktop of different ages | Old app: breaks without a cause. New app with the old server: cause is dropped | Both work. Deploy the server first |
 | No staging server | 54 tests need production with a test employee, whose attendance cannot be deleted | Rules in the validation document |
 | The version is still 0.2.1 | The updater offers only higher versions | Version bump in its own PR before the release candidate |

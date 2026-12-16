@@ -1,6 +1,6 @@
 # What changes for employees: screen lock, launch at login, reports
 
-For the desktop release that contains PR #14. **Not released yet.** Tell employees before they get it: the first change affects recorded working time on Macs.
+For the desktop release that contains PR #14. **Not released yet.** Tell employees before they get it: the first change affects recorded working time.
 
 > **Release gate. No employee may get this version until all of these are done.** They do not block merging PR #14 or deploying the server.
 >
@@ -11,19 +11,19 @@ For the desktop release that contains PR #14. **Not released yet.** Tell employe
 > | Employees and managers told about sections 1 to 3 | HR / management | **pending** | |
 > | 66 physical tests finished: [`P0-POST-DEPLOYMENT-VALIDATION.md`](P0-POST-DEPLOYMENT-VALIDATION.md) | Testers, owner | **pending** | |
 
-## 1. Locking a Mac yourself is now a break
+## 1. Locking your screen yourself is now a break
 
 | | Before | After |
 |---|---|---|
 | macOS: you lock the screen (Ctrl+Cmd+Q, Apple menu › Lock Screen, Lock Screen hot corner) | Idle time; still counted as worked time | **A break**, from the lock to the unlock. **Breaks are not worked time, so worked time goes down** |
-| Windows: you lock the screen (Win+L) | A break | A break (unchanged) |
+| Windows: you lock the screen (Win+L) | Idle time in the released app 0.2.1; still counted as worked time | **A break**, the same as on a Mac. **Worked time goes down here too** |
 | The screen locks by itself after inactivity; display sleep | Idle | Idle (unchanged) |
 | Lid close, sleep, wake | Not a break | Not a break (unchanged) |
 | A break you started with the button | Yours to end | Yours to end (unchanged): unlocking never ends it |
 
-Example: clocked in 09:00 to 18:00 with a Mac locked for 45 minutes over lunch and no break started by button. Before: 9 h worked. After: 8 h 15 min worked and a 45 min break.
+Example: clocked in 09:00 to 18:00 with the computer locked for 45 minutes over lunch and no break started by button. Before: 9 h worked. After: 8 h 15 min worked and a 45 min break.
 
-- You stay clocked in while the screen is locked.
+- You stay clocked in while the screen is locked. If your shift has an automatic clock-out, it still happens at its usual time, and the break ends there.
 - It applies while you are clocked in and activity monitoring is on for you.
 - It also works offline: the times come from your computer and are uploaded later.
 - A very short lock (under about 2 seconds) is ignored.
@@ -48,7 +48,7 @@ Exports have one more column at the end, "Screen-lock break minutes". It is part
 
 ## Before the release: the monitoring notice (administrators, HR/Legal)
 
-The seeded activity notice that employees acknowledge (`2026-10-draft-1`) says the app records as idle when "the screen is locked". That is no longer right for a lock by hand, on either platform (on Windows since the lock became a break there). Published notices cannot be edited, by design, and this release does not change them.
+The seeded activity notice that employees acknowledge (`2026-10-draft-1`) says the app records as idle when "the screen is locked". That is no longer right for a lock by hand, on either platform. Published notices cannot be edited, by design, and this release does not change them.
 
 1. Check which notice is required now: Settings › Monitoring.
 2. If it has that sentence, have HR/Legal approve new wording and publish it as a new version. Suggested: "It records when you are idle: no keyboard or mouse input for the configured time, or the screen locked by itself. If you lock the screen yourself while clocked in, that is recorded as a break until you unlock it. It never records what you type or click."

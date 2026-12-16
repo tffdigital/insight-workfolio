@@ -12,7 +12,7 @@ Follow-up to the read-only audit of `ae5e1b7`. Two kinds of evidence are kept ap
 | 4 | Medium | After a missed unlock, a break the employee ended and restarted by button within 15 s was ended by the next check (found during this review) | **Fixed**, tested |
 | 5 | Medium | Checklist without launch-at-login, offline, Windows Hello, Touch ID, power key, tray and powered or audio lid-close rows | **Fixed**: rows and automated coverage table added |
 | 6 | Medium | CI had run against an old `main` | **Fixed**: current `main` merged in (no conflicts, no history rewritten) |
-| 7 | Medium | Mac employees' worked time goes down for manual locks | Intended (owner, Q8). Documented for employees: [`P0-EMPLOYEE-CHANGES.md`](../../releases/P0-EMPLOYEE-CHANGES.md). **They must be told before the release** |
+| 7 | Medium | Employees' worked time goes down for manual locks (on Windows compared with the released 0.2.1) | Intended (owner, Q8). Documented for employees: [`P0-EMPLOYEE-CHANGES.md`](../../releases/P0-EMPLOYEE-CHANGES.md). **They must be told before the release** |
 | 8 | Medium | After 0039 an older API build refuses the database | By design. Documented: `docs/deployment-hostinger-docker.md` §9 |
 | 9 | Low | A failed launch-at-login registration was never retried | **Fixed**: three starts |
 | 10 | Low | The launch-at-login default could open System Settings unasked on macOS | **Fixed** |
@@ -29,11 +29,25 @@ Follow-up to the read-only audit of `ae5e1b7`. Two kinds of evidence are kept ap
 | 16 | Low | A new Mac installation first opened from the disk image would register that temporary place at login | **Fixed**: the default waits for the installed app. Automated test only |
 | 17 | Low | QA checklists still expected IDLE for a hand lock, so a correct build would have been marked as failing | **Fixed** |
 
-Attendance, break and overtime formulas are the same as on `main`. The recorded inputs change on macOS only: a hand lock is now a break (finding 7).
+### Third review: same-account self-review of `930ed44` (2026-12-16)
+
+Not an independent review.
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 18 | Medium | Locked in the evening, asleep, unlocked after the automatic clock-out: the app sent a BREAK_END that the server must reject. The employee got "attendance change(s) not recorded" the next morning, every time | **Fixed**: nothing is sent at or after the clock-out time. Desktop and API tests |
+| 19 | Medium | `P0-EMPLOYEE-CHANGES.md` said nothing changes on Windows. The released 0.2.1 has no lock break (it came to `main` on 2026-11-19), so worked time goes down there too | **Fixed** |
+| 20 | Medium | The pre-merge checklist did not say that the backup `deploy.sh` takes is unencrypted and local unless `backup.env` is loaded, nor that `--rollback` is refused after a second release | **Fixed**, after a rehearsal with the real scripts |
+| 21 | Low | A lock marker left from before a switch to another device could end a break started there by hand | **Fixed**, tested |
+| 22 | Low | A computer suspended within the 2 s confirmation, before its sleep notification arrives, could record the whole sleep as a break | **Fixed**, tested |
+| 23 | Low | With attendance not loaded yet after a restart, the lock break ended when it loaded, not at the unlock | **Fixed**, tested |
+| 24 | Low | The collector test for cancelled locks was still "idle" from an earlier step, so its last cases passed without testing anything | **Fixed**: each case proves a break was pending; removing the protection makes it fail |
+
+Attendance, break and overtime formulas are the same as on `main`. The recorded inputs change: a hand lock is now a break on macOS, and for Windows employees on 0.2.1 (findings 7 and 19).
 
 ## Screen lock, reviewed
 
-One code path serves both platforms (`collector.rs` → `lock-break.ts` → offline queue → API). Windows behaviour on `main` is kept, and stricter: display-off or a wake during the 2 s confirmation now cancels it. Known and unchanged: no lock detection while monitoring is off; no dedicated lid sensor; an app that is not running at the unlock ends the break at its next start; a late unlock after an automatic clock-out leaves one visible rejected event.
+One code path serves both platforms (`collector.rs` → `lock-break.ts` → offline queue → API). Windows behaviour on `main` is kept, and stricter: display-off or a wake during the 2 s confirmation now cancels it. Known and unchanged: no lock detection while monitoring is off; no dedicated lid sensor; an app that is not running at the unlock ends the break at its next start.
 
 ## Migration 0039, reviewed
 
