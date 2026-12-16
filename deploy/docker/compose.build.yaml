@@ -1,0 +1,21 @@
+# Local and CI only: builds the root compose.yaml's images from this checkout instead of pulling them from GHCR.
+# Hostinger Docker Manager never reads this file (it refuses build: sections).
+#   WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) NEXT_PUBLIC_API_URL=https://… \
+#     docker compose -f compose.yaml -f deploy/docker/compose.build.yaml build
+# The built images get the same ghcr.io/…:sha-<commit> names as the pushed ones; nothing here pushes them.
+services:
+  migrate:
+    build: &api-build
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        WORKFOLIO_BUILD_COMMIT: ${WORKFOLIO_BUILD_COMMIT:?}
+  api:
+    build: *api-build
+  dashboard:
+    build:
+      context: .
+      dockerfile: apps/dashboard/Dockerfile
+      args:
+        # Public (ships in the browser bundle) and baked at build time. Must be https.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (https) for a local build}

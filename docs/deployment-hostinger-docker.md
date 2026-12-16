@@ -1,14 +1,16 @@
 # Deploying with Hostinger Docker Manager
 
-The repository-root `compose.yaml` is the Docker Manager entry point. This guide covers what it runs, how to deploy it, and how it sits next to the current systemd production.
+The repository-root `compose.yaml` is the Docker Manager entry point. It runs **prebuilt images** from GHCR: Hostinger's API reference says services with a `build` section "are not supported and fail to deploy", so nothing is built on the VPS. This guide covers what it runs, how to deploy it, and how it sits next to the current systemd production.
 
 ## 1. Where things are
 
 | Item | Value |
 |---|---|
-| Compose file | `compose.yaml` at the **repository root**. `docker compose` and Hostinger's GitHub Action find it there. |
+| Compose file | `compose.yaml` at the **repository root**. Images only, no `build:`. `docker compose` and Hostinger's GitHub Action find it there. |
 | What to deploy | A commit, not a branch: see §5. Merging to `main` deploys nothing. |
+| Images | `ghcr.io/tffdigital/insight-workfolio-{api,dashboard}:sha-<40-hex commit>`, built and pushed by `.github/workflows/docker-images.yml` (`v*` tag or manual dispatch, CI must be green). `WORKFOLIO_BUILD_COMMIT` picks the tag. |
 | Dockerfiles | `apps/api/Dockerfile`, `apps/dashboard/Dockerfile` (build context = repo root, `.dockerignore` at the root) |
+| Local / CI build | `deploy/docker/compose.build.yaml`, added with a second `-f`. Docker Manager never reads it. |
 | Env template | `.env.example` (names and placeholders only) |
 | Not used here | `deploy/docker/compose.yml`: the separate host Blue/Green plan (GHCR images, host bind mounts) |
 
@@ -20,7 +22,7 @@ The repository-root `compose.yaml` is the Docker Manager entry point. This guide
 | `api` | NestJS production build (`node dist/main.js`), with FFmpeg | `127.0.0.1:4100` | image healthcheck `GET /api/v1/health` |
 | `dashboard` | Next.js standalone (`node server.js`). Only this image is built standalone (`WORKFOLIO_DASHBOARD_STANDALONE=1` in its Dockerfile); the systemd build stays on `next start` | `127.0.0.1:3100` | image healthcheck `GET /login` |
 
-- **Data:** the named volume `insight-workfolio-data` is mounted at `/var/lib/workfolio`. It holds `db/workfolio.db` (SQLite, WAL), `secrets/` (OneDrive token) and `tmp/timelapses`. Screenshots are stored off-box (OneDrive or Graph), never in the volume. On the VPS the data lives at `/var/lib/docker/volumes/insight-workfolio-data/_data`.
+- **Data:** the **external** volume `insight-workfolio-data` is mounted at `/var/lib/workfolio`. It holds `db/workfolio.db` (SQLite, WAL), `secrets/` (OneDrive token) and `tmp/timelapses`. Screenshots are stored off-box (OneDrive or Graph), never in the volume. On the VPS the data lives at `/var/lib/docker/volumes/insight-workfolio-data/_data`. It is created once by hand (§5) and Compose never creates or deletes it, so replacing the Docker Manager project (the API replaces a project with the same name), deleting it, or `down -v` cannot remove the database.
 - **Network:** a private bridge network `172.31.252.0/24`. The API trusts only its gateway as a proxy (`TRUST_PROXY`), because that is where host Caddy's requests come from.
 - **Hardening:** read-only root filesystem, every capability dropped, `no-new-privileges`, non-root `node` user, memory and PID limits, rotated json-file logs.
 - **Exactly one API per database.** Never run this stack's API and the systemd API against the same SQLite file.
@@ -31,7 +33,7 @@ The stack is built to **coexist** with production, not replace it:
 
 - It binds no public port and nothing on 80/443, 3000 or 4000. Production traffic is unchanged.
 - It uses its own volume. It cannot read or write `/var/lib/workfolio` or `/etc/workfolio`.
-- **Builds run on the VPS.** Building the Next.js dashboard and the API takes CPU and memory on the same host that serves production. Measured on a 2-core Linux machine (2026-12-15): `next build` peaked at about 1.1 GB, the API build at about 0.7 GB, and Compose builds them in parallel. Have at least 2 GB of RAM free, plus the running containers (limits: API 2 GB, dashboard 1.5 GB). Deploy in a quiet window and watch `free -m`.
+- **Nothing is built on the VPS.** A deploy pulls two images. Leave room for the running containers (limits: API 2 GB, dashboard 1.5 GB) and watch `free -m` on the first deploy.
 - Making it public means **editing the host Caddyfile**, which is production infrastructure (§6). That is a separate, approved step.
 - Switching production over to it means **moving the data** (§8). That is a separate, approved cutover. Until then the stack is a parallel instance with an empty database.
 
@@ -41,7 +43,9 @@ The host Blue/Green plan (`deploy/docker/`, Phase 4) stays a separate future pro
 
 Enter them in Docker Manager's environment variables. Values are never committed. See `.env.example` for placeholders and `apps/api/.env.example` for every API option.
 
-**Required by Compose:** `NEXT_PUBLIC_API_URL`. Without it, deploy fails with an explicit message.
+**Required by Compose:** `WORKFOLIO_BUILD_COMMIT`, the full 40-hex SHA being deployed. It picks the image tags, so it must equal the commit in the compose URL. Without it, deploy fails with an explicit message.
+
+**Not set here:** the dashboard's API origin (`NEXT_PUBLIC_API_URL`). CI bakes it into the dashboard image from the repository variable `DOCKER_PUBLIC_API_URL` (https, no path). `docker-images.yml` refuses to build without it, and refuses the systemd production origin `https://189.72.144.117`, so a Docker dashboard cannot sign users in to production.
 
 **Required by the API in production:** `JWT_SECRET`, `CORS_ORIGINS`, `DASHBOARD_URL` and `SCREENSHOT_STORAGE`. With `onedrive`, also `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_TOKEN_FILE`, `ONEDRIVE_TOKEN_KEY` and `ONEDRIVE_ACCOUNT_EMAIL`. `graph` needs `GRAPH_*` instead.
 
@@ -51,13 +55,13 @@ Enter them in Docker Manager's environment variables. Values are never committed
 - The API refuses a connection file that was made for another folder, for example production's `onedrive.json` copied into the volume. Connect this stack itself (Settings › Microsoft OneDrive).
 - `SCREENSHOT_STORAGE=graph` or `google-drive` has no such guard: give the stack its own drive or folder by hand.
 
-**Optional:** `API_HOST_PORT`, `DASHBOARD_HOST_PORT`, `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY`, `WORKFOLIO_RUN_MIGRATIONS`, `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE`, `WORKFOLIO_BUILD_COMMIT`, `ONEDRIVE_ROOT_FOLDER`, `DATABASE_URL` / `DATABASE_AUTH_TOKEN` (hosted libSQL only), `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE`, `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER`, `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED`, `DESKTOP_UPDATER_PUBKEY`.
+**Optional:** `API_HOST_PORT`, `DASHBOARD_HOST_PORT`, `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY`, `WORKFOLIO_RUN_MIGRATIONS`, `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE`, `ONEDRIVE_ROOT_FOLDER`, `DATABASE_URL` / `DATABASE_AUTH_TOKEN` (hosted libSQL only), `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE`, `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER`, `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED`, `DESKTOP_UPDATER_PUBKEY`.
 
 Rules:
 - Leave a variable out rather than setting it empty. Enums such as `SCREENSHOT_STORAGE` reject an empty value.
 - `ONEDRIVE_TOKEN_FILE` must be under `/var/lib/workfolio/` (the volume).
 - The compose file fixes `NODE_ENV`, `HOST`, `PORT`, `TIMELAPSE_DIR`, `FFMPEG_PATH` and `TRUST_PROXY`, and these override the environment.
-- `NEXT_PUBLIC_API_URL` is baked in at build time, so changing it needs a redeploy (rebuild).
+- The dashboard's API origin is baked into its image, so changing it means changing `DOCKER_PUBLIC_API_URL`, building new images, and deploying them.
 - If the API logs `JWT_SECRET is required in production` although it is set, Docker Manager did not write the project `.env`. Check `/docker/<project>/.env` on the VPS.
 
 ## 5. Deploy procedure (Docker Manager)
@@ -68,33 +72,35 @@ Hostinger's documentation describes the source in three ways. They are not equiv
 
 | Method | What is known | For this repository |
 |---|---|---|
-| Plain repository URL `https://github.com/<owner>/<repo>` | Hostinger's API reference says it resolves to `docker-compose.yaml` in the **`master`** branch. | The default branch here is `main` and the file is `compose.yaml`. **Do not rely on it**, also not after merging. |
+| Plain repository URL `https://github.com/<owner>/<repo>` | Hostinger's API reference says it resolves to `docker-compose.yaml` in the **`master`** branch. | The default branch here is `main` and the file is `compose.yaml`. This is why hPanel reported "No Docker compose files found". **Do not use it**, also not after merging, and do not create a `master` branch for it. |
 | Commit-pinned URL `https://github.com/<owner>/<repo>/blob/<40-hex sha>/…` | This is what Hostinger's own GitHub Action (`hostinger/deploy-on-vps`) sends to the API. Its README lists `compose.yaml` among the files it detects. The branch does not matter. | **Preferred:** the commit is explicit, so it is also the rollback mechanism. |
-| Pasted YAML | The API field is limited to 8192 characters. | **Does not work:** the images are built from the repository (`build:`), which pasted YAML does not include. |
+| Pasted YAML | The API field is limited to 8192 characters. | Works in principle (the file is image-only), but nothing records which commit it came from. Prefer the URL. |
+| Raw URL `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex sha>/compose.yaml` | The API reference says a non-repository URL must return the compose file's contents, which this does. | Alternative to the `blob` URL, also commit-pinned. |
 
 **Not verified. Check on a test project before relying on it:**
 - that the hPanel field "Compose from URL" accepts a commit-pinned URL (Hostinger documents only the API and the Action this way);
-- that Docker Manager checks out the whole repository at that commit as the build context (the Action's README shows `build: .`, but does not say how the context is fetched);
 - that variables typed in hPanel are written to the project's `.env`. This stack reads them from there.
 
 **The GitHub Action** needs a Hostinger API key and the VM id as GitHub secrets/variables, and deploys every time its workflow runs. This repository has **no** such workflow, so nothing deploys by itself. Adding one is a separate decision. The Docker Manager API is marked experimental by Hostinger, and a project created with an existing name **replaces** that project.
 
 ### Prerequisites
 
+- **Images for the commit:** run `Docker images` (`v*` tag, or manual dispatch with the SHA) after CI is green, and check its summary for both `sha-<commit>` tags. The packages are private: add a registry credential in hPanel → Docker Manager → Credentials (`ghcr.io`, a token with `read:packages` only), or make the two packages public (owner decision; the images hold no secrets).
+- **The data volume, once:** `docker volume create insight-workfolio-data` on the VPS. Deploy fails with "external volume not found" until it exists.
 - **Docker Manager on the VPS:** hPanel → Docker Manager → *Install*. **Never** change the VPS operating system to a Docker template for this: that erases the server, production included. If hPanel offers only the template, stop.
 - **Docker Compose 2.24.0 or newer** (`docker compose version`): the optional `env_file` syntax needs it.
 - **Repository access:** check the repository's visibility on GitHub first. Public: nothing to set up. Private: the VPS needs a read-only deploy key (Hostinger: "deploy from private GitHub repository").
-- **Free RAM and disk for the build** (§3), and ports 4100 and 3100 free on loopback.
+- **Free RAM and disk** (§3), and ports 4100 and 3100 free on loopback.
 - **Every variable of §4**, with a OneDrive folder that is not the production one.
 - **Entra:** this stack's redirect URI added to the app registration. **DNS and Caddy** (§6), only to make it public.
 - **A backup job for the new volume** (§7). The nightly systemd backup does not cover it.
 
 ### Steps
 
-1. Pick the commit: CI green, including "Docker images build and compose stack runs".
+1. Pick the commit: CI green, including "Docker images build and compose stack runs", and its images pushed (Prerequisites).
 2. hPanel → VPS → Docker Manager → new project `insight-workfolio`, from the commit-pinned URL above.
 3. Environment: enter the variables from §4, with `WORKFOLIO_RUN_MIGRATIONS=true` for the **first** deploy only (empty database) and `WORKFOLIO_BUILD_COMMIT=<the sha>`.
-4. Deploy. Expected order: images build → `migrate` applies every migration and exits 0 → `api` starts. `dashboard` starts independently.
+4. Deploy. Expected order: images pull → `migrate` applies every migration and exits 0 → `api` starts. `dashboard` starts independently.
 5. Set `WORKFOLIO_RUN_MIGRATIONS=false` and redeploy. `migrate` now does a dry run and lists nothing pending.
 6. Verify from the VPS terminal:
    ```bash
@@ -111,7 +117,7 @@ Hostinger's documentation describes the source in three ways. They are not equiv
    ```
    It prints a one-time setup link (72 h). Its host is `DASHBOARD_URL`.
 
-**Redeploys** build both images again (`pull_policy: build`).
+**Redeploys** of another commit pull that commit's images: change both the URL and `WORKFOLIO_BUILD_COMMIT`. The `sha-` tags never move, so redeploying the same commit changes nothing.
 
 ## 6. Domain and TLS
 
@@ -130,8 +136,8 @@ Caddy on the host already owns 80/443 and issues certificates. Keep it the only 
        }
    }
    ```
-3. Single origin: `NEXT_PUBLIC_API_URL=https://workfolio.<your-domain>`. `CORS_ORIGINS` and `DASHBOARD_URL` use the same origin, and `ONEDRIVE_REDIRECT_URI=https://workfolio.<your-domain>/api/v1/storage/onedrive/oauth/callback`. Add that redirect URI to the Entra app registration.
-4. Redeploy, because `NEXT_PUBLIC_API_URL` is baked in at build. Then sign in and connect OneDrive (Settings → Storage).
+3. Single origin: repository variable `DOCKER_PUBLIC_API_URL=https://workfolio.<your-domain>`. `CORS_ORIGINS` and `DASHBOARD_URL` use the same origin, and `ONEDRIVE_REDIRECT_URI=https://workfolio.<your-domain>/api/v1/storage/onedrive/oauth/callback`. Add that redirect URI to the Entra app registration.
+4. Build new images (the origin is baked into the dashboard) and deploy them. Then sign in and connect OneDrive (Settings → Storage).
 
 ## 7. Migrations and backups
 
@@ -148,7 +154,7 @@ Caddy on the host already owns 80/443 and issues certificates. Keep it the only 
   sudo sqlite3 -readonly "$DB" ".backup /var/backups/workfolio-docker/workfolio-$(date -u +%Y%m%dT%H%M%SZ).db"
   ```
   Copy backups off the VPS too. The nightly `workfolio-backup.timer` covers the systemd database only.
-- Never delete the `insight-workfolio-data` volume. `docker compose down` keeps it. `down -v` deletes it.
+- Never delete the `insight-workfolio-data` volume. It is external, so `docker compose down -v` and a project replace keep it; only `docker volume rm` deletes it.
 
 ## 8. Moving production data (future cutover, needs approval)
 

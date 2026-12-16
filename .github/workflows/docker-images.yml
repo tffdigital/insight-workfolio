@@ -8,7 +8,8 @@
 #
 # Images (linux/amd64; the VPS is x86_64):
 #   ghcr.io/tffdigital/insight-workfolio-api
-#   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in: production origin, see below)
+#   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in from the repository variable
+#                                                     DOCKER_PUBLIC_API_URL; the build refuses to start without it)
 # Tags: sha-<full 40-hex commit> on every build (deploy by this tag or by digest), plus <version> and
 #       <major>.<minor> for v* tags (or <version> for a dispatch). Never "latest".
 # Supply chain: base images pinned by digest in the Dockerfiles, third-party actions pinned by commit, SBOM and
@@ -36,9 +37,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Production dashboard origin (deploy/README.md, "first launch without a domain"). Public: it ships in the
-  # browser bundle. Change it here (reviewed) when the domain arrives.
-  DASHBOARD_PUBLIC_API_URL: https://189.72.144.117
+  # The https API origin the Docker dashboard calls. Public (it ships in the browser bundle), so a repository
+  # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
+  # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
+  DASHBOARD_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL }}
+  SYSTEMD_PRODUCTION_ORIGIN: https://189.72.144.117
 
 jobs:
   resolve:
@@ -69,6 +72,8 @@ jobs:
           else
             sha="$GITHUB_SHA"; version="${REF_NAME#v}"
           fi
+          [[ "$DASHBOARD_PUBLIC_API_URL" =~ ^https://[^/]+$ ]] || { echo "::error::set the repository variable DOCKER_PUBLIC_API_URL to an https origin (no path)"; exit 1; }
+          [ "$DASHBOARD_PUBLIC_API_URL" != "$SYSTEMD_PRODUCTION_ORIGIN" ] || { echo "::error::DOCKER_PUBLIC_API_URL is the systemd production API; use the Docker stack's own origin"; exit 1; }
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
           [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must be semver (got '$version')"; exit 1; }
           gh api "repos/$REPO/commits/$sha" --jq .sha > /dev/null || { echo "::error::commit $sha is not in $REPO"; exit 1; }
@@ -76,7 +81,7 @@ jobs:
           [ "$ok" -ge 1 ] || { echo "::error::no successful CI run for $sha; push the branch and wait for CI first"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Building $sha${version:+ as $version} (CI green)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Building $sha${version:+ as $version} (CI green), dashboard API origin $DASHBOARD_PUBLIC_API_URL" >> "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Build and push ${{ matrix.image }}

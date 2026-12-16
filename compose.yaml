@@ -1,12 +1,13 @@
 # Insight Workfolio on Hostinger Docker Manager. Guide: docs/deployment-hostinger-docker.md
 #
-# Docker Manager clones this repository and looks for the compose file at the repository ROOT, so this
-# file must stay here. deploy/docker/compose.yml is the separate host Blue/Green plan (prebuilt GHCR images,
-# host bind mounts, coexists with systemd): it is not used here.
+# Docker Manager reads this file from a commit-pinned URL (guide, section 5). deploy/docker/compose.yml is the
+# separate host Blue/Green plan (host bind mounts, coexists with systemd): it is not used here.
 #
 # What this stack is:
-# - Two services built from this repository: api (NestJS) and dashboard (Next.js standalone). Both are
-#   production builds, with no dev servers.
+# - Two services from PREBUILT GHCR images: api (NestJS) and dashboard (Next.js standalone). Hostinger's
+#   Docker Manager refuses services with a build: section, so nothing is built on the VPS. Images are built and
+#   pushed by .github/workflows/docker-images.yml, tagged sha-<40-hex commit>. WORKFOLIO_BUILD_COMMIT picks the
+#   tag and is required. Local and CI builds add deploy/docker/compose.build.yaml.
 # - Ports bind to 127.0.0.1 only. Caddy on the host (it owns 80/443) is the only public entry. Nothing here
 #   binds 80/443, so the stack cannot take over the running site.
 # - Its own data volume (SQLite, OneDrive token, timelapse scratch). It never touches /var/lib/workfolio of
@@ -26,11 +27,9 @@ x-hardening: &hardening
     driver: json-file
     options: { max-size: "10m", max-file: "5" }
 
-x-api-build: &api-build
-  context: .
-  dockerfile: apps/api/Dockerfile
-  args:
-    WORKFOLIO_BUILD_COMMIT: ${WORKFOLIO_BUILD_COMMIT:-}
+x-api-image: &api-image
+  # Immutable per commit. The same image serves migrate and api.
+  image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
 
 x-api-env: &api-env
   # Container paths. Override DATABASE_URL only for a hosted database (libsql:// or https://).
@@ -48,10 +47,7 @@ x-api-env: &api-env
 
 services:
   migrate:
-    <<: *hardening
-    build: *api-build
-    image: insight-workfolio-api:local
-    pull_policy: build
+    <<: [*hardening, *api-image]
     env_file:
       - path: .env
         required: false
@@ -79,10 +75,7 @@ services:
     networks: [app]
 
   api:
-    <<: *hardening
-    build: *api-build
-    image: insight-workfolio-api:local
-    pull_policy: build
+    <<: [*hardening, *api-image]
     restart: unless-stopped
     depends_on:
       migrate:
@@ -105,16 +98,10 @@ services:
 
   dashboard:
     <<: *hardening
-    build:
-      context: .
-      dockerfile: apps/dashboard/Dockerfile
-      args:
-        # Public (ships in the browser bundle) and baked at build time. Must be https.
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (https) in the Docker Manager environment}
-    image: insight-workfolio-dashboard:local
-    pull_policy: build
+    # The API origin the browser calls is baked into this image by CI (repository variable DOCKER_PUBLIC_API_URL).
+    image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
     restart: unless-stopped
-    # The browser calls the API at NEXT_PUBLIC_API_URL; the dashboard makes no server-side API calls,
+    # The browser calls the API at the baked origin; the dashboard makes no server-side API calls,
     # so it does not wait for the api service.
     environment:
       HOSTNAME: 0.0.0.0
@@ -131,7 +118,9 @@ services:
 
 volumes:
   workfolio-data:
-    # Fixed name: renaming or recreating the Docker Manager project must not orphan the database.
+    # External: created once on the VPS (docker volume create insight-workfolio-data). Compose never creates or
+    # deletes it, so replacing or removing the Docker Manager project, or down -v, cannot delete the database.
+    external: true
     name: insight-workfolio-data
 
 networks:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of the root compose.yaml (Hostinger Docker Manager) on a DISPOSABLE CI runner: builds both
-# images, then runs the stack on an empty throwaway volume with placeholder credentials. Pushes nothing, deploys
+# images locally (deploy/docker/compose.build.yaml, under the same GHCR names compose.yaml pulls), then runs the stack on an empty throwaway volume with placeholder credentials. Pushes nothing, deploys
 # nothing, talks to no OneDrive. Called by .github/workflows/ci.yml (job docker-stack).
 #
 # Never run it on the VPS: it removes its containers and its volume at the end. It refuses to start outside CI,
@@ -14,8 +14,9 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 API=http://127.0.0.1:14100 DASH=http://127.0.0.1:13100
 commit=$(git rev-parse HEAD)
 override=$(mktemp "${TMPDIR:-/tmp}/workfolio-ci-XXXXXX.yaml")
-printf 'volumes:\n  workfolio-data:\n    name: insight-workfolio-ci-check\n' > "$override"
-dc() { docker compose -p workfolio-ci-check -f compose.yaml -f "$override" "$@"; }
+# Throwaway volume: not external, so this script creates it and down -v removes it.
+printf 'volumes:\n  workfolio-data:\n    name: insight-workfolio-ci-check\n    external: false\n' > "$override"
+dc() { docker compose -p workfolio-ci-check -f compose.yaml -f deploy/docker/compose.build.yaml -f "$override" "$@"; }
 cleanup() {
   rc=$?
   [ "$rc" = 0 ] || dc logs --no-color --tail 80 || true
@@ -37,9 +38,13 @@ wait_healthy() {
 }
 
 echo "== 1. compose.yaml as Docker Manager would read it (defaults)"
-if docker compose -f compose.yaml config -q 2> /dev/null; then bad "a missing NEXT_PUBLIC_API_URL must be refused"; else ok "missing NEXT_PUBLIC_API_URL is refused"; fi
-cfg=$(NEXT_PUBLIC_API_URL=https://api.example.com docker compose -f compose.yaml config --format json)
+if docker compose -f compose.yaml config -q 2> /dev/null; then bad "a missing WORKFOLIO_BUILD_COMMIT must be refused"; else ok "missing WORKFOLIO_BUILD_COMMIT is refused"; fi
+cfg=$(WORKFOLIO_BUILD_COMMIT="$commit" docker compose -f compose.yaml config --format json)
 q() { jq -r "$1" <<< "$cfg"; }
+eq "no build: sections (Hostinger refuses them)" "$(q '[.services[] | select(has("build"))] | length')" 0
+eq "images: GHCR, pinned to the commit" "$(q '[.services[].image] | unique | sort | join(" ")')" \
+  "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit"
+eq "data volume is external" "$(q '.volumes["workfolio-data"].external')" true
 eq "published ports: loopback only, 4100 and 3100" "$(q '[.services[].ports[]? | "\(.host_ip):\(.published)"] | sort | join(" ")')" "127.0.0.1:3100 127.0.0.1:4100"
 eq "named volume, no host bind mounts" "$(q '[.volumes["workfolio-data"].name, ([.services[].volumes[]? | select(.type != "volume")] | length)] | join(" ")')" "insight-workfolio-data 0"
 eq "default OneDrive folder is not the production one" "$(q '[.services.api, .services.migrate | .environment.ONEDRIVE_ROOT_FOLDER] | unique | join(" ")')" "InsightWorkfolio-Docker"
@@ -69,7 +74,7 @@ migrate() { dc run --rm --no-deps -T "$@" migrate 2>&1; }
 
 echo "== 2. both images build"
 dc build
-docker image ls --filter 'reference=insight-workfolio-*:local'
+docker image ls --filter "reference=ghcr.io/tffdigital/insight-workfolio-*:sha-$commit"
 
 echo "== 3. migrate gates, on an empty volume"
 out=$(migrate) || bad "dry run failed: $out"
