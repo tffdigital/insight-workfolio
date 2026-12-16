@@ -9,7 +9,7 @@
 | Requirement | Active input = WORKING. Inactivity past the configured threshold = IDLE. macOS screen lock = BREAK. Windows screen lock (Win+L) = BREAK. Manual break = BREAK. Screen lock and inactivity are separate events, never equivalent. |
 | Previous (wrong) interpretation | "A lock is IDLE, never BREAK, on both OSes." It deleted the Windows lock→break from `main` (`06bb9ed`) and kept macOS locks IDLE. Reverted before any commit/push; the patch is kept outside the repo as evidence. |
 | What `main` had | Windows only: `collector.rs` `LOCK_BREAKS = cfg!(windows)`; macOS kept every lock as IDLE. |
-| Status | **Implemented in draft PR #14** (`feature/p0-startup-clockout-lockbreak`), which supersedes the first version, `2f5db57` on `feature/q8-screen-lock-break` (draft PR #5). Committed and pushed; not merged, released or deployed (as of 2026-12-16). Audit of the first version, 2026-12-03: `docs/audits/q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md`. |
+| Status | **Implemented in draft PR #14** (`feature/p0-startup-clockout-lockbreak`), which supersedes the first version, `2f5db57` on `feature/q8-screen-lock-break` (PR #5, closed unmerged on 2026-12-16; its branch is kept). Committed and pushed; not merged, released or deployed (as of 2026-12-16). Audit of the first version, 2026-12-03: `docs/audits/q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md`. |
 
 ## Behaviour now implemented
 

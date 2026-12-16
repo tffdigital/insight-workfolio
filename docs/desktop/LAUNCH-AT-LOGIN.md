@@ -31,6 +31,7 @@ Code and tests: `apps/desktop/src-tauri/src/autostart.rs`.
 
 - **App killed during the first start:** the record is written before the queue exists, so the next start continues. It does not register twice.
 - **Registration fails:** tried again on the next starts, three at most, then given up. The employee can still use the switch in Settings.
+- **Mac app opened straight from the disk image** (`/Volumes/…`) or from Gatekeeper's temporary copy: nothing is registered, because that place disappears. The default waits for the first start of the installed app. An app kept permanently on another volume does not get the default.
 - **The employee uses the switch while the default is pending:** their choice ends it.
 - **Any doubt** (unreadable folder, damaged record, record that cannot be written): launch at login is left alone.
 - Failures are logged (`[autostart]`) and never block the start.

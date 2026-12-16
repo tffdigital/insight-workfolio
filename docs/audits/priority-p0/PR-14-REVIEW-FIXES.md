@@ -19,6 +19,18 @@ Follow-up to the read-only audit of `ae5e1b7`. Two kinds of evidence are kept ap
 | 11 | Low | Export file names said `draft1` | **Fixed** |
 | 12 | Low | Q8 decision record called the work uncommitted; PR #5's audit was missing here | **Fixed**: audit commit `e714c94` carried over with its author, then a dated note added above the unchanged text |
 
+### Second full review against `main` `14db369` (2026-12-16)
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 13 | Medium | The app's "what is recorded" list and the admin Activity page still said a locked screen is idle time. Wrong for a lock by hand | **Fixed**, tested |
+| 14 | Medium | The seeded monitoring notice in the database says the same. Published notices are append-only and re-acknowledging pauses monitoring, so code must not change it | **Open, before the release** (owner, HR/Legal): steps and wording in [`P0-EMPLOYEE-CHANGES.md`](../../releases/P0-EMPLOYEE-CHANGES.md) |
+| 15 | Low | Not documented: a lock break also stops a running task timer, and one over 2 hours is listed as a long break | **Documented**. Existing rules for every break, unchanged |
+| 16 | Low | A new Mac installation first opened from the disk image would register that temporary place at login | **Fixed**: the default waits for the installed app. Automated test only |
+| 17 | Low | QA checklists still expected IDLE for a hand lock, so a correct build would have been marked as failing | **Fixed** |
+
+Attendance, break and overtime formulas are the same as on `main`. The recorded inputs change on macOS only: a hand lock is now a break (finding 7).
+
 ## Screen lock, reviewed
 
 One code path serves both platforms (`collector.rs` → `lock-break.ts` → offline queue → API). Windows behaviour on `main` is kept, and stricter: display-off or a wake during the 2 s confirmation now cancels it. Known and unchanged: no lock detection while monitoring is off; no dedicated lid sensor; an app that is not running at the unlock ends the break at its next start; a late unlock after an automatic clock-out leaves one visible rejected event.

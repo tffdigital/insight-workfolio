@@ -14,7 +14,7 @@ Companion to [`SCREEN-LOCK-BREAK-FINAL-REPORT.md`](SCREEN-LOCK-BREAK-FINAL-REPOR
 
 - **Build:** a build of branch `feature/p0-startup-clockout-lockbreak` that contains these changes.
   - macOS: a signed `.app`, or the debug app via `verify:native`.
-  - Windows: the CI QA NSIS artifact (`windows-desktop` job). **Lock tests need a server:** run the `CI` workflow by hand on the PR branch with `desktop_api_url` and `desktop_dashboard_url` set to the staging API. That build has the production identity, so use it only on a test computer. The installers of ordinary push runs point at a placeholder that can never be reached; they are enough for the launch-at-login rows (skip signing in).
+  - Windows: the CI QA NSIS artifact (`windows-desktop` job). **Lock tests need a server:** run the `CI` workflow by hand on the PR branch with `desktop_api_url` and `desktop_dashboard_url` set to the staging API. That build has the production identity, so use it only on a test computer. The installers of ordinary push runs point at a placeholder that can never be reached; they are enough for AM-1, 2, 3, 7, 8 and AW-1, 2, 3, 4, 5, 7, 8 (skip signing in; for AW-4 and AW-5 set the Run entry by hand). AM-4, 5, 6 and AW-6 use the switch in Settings, which needs a sign-in, so they need the connected build too.
 - **Data:** a staging or throwaway API with a synthetic test employee only. No production database, no real employee data.
 - **Org settings:** activity monitoring ON. The employee has accepted the monitoring notice, unless the row says otherwise.
 - **macOS:** System Settings › Lock Screen › "Require password after screen saver begins or display is turned off" = **Immediately**.
@@ -26,6 +26,8 @@ Companion to [`SCREEN-LOCK-BREAK-FINAL-REPORT.md`](SCREEN-LOCK-BREAK-FINAL-REPOR
   3. the local time of lock and unlock;
   4. a screenshot or screen recording.
 - **Automated harness (macOS):** `pnpm --filter @workfolio/api build && pnpm --filter @workfolio/desktop verify:native` covers rows M-1, M-5 and the sleep step. Attach its full output.
+
+**macOS launch-at-login rows:** drag the app to Applications and open it there. A start from the disk image applies no default, on purpose.
 
 **N, new installation:** a computer, or a new OS user account, where this app identity never ran. Uninstalling is not enough: the data folder must not exist.
 
