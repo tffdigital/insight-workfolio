@@ -1,4 +1,27 @@
-# Docker deployment (Phase 2: local only)
+# Docker files
+
+| File | Purpose |
+|---|---|
+| `../../compose.yaml` (repo root) | **Hostinger Docker Manager staging stack** (GHCR images only). Guide: `docs/deployment-hostinger-docker.md` |
+| `compose.build.yaml` | Overlay: build the root stack's images from this checkout (local and CI) |
+| `compose.local.yaml` + `local.env` | Overlay: local development (own volume, ports 4200/3200, development mode, migrations on start) |
+| `compose.ci.yaml` | Overlay: CI only (throwaway volume, TLS proxy standing in for host Caddy) |
+| `check-compose.sh` | Static checks of the root `compose.yaml` (read-only, runs anywhere) |
+| `ci-check.sh` | End-to-end stack test on a disposable CI runner |
+| `compose.yml` + `blue.env` / `green.env` | Separate future plan: host Blue/Green with bind mounts (below) |
+
+Local development with Docker:
+
+```bash
+export WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD)
+docker compose -p workfolio-local --env-file deploy/docker/local.env \
+  -f compose.yaml -f deploy/docker/compose.build.yaml -f deploy/docker/compose.local.yaml up -d --build
+# dashboard http://localhost:3200, API http://localhost:4200; first admin:
+docker compose -p workfolio-local exec api node dist/cli/create-admin.js --email you@example.com --super-admin
+docker compose -p workfolio-local down        # keeps the local volume; add -v to delete it
+```
+
+## Host Blue/Green plan (not used by Docker Manager)
 
 Images are built from the repo root and are free of secrets.
 
@@ -30,7 +53,7 @@ Every port binds to loopback only. Caddy on the host is the public entry.
 
 ## Local test (laptop, copy of the dev database)
 
-The image is production-only: `NODE_ENV=development` crashes, because it loads the `pino-pretty` devDependency. Write a throwaway production-shaped env file outside the repo with:
+Write a throwaway production-shaped env file outside the repo with:
 - `NODE_ENV=production`
 - an absolute `file:` `DATABASE_URL`
 - a random `JWT_SECRET`

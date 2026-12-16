@@ -1,0 +1,32 @@
+# CI only (deploy/docker/ci-check.sh), on top of compose.yaml + compose.build.yaml. Never on the VPS.
+# - A throwaway volume (not external): the script creates it and down -v removes it.
+# - The api gets a conflicting WORKFOLIO_BUILD_COMMIT (an override attempt: /health must still report the image's).
+# - proxy stands in for host Caddy: TLS with a throwaway CA, one https name per service, as on the VPS.
+volumes:
+  workfolio-data:
+    name: insight-workfolio-ci-check
+    external: false
+services:
+  api:
+    environment:
+      WORKFOLIO_BUILD_COMMIT: ${CI_OTHER_COMMIT:?}
+  proxy:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    configs: [{ source: caddyfile, target: /etc/caddy/Caddyfile }]
+    ports: ["127.0.0.1:14443:443"]
+    networks: [app]
+    depends_on: [api, dashboard]
+configs:
+  caddyfile:
+    content: |
+      {
+        local_certs
+        skip_install_trust
+      }
+      https://api.wf-ci.localhost {
+        log
+        reverse_proxy api:4000
+      }
+      https://app.wf-ci.localhost {
+        reverse_proxy dashboard:3000
+      }

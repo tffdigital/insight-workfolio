@@ -133,6 +133,10 @@ describe("db:migrate", () => {
     assert.match(r.out, new RegExp(`Applied: 0; pending: ${MIGRATIONS.length}`));
     assert.match(r.out, new RegExp(`PENDING  ${LAST}`));
     assert.equal(existsSync(path), false, "dry run created nothing");
+    r = await migrateCli(url, "--check");
+    assert.equal(r.code, 3, r.out);
+    assert.match(r.out, new RegExp(`Check failed: ${MIGRATIONS.length} pending migration`));
+    assert.equal(existsSync(path), false, "check created nothing");
 
     r = await migrateCli(url);
     assert.equal(r.code, 0, r.out);
@@ -146,7 +150,9 @@ describe("db:migrate", () => {
     const before = sha(path);
     r = await migrateCli(url, "--dry-run");
     assert.match(r.out, /Applied: \d+; pending: 0/);
-    assert.equal(sha(path), before, "dry run wrote nothing");
+    r = await migrateCli(url, "--check");
+    assert.equal(r.code, 0, r.out);
+    assert.equal(sha(path), before, "dry run and check wrote nothing");
   });
 
   test("an edited migration fails both modes with a non-zero exit", async () => {

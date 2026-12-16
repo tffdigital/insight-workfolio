@@ -1,0 +1,172 @@
+// The root compose.yaml (Hostinger Docker Manager) against the API's own settings, and the facts its guide states.
+// Text only: no Docker needed, so it runs with the API tests. deploy/docker/ci-check.sh runs the real stack.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+const { envSchema } = await import("../dist/config/env.js");
+const { MIGRATIONS } = await import("@workfolio/database");
+
+const root = new URL("../../../", import.meta.url);
+const read = (path: string) => readFileSync(new URL(path, root), "utf8");
+const compose = read("compose.yaml");
+const template = read("docs/deployment/hostinger-environment-template.txt");
+const guide = read("docs/deployment-hostinger-docker.md");
+const workflow = read(".github/workflows/docker-images.yml");
+
+/** Left out of compose.yaml on purpose (guide, section 7). Adding a name here is a decision, not a fix. */
+const LEFT_OUT = ["DATABASE_AUTH_TOKEN", "GRAPH_FOLDER_ID", "SCREENSHOT_LOCAL_DIR"];
+const apiEnv = compose.slice(compose.indexOf("x-api-env:"), compose.indexOf("\nservices:"));
+const passed = [...apiEnv.matchAll(/^ {2}([A-Z][A-Z0-9_]+):(.*)$/gm)].map((m) => ({ name: m[1]!, value: m[2]!.trim() }));
+
+test("compose.yaml names every setting the API supports, so none is silently ignored", () => {
+  const supported = Object.keys(envSchema.shape);
+  assert.ok(supported.length > 50, `${supported.length} settings`);
+  assert.deepEqual(supported.filter((k) => !passed.some((p) => p.name === k)).sort(), LEFT_OUT);
+  assert.deepEqual(passed.filter((p) => !supported.includes(p.name)), [], "no name the API does not know");
+  // Attendance, monitoring and mail settings are plain pass-through: unset keeps the API's default.
+  for (const name of ["SCHEDULED_HOURS_PER_DAY", "WORKWEEK_START_DAY", "OFFLINE_MAX_AGE_DAYS", "IDLE_THRESHOLD_SECONDS", "ACTIVITY_SAMPLE_SECONDS", "MAIL_GRAPH_TENANT_ID", "MAIL_GRAPH_CLIENT_ID", "MAIL_GRAPH_CLIENT_SECRET"]) {
+    assert.equal(passed.find((p) => p.name === name)?.value, "", name);
+  }
+});
+
+test("Hostinger's limits: compose.yaml and the template's paste block each stay within 8192 characters", () => {
+  assert.ok(Buffer.byteLength(compose) <= 8192, `compose.yaml is ${Buffer.byteLength(compose)} bytes`);
+  const block = template.split(/^-+ 8< -+$/m)[1]!;
+  assert.ok(block.includes("JWT_SECRET=") && block.length <= 8192);
+});
+
+test("the template and the guide name every setting that can be set", () => {
+  const settable = [...new Set([...passed.filter((p) => !p.value).map((p) => p.name), ...[...compose.matchAll(/\$\{([A-Z][A-Z0-9_]+)/g)].map((m) => m[1]!)])];
+  for (const name of settable) {
+    assert.match(template, new RegExp(`\\b${name}=`), `${name} in the template`);
+    assert.ok(guide.includes(`\`${name}\``), `${name} in the guide`);
+  }
+  // The defaults the template shows are the API's own.
+  const shown = Object.fromEntries([...template.matchAll(/^ {4}([A-Z_]+)=(\d+)$/gm)].map((m) => [m[1]!, Number(m[2])]));
+  const defaults = envSchema.parse({ NODE_ENV: "test" }) as Record<string, unknown>;
+  for (const name of ["WORKWEEK_START_DAY", "SCHEDULED_HOURS_PER_DAY", "OFFLINE_MAX_AGE_DAYS", "ACTIVITY_SAMPLE_SECONDS", "IDLE_THRESHOLD_SECONDS", "TIMELAPSE_TTL_HOURS", "TIMELAPSE_MIN_FREE_MB", "REPORT_SCHEDULER_SECONDS"]) {
+    assert.equal(shown[name], defaults[name], name);
+  }
+});
+
+test("the guide's migration instructions are true", () => {
+  assert.ok(existsSync(new URL("packages/database/src/migrations.ts", root)));
+  assert.equal(existsSync(new URL("packages/database/migrations", root)), false);
+  assert.doesNotMatch(guide, /packages\/database\/migrations\//, "there is no folder of migration files");
+  assert.match(guide, /git diff <deployed commit> <new commit> -- packages\/database\/src\/migrations\.ts/);
+  // The guide greps the diff for `+    id: "…"`: that must be how every migration is written.
+  const ids = [...read("packages/database/src/migrations.ts").matchAll(/^ +id: "(.+)",$/gm)].map((m) => m[1]);
+  assert.deepEqual(ids, MIGRATIONS.map((m: { id: string }) => m.id));
+  // Migrations from 0037 on are explained, so a new one cannot be added without its line.
+  for (const id of MIGRATIONS.map((m: { id: string }) => m.id).filter((id: string) => id >= "0037")) assert.ok(guide.includes(`\`${id}\``), `${id} is in section 9`);
+  assert.ok(guide.includes("`0039_break_cause`"));
+  // 0039 is on main (PR #14): the guide must not tell an operator that a commit may lack it, or that it is still to come.
+  assert.ok(MIGRATIONS.some((m: { id: string }) => m.id === "0039_break_cause"));
+  assert.doesNotMatch(guide, /Comes with PR #14|if the commit contains PR #14|For a commit with PR #14/);
+});
+
+test("one approval switch, and the section numbers other files refer to", () => {
+  for (const [name, text] of Object.entries({ compose, template, guide })) assert.doesNotMatch(text, /WORKFOLIO_RUN_MIGRATIONS/, name);
+  const sections = Object.fromEntries([...guide.matchAll(/^## (\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2]!]));
+  assert.deepEqual(Object.keys(sections).map(Number), Array.from({ length: 17 }, (_, i) => i + 1));
+  // §9 is also what docs/releases/P0-PRE-MERGE-CHECKLIST.md and docs/audits/priority-p0/PR-14-REVIEW-FIXES.md (PR #14) cite.
+  for (const [n, title] of [[7, /environment-variable/], [8, /volume/], [9, /Migrations and rollback/], [10, /DNS/], [11, /First-time/], [12, /update/], [14, /Backup and restore/], [15, /cutover/]] as const) assert.match(sections[n]!, title);
+  for (const m of guide.matchAll(/§(\d+)/g)) assert.ok(sections[Number(m[1])], `§${m[1]}`);
+  for (const [, path] of guide.matchAll(/`((?:docs|deploy|packages|apps|\.github)\/[\w./-]+\.\w+)`/g)) assert.ok(existsSync(new URL(path!, root)), `${path} exists`);
+});
+
+test("the guide does not depend on a running api for backups, nor promise that it cannot crash-loop", () => {
+  const backup = guide.slice(guide.indexOf("## 14."), guide.indexOf("## 15."));
+  assert.doesNotMatch(backup, /docker exec|ps -q api/);
+  assert.doesNotMatch(backup, /docker compose .*start/, "a restore ends with a deploy, which runs migrate");
+  for (const name of ["backup", "verify", "copy-out", "copy-in", "stop", "restore"]) assert.ok(backup.includes(`<!-- ci:${name} -->`), name);
+  assert.doesNotMatch(guide, /never crash-loops/i);
+});
+
+test("staging URLs agree: the dashboard's API origin, the OAuth callbacks, CORS and the setup links", () => {
+  const value = (name: string) => template.match(new RegExp(`^ *${name}=(.+)$`, "m"))![1]!;
+  const apiOrigin = workflow.match(/workflow_dispatch' && '(https:[^']+)'/)![1]!;
+  assert.equal(new URL(value("ONEDRIVE_REDIRECT_URI")).origin, apiOrigin);
+  assert.equal(new URL(value("GOOGLE_OAUTH_REDIRECT_URI")).origin, apiOrigin);
+  assert.equal(value("CORS_ORIGINS"), value("DASHBOARD_URL"));
+  assert.notEqual(value("DASHBOARD_URL"), apiOrigin);
+  assert.doesNotMatch(compose + template, /189\.72\.144\.117|hstgr\.cloud/, "no production address");
+});
+
+// The real script of job "resolve", with a stand-in for `gh`: no network, nothing is published.
+test("publishing gates: only a commit on main with a passed Docker job, and a tag only with the API URL set", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const script = workflow.slice(workflow.indexOf("- id: r\n")).match(/ {8}run: \|\n((?: {10}.*\n|\n)+)/)![1]!.replace(/^ {10}/gm, "");
+  const dir = mkdtempSync(join(tmpdir(), "wf-publish-"));
+  try {
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+case "$2" in
+  */environments/docker-publish) echo "$FAKE_REVIEWERS" ;;
+  */compare/*) echo "$FAKE_COMPARE" ;;
+  */commits/*) echo ok ;;
+  */jobs*) echo "$FAKE_JOB" ;;
+  */runs*) echo 1 ;;
+esac
+`);
+    chmodSync(join(dir, "gh"), 0o755);
+    const resolve = (env: Record<string, string>) => {
+      const output = join(dir, "output");
+      writeFileSync(output, "");
+      const r = spawnSync("bash", ["-c", script], {
+        cwd: fileURLToPath(root), encoding: "utf8",
+        env: {
+          PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_SHA: SHA, REPO: "o/r", DOCKER_STACK_JOB: "stack",
+          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.com",
+          FAKE_COMPARE: "ahead", FAKE_JOB: "success", FAKE_REVIEWERS: "1", ...env,
+        },
+      });
+      return { ok: r.status === 0, out: r.stdout + r.stderr, result: readFileSync(output, "utf8") };
+    };
+    const tag = { EVENT: "push", REF: "refs/tags/v1.2.3", REF_NAME: "v1.2.3" };
+    const manual = resolve({});
+    assert.ok(manual.ok, manual.out);
+    assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.com\n`);
+    assert.match(resolve({ ...tag, FAKE_COMPARE: "identical" }).result, /version=1\.2\.3\n/);
+    for (const [why, env, message] of [
+      ["a tag without the variable", { ...tag, DOCKER_PUBLIC_API_URL: "" }, /DOCKER_PUBLIC_API_URL is not set/],
+      ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /run this workflow from main/],
+      ["a commit that is not on main", { FAKE_COMPARE: "behind" }, /is not on main/],
+      ["a tag on a commit that is not on main", { ...tag, FAKE_COMPARE: "diverged" }, /is not on main/],
+      ["an environment without a required reviewer", { FAKE_REVIEWERS: "0" }, /no required reviewer/],
+      ["a skipped Docker job", { FAKE_JOB: "skipped" }, /no successful CI run/],
+      ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
+      ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
+      ["the production hostname", { DOCKER_PUBLIC_API_URL: "https://srv2130302.hstgr.cloud" }, /refused/],
+      ["plain http", { DOCKER_PUBLIC_API_URL: "http://workfolio.tffdigital.com" }, /refused/],
+    ] as const) {
+      const r = resolve(env);
+      assert.equal(r.ok, false, why);
+      assert.match(r.out, message, why);
+      assert.equal(r.result, "", `${why}: no output for the publishing jobs`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // The default exists for a manual run only.
+  assert.match(workflow, /DOCKER_PUBLIC_API_URL: \$\{\{ vars\.DOCKER_PUBLIC_API_URL \|\| \(github\.event_name == 'workflow_dispatch' && 'https:[^']+'\) \|\| '' \}\}/);
+});
+
+test("publishing waits for the approval, and the required Docker check can never pass by being skipped", () => {
+  const job = (text: string, name: string) => text.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n| {2}#.*\\n)+)`, "m"))![1]!;
+  // The only job that may write packages is the one behind the environment.
+  assert.match(job(workflow, "image"), /^ {4}environment: docker-publish$/m);
+  assert.match(job(workflow, "image"), /packages: write/);
+  for (const name of ["resolve", "verify"]) assert.doesNotMatch(job(workflow, name), /packages: write/, name);
+  assert.equal(workflow.match(/packages: write/g)!.length, 1);
+  const stack = job(read(".github/workflows/ci.yml"), "docker-stack");
+  // Branch protection on main and docker-images.yml both go by this name.
+  const name = "Docker images build and compose stack runs (no push)";
+  assert.ok(stack.startsWith(`    name: ${name}\n`));
+  assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
+  assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
+});
