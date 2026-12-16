@@ -15,6 +15,8 @@
 # - Settings come from the Docker Manager environment variables (the project .env). See .env.example.
 #   No secrets are in this file or in the images.
 # - Screenshots go to their own OneDrive folder (InsightWorkfolio-Docker), never the production one by default.
+# - Build identity: WORKFOLIO_BUILD_COMMIT must be a full 40-hex commit, and the migrate and dashboard services
+#   refuse to run unless the image's read-only BUILD_COMMIT file (written at build time) is that same commit.
 # - Migrations never run implicitly. The migrate service does a read-only dry run unless
 #   WORKFOLIO_RUN_MIGRATIONS=true. The production API refuses to boot while a migration is pending.
 
@@ -42,6 +44,8 @@ x-api-env: &api-env
   # Own OneDrive folder: the API default (InsightWorkfolio) is the production one, so this stack never falls back
   # to it. The migrate service refuses that name unless WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true (cutover only).
   ONEDRIVE_ROOT_FOLDER: ${ONEDRIVE_ROOT_FOLDER:-InsightWorkfolio-Docker}
+  # Same for SCREENSHOT_STORAGE=graph: the API default (Workfolio Screenshots) is the production folder name.
+  GRAPH_FOLDER: ${GRAPH_FOLDER:-Workfolio Screenshots Docker}
   # Host Caddy reaches the container through this network's gateway: trust only that address.
   TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
 
@@ -55,14 +59,32 @@ services:
       <<: *api-env
       WORKFOLIO_RUN_MIGRATIONS: ${WORKFOLIO_RUN_MIGRATIONS:-false}
       WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
+      # The commit this deploy asked for (the same value that picked the image tag). Checked against the image.
+      WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        # OneDrive names ignore case. A failure here keeps the api service from starting.
-        folder=$$(printf %s "$$ONEDRIVE_ROOT_FOLDER" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
-        if [ "$$folder" = insightworkfolio ] && [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != "true" ]; then
-          echo "REFUSED: ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name." >&2
-          exit 1
+        # Preflight, before anything touches the database. Any failure keeps the api service from starting.
+        # 1. Build identity: a full 40-hex commit, and the image really is that commit (its read-only BUILD_COMMIT
+        #    file, written at build time). Catches a tag that was moved or re-pushed under another commit.
+        printf %s "$$WORKFOLIO_DEPLOY_COMMIT" | grep -Eqx '[0-9a-f]{40}' || {
+          echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$WORKFOLIO_DEPLOY_COMMIT' is not a full 40-hex commit." >&2; exit 1; }
+        image=$$(cat /app/apps/api/BUILD_COMMIT 2>/dev/null)
+        [ "$$image" = "$$WORKFOLIO_DEPLOY_COMMIT" ] || {
+          echo "REFUSED: the api image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$WORKFOLIO_DEPLOY_COMMIT." >&2; exit 1; }
+        # 2. Storage isolation (names ignore case and spaces). Production uses the API defaults.
+        norm() { printf %s "$$1" | tr '[:upper:]' '[:lower:]' | tr -d ' '; }
+        if [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != "true" ]; then
+          if [ "$$(norm "$$ONEDRIVE_ROOT_FOLDER")" = insightworkfolio ]; then
+            echo "REFUSED: ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name." >&2; exit 1
+          fi
+          if [ "$$SCREENSHOT_STORAGE" = graph ] && [ "$$(norm "$$GRAPH_FOLDER")" = workfolioscreenshots ]; then
+            echo "REFUSED: GRAPH_FOLDER=$$GRAPH_FOLDER is the production folder. Use another name." >&2; exit 1
+          fi
+          # A folder ID cannot be told apart from production's: address the stack's folder by its name instead.
+          if [ "$$SCREENSHOT_STORAGE" = graph ] && [ -n "$${GRAPH_FOLDER_ID:-}" ]; then
+            echo "REFUSED: GRAPH_FOLDER_ID is set; it may be the production folder. Leave it out and use GRAPH_FOLDER." >&2; exit 1
+          fi
         fi
         if [ "$$WORKFOLIO_RUN_MIGRATIONS" = "true" ]; then exec node dist/cli/migrate.js; fi
         echo "WORKFOLIO_RUN_MIGRATIONS is not true: dry run only (read-only)."
@@ -106,6 +128,17 @@ services:
     environment:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
+      WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
+    # Same build-identity check as migrate: refuse to serve an image built from another commit.
+    entrypoint: ["/usr/bin/tini", "--", "/bin/sh", "-c"]
+    command:
+      - |
+        printf %s "$$WORKFOLIO_DEPLOY_COMMIT" | grep -Eqx '[0-9a-f]{40}' || {
+          echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$WORKFOLIO_DEPLOY_COMMIT' is not a full 40-hex commit." >&2; exit 1; }
+        image=$$(cat /app/apps/dashboard/BUILD_COMMIT 2>/dev/null)
+        [ "$$image" = "$$WORKFOLIO_DEPLOY_COMMIT" ] || {
+          echo "REFUSED: the dashboard image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$WORKFOLIO_DEPLOY_COMMIT." >&2; exit 1; }
+        exec node server.js
     ports:
       - "127.0.0.1:${DASHBOARD_HOST_PORT:-3100}:3000"
     tmpfs:

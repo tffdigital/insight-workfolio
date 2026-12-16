@@ -4,14 +4,22 @@
 #   - push of a version tag v* (for example v0.1.0) → images for the tagged commit;
 #   - manual dispatch with an explicit 40-hex commit SHA (and an optional version). GitHub only offers manual
 #     dispatch for workflows present on the default branch.
-# Gate: the commit must have a successful CI run (lint, typecheck, Node 24 tests, smoke). No CI, no image.
+# Gates, all before anything is pushed:
+#   - the commit has a successful CI run whose "Docker images build and compose stack runs" job (docker-stack:
+#     images, compose gates, browser-to-API integration) itself succeeded. A green run that skipped it does not count;
+#   - DOCKER_PUBLIC_API_URL passes deploy/docker/public_api_url.py (https DNS origin, never the systemd production
+#     API in any spelling); the canonical form it prints is what gets baked in;
+#   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
+#     overwritten. After a partial failure, re-run only the failed job;
+#   - the dashboard is built once without pushing and its bundle must contain that origin and no production address.
 #
 # Images (linux/amd64; the VPS is x86_64):
 #   ghcr.io/tffdigital/insight-workfolio-api
 #   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in from the repository variable
 #                                                     DOCKER_PUBLIC_API_URL; the build refuses to start without it)
 # Tags: sha-<full 40-hex commit> on every build (deploy by this tag or by digest), plus <version> and
-#       <major>.<minor> for v* tags (or <version> for a dispatch). Never "latest".
+#       <major>.<minor> for v* tags (or <version> for a dispatch). Never "latest". sha- and <version> tags are
+#       write-once; only <major>.<minor> moves. Each image carries its commit in a read-only BUILD_COMMIT file.
 # Supply chain: base images pinned by digest in the Dockerfiles, third-party actions pinned by commit, SBOM and
 # max-mode SLSA provenance attached to every image. Publishing uses GITHUB_TOKEN only; no other secret exists here.
 name: Docker images
@@ -40,8 +48,10 @@ env:
   # The https API origin the Docker dashboard calls. Public (it ships in the browser bundle), so a repository
   # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
   # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
-  DASHBOARD_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL }}
-  SYSTEMD_PRODUCTION_ORIGIN: https://189.72.144.117
+  # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
+  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL }}
+  # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
+  DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)
 
 jobs:
   resolve:
@@ -56,7 +66,13 @@ jobs:
     outputs:
       sha: ${{ steps.r.outputs.sha }}
       version: ${{ steps.r.outputs.version }}
+      api_url: ${{ steps.r.outputs.api_url }}
     steps:
+      # The checks come from this workflow's own commit, never from the commit being built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy/docker
       - id: r
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,16 +88,20 @@ jobs:
           else
             sha="$GITHUB_SHA"; version="${REF_NAME#v}"
           fi
-          [[ "$DASHBOARD_PUBLIC_API_URL" =~ ^https://[^/]+$ ]] || { echo "::error::set the repository variable DOCKER_PUBLIC_API_URL to an https origin (no path)"; exit 1; }
-          [ "$DASHBOARD_PUBLIC_API_URL" != "$SYSTEMD_PRODUCTION_ORIGIN" ] || { echo "::error::DOCKER_PUBLIC_API_URL is the systemd production API; use the Docker stack's own origin"; exit 1; }
+          api_url=$(python3 -I deploy/docker/public_api_url.py "$DOCKER_PUBLIC_API_URL") \
+            || { echo "::error::repository variable DOCKER_PUBLIC_API_URL refused (see the log above); it must be the Docker stack's own https origin"; exit 1; }
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
           [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must be semver (got '$version')"; exit 1; }
           gh api "repos/$REPO/commits/$sha" --jq .sha > /dev/null || { echo "::error::commit $sha is not in $REPO"; exit 1; }
-          ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=1" --jq '.total_count')
-          [ "$ok" -ge 1 ] || { echo "::error::no successful CI run for $sha; push the branch and wait for CI first"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Building $sha${version:+ as $version} (CI green), dashboard API origin $DASHBOARD_PUBLIC_API_URL" >> "$GITHUB_STEP_SUMMARY"
+          # A successful CI run in which the docker-stack job itself succeeded (not skipped).
+          stack_run=
+          for run in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=20" --jq '.workflow_runs[].id'); do
+            c=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq "[.jobs[] | select(.name == env.DOCKER_STACK_JOB) | .conclusion][0] // \"\"")
+            if [ "$c" = success ]; then stack_run=$run; break; fi
+          done
+          [ -n "$stack_run" ] || { echo "::error::no successful CI run for $sha in which '$DOCKER_STACK_JOB' passed; run CI on a pull request or main first"; exit 1; }
+          { echo "sha=$sha"; echo "version=$version"; echo "api_url=$api_url"; } >> "$GITHUB_OUTPUT"
+          echo "Building $sha${version:+ as $version} (CI run $stack_run: docker-stack passed), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Build and push ${{ matrix.image }}
@@ -100,15 +120,22 @@ jobs:
           - image: dashboard
             dockerfile: apps/dashboard/Dockerfile
     steps:
+      # The workflow's own commit first (the tag guard script), then the commit being built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy/docker
+          path: .workflow
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+          path: src
 
       - name: Confirm checkout matches the resolved commit
         env:
           WANT: ${{ needs.resolve.outputs.sha }}
-        run: test "$(git rev-parse HEAD)" = "$WANT"
+        run: test "$(git -C src rev-parse HEAD)" = "$WANT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -132,18 +159,58 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.title=insight-workfolio-${{ matrix.image }}
 
+      - name: Refuse to overwrite a published tag
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            tag=${ref##*:} repo=${ref#ghcr.io/}; repo=${repo%:*}
+            # <major>.<minor> is meant to move; sha-<commit> and <version> are write-once.
+            [ "$tag" = "sha-$SHA" ] || [ "$tag" = "$VERSION" ] || continue
+            bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"
+          done <<< "$TAGS"
+
+      - name: Build the dashboard without pushing and check the baked API origin
+        if: matrix.image == 'dashboard'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          file: src/${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: workfolio-dashboard-check:${{ needs.resolve.outputs.sha }}
+          build-args: |
+            WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
+            NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+
+      - name: Dashboard bundle calls only the approved origin
+        if: matrix.image == 'dashboard'
+        env:
+          IMAGE: workfolio-dashboard-check:${{ needs.resolve.outputs.sha }}
+          API_URL: ${{ needs.resolve.outputs.api_url }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"
+
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          file: ${{ matrix.dockerfile }}
+          context: src
+          file: src/${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
-            NEXT_PUBLIC_API_URL=${{ env.DASHBOARD_PUBLIC_API_URL }}
+            NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
           provenance: mode=max

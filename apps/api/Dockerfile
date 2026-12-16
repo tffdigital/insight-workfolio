@@ -58,10 +58,14 @@ COPY --from=build /repo/packages/shared/dist packages/shared/dist
 COPY --from=build /repo/apps/api/package.json apps/api/
 COPY --from=build /repo/apps/api/dist apps/api/dist
 
-ARG WORKFOLIO_BUILD_COMMIT=""
-# Shown by GET /api/v1/health (40-hex SHA, else null), so a deploy can verify what is running.
+# Build identity: the full 40-hex commit, required. Written to a root-owned read-only file (never an ENV, so no
+# runtime variable can change it). GET /api/v1/health reports this file; compose.yaml's migrate service refuses
+# to run when it differs from the WORKFOLIO_BUILD_COMMIT being deployed.
+ARG WORKFOLIO_BUILD_COMMIT
+RUN printf '%s' "$WORKFOLIO_BUILD_COMMIT" | grep -Eqx '[0-9a-f]{40}' \
+ || { echo "WORKFOLIO_BUILD_COMMIT must be the full 40-hex commit (got '$WORKFOLIO_BUILD_COMMIT')" >&2; exit 1; } \
+ && printf '%s\n' "$WORKFOLIO_BUILD_COMMIT" > apps/api/BUILD_COMMIT && chmod 0444 apps/api/BUILD_COMMIT
 ENV NODE_ENV=production \
-    WORKFOLIO_BUILD_COMMIT=${WORKFOLIO_BUILD_COMMIT} \
     HOST=0.0.0.0 \
     PORT=4000 \
     FFMPEG_PATH=/usr/bin/ffmpeg

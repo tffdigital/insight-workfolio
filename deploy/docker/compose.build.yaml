@@ -17,5 +17,6 @@ services:
       context: .
       dockerfile: apps/dashboard/Dockerfile
       args:
+        WORKFOLIO_BUILD_COMMIT: ${WORKFOLIO_BUILD_COMMIT:?}
         # Public (ships in the browser bundle) and baked at build time. Must be https.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL (https) for a local build}

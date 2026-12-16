@@ -34,3 +34,4 @@ apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 *.log
 .DS_Store
+__pycache__/

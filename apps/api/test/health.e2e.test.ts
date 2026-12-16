@@ -59,6 +59,28 @@ test("GET /api/v1/health reports the API version and the deployed commit, only w
   }
 });
 
+test("an image's BUILD_COMMIT file wins over WORKFOLIO_BUILD_COMMIT; the env is only a fallback without it", async () => {
+  const { buildCommit } = await import("../dist/health/health.controller.js");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const dir = mkdtempSync(join(tmpdir(), "wf-build-commit-"));
+  try {
+    const file = pathToFileURL(join(dir, "BUILD_COMMIT"));
+    const image = "0123456789abcdef0123456789abcdef01234567";
+    const other = "fedcba9876543210fedcba9876543210fedcba98";
+    assert.equal(buildCommit(file, { WORKFOLIO_BUILD_COMMIT: other }), other, "no file: env fallback (systemd)");
+    writeFileSync(file, `${image}\n`);
+    assert.equal(buildCommit(file, {}), image);
+    assert.equal(buildCommit(file, { WORKFOLIO_BUILD_COMMIT: other }), image, "env cannot override the image");
+    writeFileSync(file, "main\n");
+    assert.equal(buildCommit(file, { WORKFOLIO_BUILD_COMMIT: other }), null, "a bad file is not replaced by the env");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("GET /api/v1/ready is ready when the database answers", async () => {
   const res = await fetch(`${base}/api/v1/ready`);
   assert.equal(res.status, 200);

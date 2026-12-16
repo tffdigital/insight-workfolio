@@ -8,7 +8,7 @@ The repository-root `compose.yaml` is the Docker Manager entry point. It runs **
 |---|---|
 | Compose file | `compose.yaml` at the **repository root**. Images only, no `build:`. `docker compose` and Hostinger's GitHub Action find it there. |
 | What to deploy | A commit, not a branch: see §5. Merging to `main` deploys nothing. |
-| Images | `ghcr.io/tffdigital/insight-workfolio-{api,dashboard}:sha-<40-hex commit>`, built and pushed by `.github/workflows/docker-images.yml` (`v*` tag or manual dispatch, CI must be green). `WORKFOLIO_BUILD_COMMIT` picks the tag. |
+| Images | `ghcr.io/tffdigital/insight-workfolio-{api,dashboard}:sha-<40-hex commit>`, built and pushed by `.github/workflows/docker-images.yml` (`v*` tag or manual dispatch; the commit's CI run must include a passing "Docker images build and compose stack runs" job). `WORKFOLIO_BUILD_COMMIT` picks the tag. `sha-` and version tags are write-once: the workflow refuses to push a tag that already exists. |
 | Dockerfiles | `apps/api/Dockerfile`, `apps/dashboard/Dockerfile` (build context = repo root, `.dockerignore` at the root) |
 | Local / CI build | `deploy/docker/compose.build.yaml`, added with a second `-f`. Docker Manager never reads it. |
 | Env template | `.env.example` (names and placeholders only) |
@@ -43,9 +43,11 @@ The host Blue/Green plan (`deploy/docker/`, Phase 4) stays a separate future pro
 
 Enter them in Docker Manager's environment variables. Values are never committed. See `.env.example` for placeholders and `apps/api/.env.example` for every API option.
 
-**Required by Compose:** `WORKFOLIO_BUILD_COMMIT`, the full 40-hex SHA being deployed. It picks the image tags, so it must equal the commit in the compose URL. Without it, deploy fails with an explicit message.
+**Required by Compose:** `WORKFOLIO_BUILD_COMMIT`, the full 40-hex SHA being deployed (lower-case; not a branch, tag or short SHA). It picks the image tags, so it must equal the commit in the compose URL. Without it, deploy fails with an explicit message.
 
-**Not set here:** the dashboard's API origin (`NEXT_PUBLIC_API_URL`). CI bakes it into the dashboard image from the repository variable `DOCKER_PUBLIC_API_URL` (https, no path). `docker-images.yml` refuses to build without it, and refuses the systemd production origin `https://189.72.144.117`, so a Docker dashboard cannot sign users in to production.
+**Build identity.** Each image carries its build commit in a root-owned, read-only `BUILD_COMMIT` file written at build time (the build refuses anything but 40 hex characters). Before any database access, `migrate` refuses to run unless `WORKFOLIO_BUILD_COMMIT` is 40 hex characters **and** equals the api image's file; the `dashboard` refuses to start on the same check. So a moved or re-pushed tag cannot silently deploy another commit. `GET /api/v1/health` reports the file, never the environment: setting `WORKFOLIO_BUILD_COMMIT` (or anything else) on the container cannot change it.
+
+**Not set here:** the dashboard's API origin (`NEXT_PUBLIC_API_URL`). CI bakes it into the dashboard image from the repository variable `DOCKER_PUBLIC_API_URL`. `docker-images.yml` checks it with `deploy/docker/public_api_url.py` and bakes in only the canonical form it prints: `https://` plus a DNS name (optional port), no credentials, path, query or fragment. Any IP literal is refused in every spelling (dotted, integer, hex, octal, IPv6, IPv4-mapped), as is the systemd production API `189.72.144.117` by address, embedded in a name (`*.nip.io`, `*.sslip.io`) or by DNS resolution. Before pushing, the workflow builds the dashboard once more without pushing and checks that the bundle contains that origin and no production address. So a Docker dashboard cannot sign users in to production.
 
 **Required by the API in production:** `JWT_SECRET`, `CORS_ORIGINS`, `DASHBOARD_URL` and `SCREENSHOT_STORAGE`. With `onedrive`, also `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_TOKEN_FILE`, `ONEDRIVE_TOKEN_KEY` and `ONEDRIVE_ACCOUNT_EMAIL`. `graph` needs `GRAPH_*` instead.
 
@@ -53,7 +55,8 @@ Enter them in Docker Manager's environment variables. Values are never committed
 - Compose uses `InsightWorkfolio-Docker` when the variable is absent or empty.
 - `migrate` refuses `InsightWorkfolio` (in any letter case), and the API then does not start. `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true` lifts that, for an approved cutover only (§8).
 - The API refuses a connection file that was made for another folder, for example production's `onedrive.json` copied into the volume. Connect this stack itself (Settings › Microsoft OneDrive).
-- `SCREENSHOT_STORAGE=graph` or `google-drive` has no such guard: give the stack its own drive or folder by hand.
+- `SCREENSHOT_STORAGE=graph`: Compose sets `GRAPH_FOLDER=Workfolio Screenshots Docker` when absent. `migrate` refuses the API default `Workfolio Screenshots` (production's folder name, any case or spacing) and refuses any `GRAPH_FOLDER_ID` (an ID cannot be told apart from production's): leave the ID out and the API addresses the stack's folder by name under `GRAPH_DRIVE_ID`. The same cutover switch lifts both.
+- `SCREENSHOT_STORAGE=google-drive` is isolated by design: connecting always creates a new `InsightWorkfolio` folder and keeps its IDs in `GOOGLE_DRIVE_TOKEN_FILE` (scope `drive.file`, the app never looks folders up by name), and that file can only live in this stack's volume. Connect the stack itself; never copy production's token file in.
 
 **Optional:** `API_HOST_PORT`, `DASHBOARD_HOST_PORT`, `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY`, `WORKFOLIO_RUN_MIGRATIONS`, `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE`, `ONEDRIVE_ROOT_FOLDER`, `DATABASE_URL` / `DATABASE_AUTH_TOKEN` (hosted libSQL only), `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE`, `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER`, `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED`, `DESKTOP_UPDATER_PUBKEY`.
 
@@ -154,7 +157,7 @@ Caddy on the host already owns 80/443 and issues certificates. Keep it the only 
   sudo sqlite3 -readonly "$DB" ".backup /var/backups/workfolio-docker/workfolio-$(date -u +%Y%m%dT%H%M%SZ).db"
   ```
   Copy backups off the VPS too. The nightly `workfolio-backup.timer` covers the systemd database only.
-- Never delete the `insight-workfolio-data` volume. It is external, so `docker compose down -v` and a project replace keep it; only `docker volume rm` deletes it.
+- Never delete the `insight-workfolio-data` volume. It is external, so `docker compose down -v` and a project replace keep it. It **is** deleted by `docker volume rm`, and by `docker volume prune -a` (also `docker system prune -a --volumes`) whenever no container is using it, for example while the stack is stopped or between a project delete and a redeploy. Never run those on this VPS. Plain `docker volume prune` (no `-a`) skips named volumes on Docker 23+, and the VPS's daily `docker image prune -af` cron removes images only.
 
 ## 8. Moving production data (future cutover, needs approval)
 
