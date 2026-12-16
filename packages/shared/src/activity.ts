@@ -104,7 +104,8 @@ export const COLLECTED_DATA = {
   collected: [
     "Foreground application name and identifier (e.g. Safari, com.apple.Safari)",
     "Start and end time of each application interval",
-    "Idle time: no keyboard or mouse input for the idle threshold, or the screen is locked",
+    "Idle time: no keyboard or mouse input for the idle threshold, or the screen locked by itself",
+    "Locking the screen yourself: recorded as a break, from the lock to the unlock",
   ],
   never: ["Keystrokes or anything you type", "Clipboard contents", "Window titles or document names", "Websites, URLs or browser history", "Screenshots, unless your organization turns them on and you acknowledge the separate screenshot notice"],
 } as const;

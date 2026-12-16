@@ -165,7 +165,9 @@ const unobserved = (what, from, to) => {
 };
 check("Screen lock", r.lock, (s) => {
   const last = unobserved("locked", s.lockedAt, s.unlockedAt);
-  return `locked ${t(s.lockedAt)}-${t(s.unlockedAt)}: unobserved (no active or idle time); ${last.kind} ended at ${t(last.e)}`;
+  must(s.breakSeenAt, "attendance never showed On break while locked (Q8: a hand lock is a BREAK)");
+  must(s.breakEndSeenAt, "attendance did not return to Clocked in after the unlock");
+  return `locked ${t(s.lockedAt)}-${t(s.unlockedAt)}: BREAK (seen ${t(s.breakSeenAt)}, ended by ${t(s.breakEndSeenAt)}), no active or idle time; ${last.kind} ended at ${t(last.e)}`;
 });
 check("Sleep/wake", r.sleep, (s) => {
   const any = overlapping(s.gapStart + 1_000, s.gapEnd - 1_000);
@@ -321,8 +323,11 @@ function driver(cfg) {
     current = "lock";
     say("3/6", "Lock the screen now (Control-Command-Q, or Apple menu > Lock Screen). Wait about 20 seconds, then unlock.");
     const locked = await until((s) => s.locked && { lockedAt: Date.now() }, 120_000);
+    // Q8: a hand lock is an attendance BREAK (starts ~2 s after the lock); unlocking ends it.
+    const onBreak = locked && (await until(() => txt("#att-state") === "On break" && { breakSeenAt: Date.now() }, 60_000));
     const unlocked = locked && (await until((s) => !s.locked && { unlockedAt: Date.now() }, 300_000));
-    steps.lock = unlocked ? { done: true, ...locked, ...unlocked } : { done: false, note: skip ? "skipped" : "screen lock not detected" };
+    const resumed = unlocked && (await until(() => txt("#att-state") === "Clocked in" && { breakEndSeenAt: Date.now() }, 30_000));
+    steps.lock = unlocked ? { done: true, ...locked, ...unlocked, ...(onBreak || {}), ...(resumed || {}) } : { done: false, note: skip ? "skipped" : "screen lock not detected" };
 
     current = "sleep";
     say("4/6", "Put the Mac to sleep (Apple menu > Sleep, or close the lid). Wait at least 60 seconds, then wake it and unlock.");

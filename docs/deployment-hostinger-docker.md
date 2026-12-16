@@ -232,7 +232,7 @@ Each line it prints is a migration that the deploy must approve (§12). No line 
 | Migration | What it changes | Where it is |
 |---|---|---|
 | `0037_shift_notifications` | Adds two tables (`shift_notification_settings`, with one row and every reminder off, and `shift_notifications`), three indexes and one trigger. No existing table or row changes. | On `main` |
-| `0039_break_cause` | Adds one nullable column, `break_sessions.cause`: `SCREEN_LOCK`, or empty for a break started by hand. Existing breaks stay as they are, with an empty cause. | Comes with PR #14. A commit without PR #14 does not contain it. |
+| `0039_break_cause` | Adds one nullable column, `break_sessions.cause`: `SCREEN_LOCK`, or empty for a break started by hand. Existing breaks stay as they are, with an empty cause. | On `main` since PR #14 (merge `71463d5`). A commit before that does not contain it. |
 
 `0038` is reserved for Leave Management. A database that already has 0039 applies 0038 later, once.
 
@@ -252,7 +252,7 @@ Each line it prints is a migration that the deploy must approve (§12). No line 
 
 ### Rolling back the systemd production
 
-For reference: nothing in this guide changes production. It applies there as well, because `main` already contains 0037. `deploy/README.md` has the scripts.
+For reference: nothing in this guide changes production. It applies there as well, because `main` already contains 0037 and 0039. `deploy/README.md` has the scripts.
 
 **Where production is.** The production build `91d5e3f` ends at `0036_employee_shifts`. Its live database was not inspected for this guide, so check before any release [read-only]:
 
@@ -260,13 +260,14 @@ For reference: nothing in this guide changes production. It applies there as wel
 sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations;'
 ```
 
-**Before migrating.** `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Load `/etc/workfolio/backup.env` in that shell beforehand, or this backup is unencrypted and stays only on the VPS. Check it with `deploy/scripts/verify-backup.sh`, and keep the file name: it is the only way back.
+**Before migrating.** `deploy.sh <ref> --migrate` runs `backup-db.sh` first. As `workfolio`, load the backup settings in that same shell beforehand: `set -a; . /etc/workfolio/backup.env; set +a`. Without it, this backup is unencrypted and stays only on the VPS, because only the nightly service loads that file (`docs/releases/P0-PRE-MERGE-CHECKLIST.md` §3). Check it with `deploy/scripts/verify-backup.sh`, and keep the file name: it is the only way back.
 
 **Going back**, in this order:
-1. As root: `deploy/scripts/restore-db.sh <backup taken before the migration>`. It keeps the current database in `pre-restore-<ts>/` and ends with exit 3 and the API stopped, because the current release sees pending migrations. That is expected here. Do **not** run `--migrate-only`.
-2. As `workfolio`: `deploy/scripts/deploy.sh --rollback`. If another release was deployed after the migration, this is refused, because the previous release is also newer than the restored database. Deploy the old commit by name instead: `deploy.sh <old commit>`.
+1. As root: `deploy/scripts/restore-db.sh <backup taken before the migration>`. An encrypted backup (`.gpg`) needs the passphrase file: `BACKUP_GPG_PASSPHRASE_FILE=/var/lib/workfolio/secrets/backup-passphrase sudo -E deploy/scripts/restore-db.sh <file>.gpg`. It keeps the current database in `pre-restore-<ts>/` and ends with exit 3 and the API stopped, because the current release sees pending migrations. That is expected here. Do **not** run `--migrate-only`.
+2. As `workfolio` (refused as root): `deploy/scripts/deploy.sh --rollback`. If another release was deployed after the migration, this is refused, because the previous release is also newer than the restored database. Deploy the old commit by name instead: `deploy.sh <old commit>`, using the commit `/api/v1/health` showed before the upgrade. That builds the old commit first, so the API stays down longer.
+3. Check `/api/v1/health`: it must show the old commit.
 
-`deploy.sh --rollback` without step 1 is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving. After step 2 the "previous" release is the newer one, so a second `--rollback` is refused too. To go forward again, use `deploy.sh <ref> --migrate`.
+`deploy.sh --rollback` without step 1 is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving. After step 2 the "previous" release is the newer one, so a second `--rollback` is refused too: its migrations are pending on the restored database and its API would not start. To go forward again, use `deploy.sh <ref> --migrate`.
 
 ## 10. DNS and Caddy reverse proxy
 
@@ -356,7 +357,7 @@ The exact sequence:
 ## 12. Subsequent deployment / update procedure
 
 1. Merge to `main` and wait for CI to pass. Then, with approval, publish images for the new commit (§4).
-2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, run the `git diff` on `packages/database/src/migrations.ts` from §9. For a commit with PR #14 it prints `0039_break_cause`.
+2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, run the `git diff` on `packages/database/src/migrations.ts` from §9. Going from a commit before PR #14 to a later one, it prints `0039_break_cause`.
 3. **No new migrations.** In Docker Manager:
    - change the URL to the new commit;
    - change `WORKFOLIO_BUILD_COMMIT` to the new commit;
@@ -550,7 +551,7 @@ Not part of this change. Outline only, in a quiet window:
 2. Decrypt and unpack that backup to a plain `.db` file, copy it into the volume and restore it (§14). Copy the OneDrive token file into `secrets/` and use the same `ONEDRIVE_TOKEN_KEY`.
 3. Copy production's policy settings (§7, attendance and monitoring policy), so that overtime is calculated as before.
 4. Set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
-5. Deploy. A database at `0036` shows `0037` as pending, and also `0039` if the commit contains PR #14 (§9). Approve them with `WORKFOLIO_MIGRATE_COMMIT=<sha>`.
+5. Deploy. A database at `0036` shows `0037` and `0039` as pending (§9); one backup taken before covers both. Approve them with `WORKFOLIO_MIGRATE_COMMIT=<sha>`.
 6. Point Caddy at the stack. Keep the systemd units installed but stopped.
 
 To go back, revert the Caddyfile and start the systemd units. Data written after the cutover stays in the Docker database.

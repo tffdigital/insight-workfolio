@@ -216,8 +216,9 @@ function EmployeeTimesheet() {
                 {s.corrected && <Tag>corrected</Tag>}
                 {s.clockInSource === "OFFLINE_SYNC" && <Tag>offline sync</Tag>}
                 {s.clockInSource === "CORRECTION" && <Tag>added by correction</Tag>}
+                {s.clockOutReason === "AUTOMATIC_SHIFT_END" && <Tag>automatic clock-out</Tag>}
                 <div className="text-xs text-muted">
-                  {s.breaks.length ? `Breaks: ${s.breaks.map((b) => `${time(b.startedAt, tz)}–${b.endedAt ? time(b.endedAt, tz) : "open"}`).join(", ")}` : "No breaks"}
+                  {s.breaks.length ? `Breaks: ${s.breaks.map((b) => `${time(b.startedAt, tz)}–${b.endedAt ? time(b.endedAt, tz) : "open"}${b.cause === "SCREEN_LOCK" ? " (screen lock)" : ""}`).join(", ")}` : "No breaks"}
                 </div>
               </li>
             ))}

@@ -1,4 +1,5 @@
 mod activity;
+mod autostart;
 mod collector;
 mod power;
 mod queue;
@@ -175,7 +176,10 @@ fn activity_status(collector: State<Arc<Collector>>) -> CollectorStatus {
 /// lock opened if the unlock notification was missed, or after a restart (lock_break.ts).
 #[tauri::command]
 fn screen_locked() -> bool {
-    session_events::unobservable_now().0
+    // Locked, or not observable at all (asleep, another user's session in front, RDP disconnected):
+    // a lock break never ends until this user's unlocked screen is actually seen (QA-4).
+    let (locked, away) = session_events::unobservable_now();
+    locked || away
 }
 
 #[tauri::command]
@@ -335,6 +339,8 @@ fn prefs_set(
         prefs::save(&store.path, &p).map_err(|e| e.to_string())?;
     }
     if let Some(on) = launch_at_login {
+        let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        autostart::employee_decides(&dir).map_err(|e| format!("Could not save your choice: {e}"))?;
         prefs::login_item::set(on)?;
     }
     Ok(prefs_get(store))
@@ -390,10 +396,10 @@ fn e2e_script() -> Option<String> {
 }
 
 /// A timesheet export file name, as made by `timesheetFilename` (packages/shared/src/export.ts):
-/// `workfolio-timesheet-draft1_<CODE>_<YYYY-MM-DD>_<YYYY-MM-DD>.csv|.xlsx`, optionally with the
+/// `workfolio-timesheet-draft2_<CODE>_<YYYY-MM-DD>_<YYYY-MM-DD>.csv|.xlsx`, optionally with the
 /// " (n)" wry adds instead of overwriting an existing file.
 fn is_export_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("workfolio-timesheet-draft1_") else { return false };
+    let Some(rest) = name.strip_prefix("workfolio-timesheet-draft2_") else { return false };
     let Some(stem) = rest.strip_suffix(".csv").or_else(|| rest.strip_suffix(".xlsx")) else { return false };
     let stem = match stem.rsplit_once(" (") {
         Some((base, n)) => match n.strip_suffix(')') {
@@ -529,6 +535,9 @@ pub fn run() {
                 };
                 app.manage(InstanceLock(lock));
             }
+            // New or existing installation? Decided before the queue below is created: its file is the evidence.
+            let config_dir = app.path().app_config_dir()?;
+            let install = autostart::classify(&dir, &config_dir.join("prefs.json"));
             let (conn, moved_aside) = queue::open_or_recover(&dir.join("attendance-queue.db"))?;
             if let Some(path) = moved_aside {
                 eprintln!("[queue] damaged queue moved aside to {}", path.display());
@@ -582,10 +591,15 @@ pub fn run() {
                 })
                 .build()?;
             // App shell: menu-bar item, Cmd+Q that asks while clocked in, Dock icon preference.
-            let config_dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&config_dir)?;
             let store = prefs::Store { path: config_dir.join("prefs.json"), prefs: Mutex::new(prefs::load(&config_dir.join("prefs.json"))) };
             let stored = *store.prefs.lock().unwrap_or_else(|e| e.into_inner());
+            // Launch at login is on by default for new installations only (autostart.rs). Not in debug builds,
+            // and not from a disk image: the next start from the installed app applies it.
+            let temporary = std::env::current_exe().is_ok_and(|exe| autostart::temporary_location(&exe));
+            if !cfg!(debug_assertions) && !temporary {
+                autostart::apply(&dir, install, &prefs::login_item::Os);
+            }
             app.manage(tray::Shell::init(app.handle(), stored.show_seconds)?);
             app.manage(store);
             #[cfg(target_os = "macos")]
@@ -640,21 +654,21 @@ mod download_tests {
     #[test]
     fn only_timesheet_export_names_are_accepted() {
         for ok in [
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx",
-            "workfolio-timesheet-draft1_A_B_2026-10-01_2026-10-31 (1).csv",
-            "workfolio-timesheet-draft1_employee_2026-01-01_2026-04-02 (12).xlsx",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx",
+            "workfolio-timesheet-draft2_A_B_2026-10-01_2026-10-31 (1).csv",
+            "workfolio-timesheet-draft2_employee_2026-01-01_2026-04-02 (12).xlsx",
         ] {
             assert!(is_export_name(ok), "{ok}");
         }
         for bad in [
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.exe",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv.app",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31 (x).csv",
-            "workfolio-timesheet-draft1__2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP 7_2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-1_2026-10-31.csv",
-            "workfolio-timesheet-draft1_../x_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.exe",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv.app",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31 (x).csv",
+            "workfolio-timesheet-draft2__2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP 7_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-1_2026-10-31.csv",
+            "workfolio-timesheet-draft2_../x_2026-10-01_2026-10-31.csv",
             "invoice.pdf",
             "",
         ] {
@@ -665,7 +679,7 @@ mod download_tests {
     #[test]
     fn only_blob_urls_into_the_downloads_folder() {
         let downloads = Path::new("/Users/test/Downloads");
-        let name = "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx";
+        let name = "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx";
         let blob = tauri::Url::parse("blob:tauri://localhost/0b6f1a3e-0000-4000-8000-000000000000").unwrap();
         assert!(allowed_download(&blob, &downloads.join(name), Some(downloads)));
         let https = tauri::Url::parse("https://example.com/workfolio.xlsx").unwrap();

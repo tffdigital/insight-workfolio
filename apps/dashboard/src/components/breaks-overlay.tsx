@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { addDays, toZonedLocal, type AttendanceSession, type ExpectedScheduleResponse, type ExpectedWorkDay, type Paginated } from "@workfolio/shared";
 import { api } from "@/lib/api";
 
-type Seg = { date: string; from: number; to: number };
+type Seg = { date: string; from: number; to: number; lock?: boolean };
 const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
 /** [start, end) split into per-local-day segments, in minutes of each day (0–1440). */
@@ -57,7 +57,7 @@ export function BreaksOverlay({ employeeId, from, to, tz }: { employeeId?: strin
     segs.filter((g) => g.date >= from && g.date <= to).forEach((g) => (days.get(g.date) ?? days.set(g.date, { worked: [], breaks: [], expected: [] }).get(g.date)!)[kind].push(g));
   for (const s of sessions ?? []) {
     add("worked", daySegments(s.clockInAt, s.clockOutAt ?? now, tz));
-    for (const b of s.breaks) add("breaks", daySegments(b.startedAt, b.endedAt ?? s.clockOutAt ?? now, tz));
+    for (const b of s.breaks) add("breaks", daySegments(b.startedAt, b.endedAt ?? s.clockOutAt ?? now, tz).map((g) => ({ ...g, lock: b.cause === "SCREEN_LOCK" })));
   }
   // Start marker widened to the grace period (start → late); at least a visible sliver when grace is 0.
   for (const e of expected) add("expected", daySegments(e.startAt, e.dueAt > e.startAt ? e.dueAt : new Date(Date.parse(e.startAt) + 60_000).toISOString(), tz).slice(0, 1));
@@ -75,11 +75,11 @@ export function BreaksOverlay({ employeeId, from, to, tz }: { employeeId?: strin
           <div>
             <div className="relative h-3 overflow-hidden rounded bg-border/40" aria-hidden="true">
               {d.worked.map((g) => bar(g, "bg-brand/40", `Clocked in ${hhmm(g.from)}–${hhmm(g.to)}`))}
-              {d.breaks.map((g) => bar(g, "bg-amber-500", `Break ${hhmm(g.from)}–${hhmm(g.to)}`))}
+              {d.breaks.map((g) => bar(g, "bg-amber-500", `Break ${hhmm(g.from)}–${hhmm(g.to)}${g.lock ? " (screen lock)" : ""}`))}
               {d.expected.map((g) => bar(g, "border-l-2 border-emerald-600 bg-emerald-600/30", `Expected start ${hhmm(g.from)} (shaded: grace period)`))}
             </div>
             <p className="mt-0.5 tabular-nums text-muted">
-              {d.breaks.length ? `Breaks: ${d.breaks.map((g) => `${hhmm(g.from)}–${hhmm(g.to)}`).join(", ")}` : "No breaks"}
+              {d.breaks.length ? `Breaks: ${d.breaks.map((g) => `${hhmm(g.from)}–${hhmm(g.to)}${g.lock ? " (screen lock)" : ""}`).join(", ")}` : "No breaks"}
               {d.expected.map((g) => <span key={g.from} data-testid="expected-start">{` · Expected start ${hhmm(g.from)}`}</span>)}
             </p>
           </div>

@@ -28,7 +28,7 @@ The full list is in `docs/windows.md`, "Verification checklist (on a Windows mac
 | Clock in; no input for the threshold; dashboard shows Idle with the right start | BLOCKED |
 | Mouse move, click, wheel and key press each end idle | BLOCKED |
 | Hold a key for longer than the threshold: stays Active | BLOCKED |
-| Lock (Win+L) before the threshold: Idle from the lock; unlock: Active from the unlock | BLOCKED |
+| Lock (Win+L) right after typing: On break from the lock, no Idle (Q8); unlock: Active from the unlock | BLOCKED |
 | UAC prompt / Ctrl+Alt+Del: Idle, no capture | BLOCKED |
 | Sleep and wake: a gap, no idle or active time across it | BLOCKED |
 | Fast user switch / RDP disconnect: nothing recorded | BLOCKED |

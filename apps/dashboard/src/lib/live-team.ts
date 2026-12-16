@@ -73,7 +73,7 @@ export function describeMember(row: MemberRow, extras: MemberExtras, now: number
 
   const [state, statusLine]: [MemberState, string] = open
     ? openBreak
-      ? ["ON_BREAK", `On break since ${clockTime(openBreak.startedAt, tz)}`]
+      ? ["ON_BREAK", `On break since ${clockTime(openBreak.startedAt, tz)}${openBreak.cause === "SCREEN_LOCK" ? " (screen lock)" : ""}`]
       : seenMs > STALE_DEVICE_MS
         ? ["OFFLINE", `Clocked in ${clockTime(open.clockInAt, tz)}, no contact from the desktop app`]
         : ["WORKING", `Working since ${clockTime(open.clockInAt, tz)}`]

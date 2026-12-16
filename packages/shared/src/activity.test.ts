@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activitySyncSchema, activityQuerySchema, DEFAULT_MONITORING_SETTINGS, monitoringSettingsSchema, noticeSchema, summarizeActivity } from "../dist/index.js";
+import { activitySyncSchema, activityQuerySchema, COLLECTED_DATA, DEFAULT_MONITORING_SETTINGS, monitoringSettingsSchema, noticeSchema, summarizeActivity } from "../dist/index.js";
 
 const M = 60_000;
 const iv = (kind: "ACTIVE" | "IDLE", start: string, end: string, app?: [string, string]) => ({
@@ -73,4 +73,11 @@ test("notice validation: safe version ids, 1-20 points", () => {
   assert.equal(noticeSchema.safeParse({ ...ok, version: "v 2" }).success, false);
   assert.equal(noticeSchema.safeParse({ ...ok, points: [] }).success, false);
   assert.equal(noticeSchema.safeParse({ ...ok, points: Array(21).fill("x") }).success, false);
+});
+
+test("what employees are told: idle only when the screen locks by itself; locking it yourself is a break (Q8)", () => {
+  const told = COLLECTED_DATA.collected.filter((l) => /lock/i.test(l));
+  assert.equal(told.length, 2);
+  assert.match(told[0]!, /^Idle time: .*locked by itself$/);
+  assert.match(told[1]!, /^Locking the screen yourself: recorded as a break/);
 });

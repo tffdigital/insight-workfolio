@@ -4,9 +4,9 @@
 import type { AttendanceSession, EmployeeRef } from "./api.js";
 import { attendanceTotals } from "./attendance.js";
 import type { SessionSource } from "./timesheet.js";
-import { localDate, zonedIso } from "./timesheet.js";
+import { localDate, screenLockOnly, zonedIso } from "./timesheet.js";
 
-export const TIMESHEET_CSV_FORMAT = "timesheet-csv-draft-1";
+export const TIMESHEET_CSV_FORMAT = "timesheet-csv-draft-2"; // draft-2: "Screen-lock break minutes" appended last
 
 /** Recorded activity of one shift (sums of the stored intervals linked to it). */
 export interface ShiftActivity {
@@ -20,7 +20,7 @@ const minutes = (ms: number | null) => (ms === null ? null : Math.floor(Math.max
 export type Cell = string | number | null;
 export const EXPORT_FORMATS = ["csv", "xlsx"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
-interface Ctx { employee: EmployeeRef; s: AttendanceSession; a: ShiftActivity; breakMs: number | null; workedMs: number | null }
+interface Ctx { employee: EmployeeRef; s: AttendanceSession; a: ShiftActivity; breakMs: number | null; workedMs: number | null; lockBreakMs: number | null }
 
 /**
  * One row per shift whose clock-in falls on a local date in the range. "Recorded" columns are stored
@@ -51,6 +51,8 @@ export const TIMESHEET_CSV_COLUMNS: { header: string; kind: "recorded" | "calcul
   { header: "No activity record minutes", kind: "calculated", type: "number", width: 26, value: (c) => (c.workedMs === null ? null : minutes(c.workedMs - c.a.activeMs - c.a.idleMs)) },
   { header: "Corrected", kind: "recorded", type: "text", width: 10, value: (c) => (c.s.corrected ? "Yes" : "No") },
   { header: "Clock-in source", kind: "recorded", type: "text", width: 32, value: (c) => SOURCE[c.s.clockInSource] },
+  // Appended last so existing column positions never move. Part of "Break minutes", not in addition to it.
+  { header: "Screen-lock break minutes", kind: "calculated", type: "number", width: 24, value: (c) => minutes(c.lockBreakMs) },
 ];
 
 /**
@@ -75,7 +77,8 @@ export function timesheetRows(employee: EmployeeRef, sessions: AttendanceSession
       const closed = !!s.clockOutAt && s.breaks.every((b) => b.endedAt);
       // Same arithmetic as the timesheet (attendanceTotals), only for fully closed shifts.
       const t = closed ? attendanceTotals({ start: s.clockInAt, end: s.clockOutAt }, s.breaks.map((b) => ({ start: b.startedAt, end: b.endedAt }))) : null;
-      const c: Ctx = { employee, s, a: activity.get(s.id) ?? { activeMs: 0, idleMs: 0 }, breakMs: t?.breakMs ?? null, workedMs: t?.netMs ?? null };
+      const lock = closed ? attendanceTotals({ start: s.clockInAt, end: s.clockOutAt }, screenLockOnly(s).breaks.map((b) => ({ start: b.startedAt, end: b.endedAt }))) : null;
+      const c: Ctx = { employee, s, a: activity.get(s.id) ?? { activeMs: 0, idleMs: 0 }, breakMs: t?.breakMs ?? null, workedMs: t?.netMs ?? null, lockBreakMs: lock?.breakMs ?? null };
       return TIMESHEET_CSV_COLUMNS.map((col) => col.value(c));
     });
 }
@@ -103,14 +106,15 @@ export function timesheetSummary(rows: readonly Cell[][]): { label: string; valu
     total("Active minutes", "All shifts, recorded activity"),
     total("Idle minutes", "All shifts, recorded activity"),
     total("No activity record minutes", "Completed shifts with every break ended"),
+    total("Screen-lock break minutes", "Part of the break minutes above (breaks started by the employee locking the screen), not extra"),
   ];
 }
 
-/** "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx": safe characters only (no dots in the code part). */
+/** "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx": safe characters only (no dots in the code part). */
 export const timesheetFilename = (employeeCode: string, from: string, to: string, format: ExportFormat = "csv") =>
-  `workfolio-timesheet-draft1_${employeeCode.replace(/[^\w-]+/g, "_").slice(0, 40) || "employee"}_${from}_${to}.${format}`;
-/** Organisation-wide export: "workfolio-timesheets-draft1_all_2026-10-01_2026-10-31.csv". */
-export const orgTimesheetFilename = (from: string, to: string, format: ExportFormat = "csv") => `workfolio-timesheets-draft1_all_${from}_${to}.${format}`;
+  `workfolio-timesheet-draft2_${employeeCode.replace(/[^\w-]+/g, "_").slice(0, 40) || "employee"}_${from}_${to}.${format}`;
+/** Organisation-wide export: "workfolio-timesheets-draft2_all_2026-10-01_2026-10-31.csv". */
+export const orgTimesheetFilename = (from: string, to: string, format: ExportFormat = "csv") => `workfolio-timesheets-draft2_all_${from}_${to}.${format}`;
 export const timesheetCsvFilename = (employeeCode: string, from: string, to: string) => timesheetFilename(employeeCode, from, to, "csv");
 
 export const EXPORT_CONTENT_TYPES: Record<ExportFormat, string> = {

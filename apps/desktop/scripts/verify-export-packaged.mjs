@@ -162,9 +162,9 @@ if ((await Promise.race([exited, timeout])) === "timeout") {
 }
 
 // ---- What the app did and what landed in Downloads ---------------------------------------------------
-const csvName = `workfolio-timesheet-draft1_PKG-1_${from}_${to}.csv`;
-const xlsxName = `workfolio-timesheet-draft1_PKG-1_${from}_${to}.xlsx`;
-const dupName = `workfolio-timesheet-draft1_PKG-1_${from}_${to} (1).csv`;
+const csvName = `workfolio-timesheet-draft2_PKG-1_${from}_${to}.csv`;
+const xlsxName = `workfolio-timesheet-draft2_PKG-1_${from}_${to}.xlsx`;
+const dupName = `workfolio-timesheet-draft2_PKG-1_${from}_${to} (1).csv`;
 const fresh = readdirSync(DOWNLOADS).filter((f) => !before.has(f) && statSync(join(DOWNLOADS, f)).mtimeMs >= started);
 console.log(`  new in ~/Downloads: ${fresh.join(", ") || "nothing"}`);
 if (result) {

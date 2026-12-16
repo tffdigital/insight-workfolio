@@ -221,7 +221,7 @@ try {
   check("export: range defaults to the week shown", /^\d{4}-\d{2}-\d{2}$/.test(wkFrom) && wkFrom <= wkTo, `${wkFrom}..${wkTo}`);
   check("export: labelled as a draft format, not approved for payroll", (await js(`document.querySelector('#export').textContent`)).includes("not yet approved for payroll or accounting"));
   const ex = await exportRun(wkFrom, wkTo);
-  const fileName = `workfolio-timesheet-draft1_MY-1_${wkFrom}_${wkTo}.csv`;
+  const fileName = `workfolio-timesheet-draft2_MY-1_${wkFrom}_${wkTo}.csv`;
   const file = await downloaded(fileName);
   check("export: downloaded with a meaningful file name; status says so", !!file && ex.status.startsWith(`Downloaded ${fileName} (1 shift(s)) to your Downloads folder`), ex.status || ex.error);
   const csvText = file ? file.toString("utf8") : "";
@@ -230,7 +230,7 @@ try {
   check("export: recorded activity of the open shift (40 active, 10 idle), no-record left empty", csvRows[1]?.[11] === "40" && csvRows[1]?.[12] === "10" && csvRows[1]?.[13] === "", csvRows[1]?.slice(11).join("|"));
   // Excel: the same rows in a real workbook (read back with Python openpyxl when installed).
   const xs = await exportRun(wkFrom, wkTo, "xlsx");
-  const xlsxName = `workfolio-timesheet-draft1_MY-1_${wkFrom}_${wkTo}.xlsx`;
+  const xlsxName = `workfolio-timesheet-draft2_MY-1_${wkFrom}_${wkTo}.xlsx`;
   const xlsxFile = await downloaded(xlsxName);
   check("export (xlsx): button names the type; downloaded .xlsx is a ZIP workbook; status says so", (await js(`document.querySelector('#export-submit').textContent`)) === "Download Excel file" && xlsxFile?.subarray(0, 2).toString() === "PK" && xs.status.startsWith(`Downloaded ${xlsxName} (1 shift(s))`), xs.status || xs.error);
   if (spawnSync("python3", ["-I", "-c", "import openpyxl"]).status === 0 && xlsxFile) {
@@ -259,7 +259,7 @@ try {
   const big = await exportRun("2026-01-01", "2026-04-03");
   check("export: more than 92 days refused", /92 days/.test(big.error), big.error);
   const none = await exportRun("2025-01-06", "2025-01-12");
-  check("export: empty range says no shifts (headers-only file)", none.status.startsWith("No shifts between") && !!(await downloaded("workfolio-timesheet-draft1_MY-1_2025-01-06_2025-01-12.csv")), none.status);
+  check("export: empty range says no shifts (headers-only file)", none.status.startsWith("No shifts between") && !!(await downloaded("workfolio-timesheet-draft2_MY-1_2025-01-06_2025-01-12.csv")), none.status);
   await js(`(() => { const f = document.querySelector('#export-form'); f.from.value = ${JSON.stringify(wkFrom)}; f.to.value = ${JSON.stringify(wkTo)}; f.from.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   check("export: changing the dates clears the previous result", (await js(`document.querySelector('#export-status').textContent`)) === "" && (await js(`document.querySelector('#export-error').hidden`)));
   await js(`document.querySelector('#week-prev').click()`);

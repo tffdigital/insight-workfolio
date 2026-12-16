@@ -21,6 +21,8 @@ export interface QueuedEvent {
   occurredAt: string;
   status?: "PENDING" | "REJECTED";
   reason?: string | null;
+  /** BREAK_START only: SCREEN_LOCK when a hand screen lock started the break (absent = manual). */
+  cause?: "SCREEN_LOCK" | null;
 }
 
 /** Anything queued locally: PENDING until uploaded (then removed) or REJECTED (kept, visible). */
@@ -210,7 +212,7 @@ export function project(current: AttendanceCurrent | null, queued: QueuedEvent[]
     unsynced++;
     state = next;
     if (e.type === "CLOCK_IN") session = { id: e.id, clockInAt: e.occurredAt, clockOutAt: null, status: "OPEN", breaks: [], corrected: false, clockInSource: "ONLINE" };
-    else if (e.type === "BREAK_START") session!.breaks.push({ id: e.id, startedAt: e.occurredAt, endedAt: null });
+    else if (e.type === "BREAK_START") session!.breaks.push({ id: e.id, startedAt: e.occurredAt, endedAt: null, cause: e.cause ?? null });
     else if (e.type === "BREAK_END") session!.breaks.at(-1)!.endedAt = e.occurredAt;
     else session = { ...session!, clockOutAt: e.occurredAt, status: "CLOSED" };
   }

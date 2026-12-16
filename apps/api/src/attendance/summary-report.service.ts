@@ -71,7 +71,7 @@ export class SummaryReportService {
       for (const [j, row] of (await this.rows(part, q, now)).entries()) {
         const at = i * EMPLOYEES_PER_PASS + j;
         if (at >= start && at < start + q.pageSize) items.push(row);
-        figures.push({ workedDays: row.workedDays, workedMinutes: row.workedMinutes, breakMinutes: row.breakMinutes, activeMinutes: row.activeMinutes, idleMinutes: row.idleMinutes });
+        figures.push({ workedDays: row.workedDays, workedMinutes: row.workedMinutes, breakMinutes: row.breakMinutes, screenLockBreakMinutes: row.screenLockBreakMinutes, activeMinutes: row.activeMinutes, idleMinutes: row.idleMinutes });
       }
     }
     return { from: q.from, to: q.to, items, total: employees.length, page: q.page, pageSize: q.pageSize, totals: summaryReportTotals(figures) };

@@ -33,7 +33,7 @@ Use a test Mac or a separate macOS user account, a throwaway or test API, and a 
 | 16 | Each input type ends idle | A1, A5 | While idle: move mouse; next time trackpad; next time a key | Each ends idle at the input | verify-native step 2 (one input only) | NOT RUN |
 | 17 | Held key | A2 | While idle, hold one key down for 20 s without other input | Record whether idle ends and whether the counter keeps resetting while held (HID behaviour) | none | NOT RUN |
 | 18 | Software input is not activity | A1 | Run a software mouse jiggler (posts CGEvents) for > threshold | Stays IDLE (HID-only source) | none | NOT RUN |
-| 19 | Lock = IDLE | A8, A19 | Before the threshold, lock (Ctrl+Cmd+Q) for 60 s; unlock with password | IDLE from the lock to the unlock; ACTIVE resumes at the unlock, not at the password typing; live state IDLE while locked | verify-native step 3: its check expects NO idle while locked and will FAIL against this build (inventory G1) | NOT RUN |
+| 19 | Hand lock = BREAK (Q8, from PR #14; IDLE before) | A8, A19 | Right after typing, lock (Ctrl+Cmd+Q) for 60 s; unlock with password | On break from the lock to the unlock, no IDLE and no ACTIVE in it; ACTIVE resumes at the unlock, not at the password typing | verify-native step 3: expects On break while locked and Clocked in after the unlock | NOT RUN |
 | 20 | Touch ID / Apple Watch unlock | A8 | Lock, then unlock without typing | ACTIVE only from the unlock | none | NOT RUN |
 | 21 | Sleep/wake | A9 | Apple menu › Sleep (or lid) ≥ 60 s; wake and unlock | Nothing recorded while asleep; gap notice shown; lock screen after wake counted IDLE | verify-native step 4 (gap and no intervals; not the post-wake IDLE) | NOT RUN |
 | 22 | Display sleep without lock | A10, S10 | Turn off "require password"; sleep the display only (`pmset displaysleepnow`, run by the person) for 2 min | Activity: idle after threshold, no gap; screenshots: "Not taken: the display was asleep" | none | NOT RUN |
@@ -41,7 +41,7 @@ Use a test Mac or a separate macOS user account, a throwaway or test API, and a 
 | 24 | Automatic foreground switch while idle | A5 | Hands off; another app comes to the front by itself | No active time for that app; idle from the last input | verify-native `--only=autoswitch` | NOT RUN |
 | 25 | Clock change | A12 | While clocked in, change the system time by 10 min and back | Interval closes; gap notice; no overlap or negative interval | none | NOT RUN |
 | 26 | Break and clock-out | A14, A15 | Start a break 2 min; end; clock out | Nothing recorded on break or after clock-out; uploads drain | verify-native steps 5-6 | NOT RUN |
-| 27 | Idle threshold display | A4 | Change the org idle threshold on the dashboard; wait 1 min | Card shows the new value and "or as soon as the screen is locked" | none | NOT RUN |
+| 27 | Idle threshold display | A4 | Change the org idle threshold on the dashboard; wait 1 min | Card shows the new value and "or when the screen locks by itself", and that locking it yourself starts a break | none | NOT RUN |
 | 28 | Live state on the dashboard | A19 | Watch the dashboard live view through ACTIVE → idle → lock → sleep → quit | ACTIVE, IDLE (since last input), IDLE (since lock), UNOBSERVED/none, UNKNOWN within 3 min of quit | none | NOT RUN |
 | 29 | Crash recovery | L18 | While clocked in, `kill -9` the app; reopen | "The app closed unexpectedly…" notice; intervals kept up to the last checkpoint; no time while not running | none | NOT RUN |
 
