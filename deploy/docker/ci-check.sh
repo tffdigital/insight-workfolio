@@ -77,6 +77,16 @@ ONEDRIVE_CLIENT_SECRET=placeholder
 ONEDRIVE_REDIRECT_URI=$API_ORIGIN/api/v1/storage/onedrive/oauth/callback
 ONEDRIVE_TOKEN_KEY=$tokenkey
 ONEDRIVE_ACCOUNT_EMAIL=placeholder@example.com
+WORKWEEK_START_DAY=7
+SCHEDULED_HOURS_PER_DAY=9.5
+OFFLINE_MAX_AGE_DAYS=3
+ACTIVITY_SAMPLE_SECONDS=20
+IDLE_THRESHOLD_SECONDS=420
+MAIL_GRAPH_TENANT_ID=mail-tenant
+MAIL_GRAPH_CLIENT_ID=mail-client
+MAIL_GRAPH_CLIENT_SECRET=mail-placeholder
+TIMELAPSE_TTL_HOURS=12
+REPORT_SCHEDULER_SECONDS=600
 ENV
 migrate() { dc run --rm --no-deps -T "$@" migrate 2>&1; }
 
@@ -110,6 +120,12 @@ gate -e ONEDRIVE_CLIENT_SECRET=; [ "$rc" = 1 ] && grep -q '^Migration failed: In
 gate -e ONEDRIVE_CLIENT_SECRET=CHANGE_ME -e ONEDRIVE_TENANT_ID=CHANGE_ME; [ "$rc" = 1 ] \
   && grep -q '^REFUSED: still the template placeholder CHANGE_ME: ONEDRIVE_\(CLIENT_SECRET\|TENANT_ID\) ONEDRIVE_' <<< "$out" \
   && ok "a leftover CHANGE_ME stops the deploy, naming the variables" || bad "CHANGE_ME: rc=$rc $out"
+# The value is never printed, only the name. (A trailing or leading space survives when variables arrive as environment.)
+for value in 'CHANGE_ME ' ' CHANGE_ME' $'\tCHANGE_ME' 'change_me' 'https://CHANGE_ME/x' 'secretpart-CHANGE_ME' $'secretpart\nCHANGE_ME'; do
+  gate -e ONEDRIVE_CLIENT_SECRET="$value"; [ "$rc" = 1 ] && grep -q '^REFUSED: still the template placeholder CHANGE_ME: ONEDRIVE_CLIENT_SECRET $' <<< "$out" \
+    && ! grep -q 'secretpart\|PENDING' <<< "$out" || bad "placeholder $(printf %q "$value"): rc=$rc $out"
+done
+ok "CHANGE_ME is caught anywhere in a value, with spaces, in lower case and on a second line; only the name is printed"
 for name in InsightWorkfolio insightworkfolio; do
   gate -e ONEDRIVE_ROOT_FOLDER="$name"; [ "$rc" = 1 ] && grep -q '^REFUSED: ONEDRIVE_ROOT_FOLDER' <<< "$out" && ok "production OneDrive folder '$name' is refused" || bad "rc=$rc $out"
 done
@@ -170,6 +186,21 @@ for s in api dashboard; do
 done
 eq "running API uses its own OneDrive folder" "$(dc exec -T api printenv ONEDRIVE_ROOT_FOLDER)" "InsightWorkfolio-Docker"
 
+echo "-- attendance, monitoring and mail settings in the running api (none of these is the API's default)"
+policy=$(dc exec -T api node --input-type=module -e "
+import 'reflect-metadata';
+import { buildTimesheet } from '@workfolio/shared';
+import { policyProvider } from './dist/common/policy.js';
+import { validateEnv } from './dist/config/env.js';
+const env = validateEnv(process.env), policy = policyProvider.useFactory({ get: (k) => env[k] });
+const day = [{ id: 'a', clockInAt: '2026-03-01T09:00:00.000Z', clockOutAt: '2026-03-01T20:00:00.000Z', breaks: [{ startedAt: '2026-03-01T13:00:00.000Z', endedAt: '2026-03-01T14:00:00.000Z' }] }];
+const t = buildTimesheet(day, { from: '2026-03-01', to: '2026-03-01', timeZone: 'UTC', policy });
+console.log(JSON.stringify([policy.weekStartsOn, policy.scheduledDailyMinutes, policy.maxOfflineAgeDays, env.ACTIVITY_SAMPLE_SECONDS, env.IDLE_THRESHOLD_SECONDS,
+  env.MAIL_GRAPH_TENANT_ID, env.MAIL_GRAPH_CLIENT_ID, env.MAIL_GRAPH_CLIENT_SECRET, env.TIMELAPSE_TTL_HOURS, env.REPORT_SCHEDULER_SECONDS, t.totals.overtimeMs / 60000, t.weeks[0].weekStart]));")
+# 11 h minus a 1 h break = 10 h net: 30 min over 9.5 h (the default 8 h would say 120). Sunday 1 March starts its week.
+eq "policy, monitoring, mail, and overtime calculated with them" "$policy" '[7,570,3,20,420,"mail-tenant","mail-client","mail-placeholder",12,600,30,"2026-03-01"]'
+gate -e INVITATION_MAIL_PROVIDER=graph -e MAIL_SENDER=mail@example.com; [ "$rc" = 0 ] && grep -q 'pending: 0' <<< "$out" && ok "INVITATION_MAIL_PROVIDER=graph can be configured" || bad "graph mail: rc=$rc $out"
+
 echo "== 4b. dashboard to API, cross-origin over https, as a browser sees it"
 for _ in $(seq 1 30); do [ "$(tls -o /dev/null -w '%{http_code}' "$API_ORIGIN/api/v1/health")" = 200 ] && break; sleep 1; done
 eq "API through the TLS proxy reports this commit" "$(tls "$API_ORIGIN/api/v1/health" | jq -r .commit)" "$commit"
@@ -221,22 +252,90 @@ all=$(dc logs --no-color 2>&1)
 for secret in "$jwt" "$tokenkey"; do grep -qF -- "$secret" <<< "$all" && bad "a secret value appears in the logs"; done
 ok "no secret value appears in any container log"
 
-echo "== 5b. backup and restore, exactly as in the guide (section 14)"
-# sql <container> <file> <statement>: the API image's own SQLite driver; prints the first column of the first row.
-sql() { docker exec "$1" node --input-type=module -e "import { createDatabase } from '@workfolio/database';
-const r = await createDatabase({ url: 'file:$2' }).execute(process.argv[1]); console.log(r.rows[0]?.[0] ?? '')" "$3"; }
-db=/var/lib/workfolio/db/workfolio.db
-api=$(dc ps -q api)
-docker exec "$api" mkdir -p /var/lib/workfolio/backups
-sql "$api" "$db" "VACUUM INTO '/var/lib/workfolio/backups/ci.db'" > /dev/null
-eq "online backup (VACUUM INTO) is a complete database" "$(sql "$api" /var/lib/workfolio/backups/ci.db 'PRAGMA integrity_check')" ok
-users=$(sql "$api" "$db" 'SELECT count(*) FROM users')
-dc stop api dashboard > /dev/null 2>&1
-docker run --rm --network none -v insight-workfolio-ci-check:/var/lib/workfolio --entrypoint /bin/sh "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" \
-  -c 'cd /var/lib/workfolio/db && rm -f workfolio.db-wal workfolio.db-shm && cp ../backups/ci.db workfolio.db'
-dc up -d --no-build
+echo "== 5b. backup and restore: the marked blocks of the guide (section 14), run as they are on this throwaway volume"
+guide=docs/deployment-hostinger-docker.md
+export V=insight-workfolio-ci-check IMG="ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" B=first.db
+block() { sed -n "/^<!-- ci:$1 -->\$/,/^<!-- \/ci -->\$/p" "$guide" | sed '/^<!--/d; /^```/d'; }
+work=$(mktemp -d)
+# run <block>: in its own shell and an empty folder, as an operator would. Sets rc and out.
+run() { local text; text=$(block "$1"); [ -n "$text" ] || bad "the guide has no block ci:$1"; rc=0; out=$(cd "$work" && bash -c "$text" 2>&1) || rc=$?; }
+# sql <file in the volume> <statement>: the image's own SQLite driver in a one-off container; first column of the first row.
+sql() { docker run --rm --network none -v "$V:/var/lib/workfolio" --entrypoint node "$IMG" --input-type=module -e "import { createDatabase } from '@workfolio/database';
+const r = await createDatabase({ url: 'file:/var/lib/workfolio/$1' }).execute(process.argv[1]); console.log(r.rows[0]?.[0] ?? '')" "$2"; }
+live=db/workfolio.db
+last=$(sql "$live" 'SELECT max(id) FROM schema_migrations') users=$(sql "$live" 'SELECT count(*) FROM users')
+[ "$users" -ge 1 ] || bad "no users to back up"
+
+run backup; [ "$rc" = 0 ] && grep -qx 'BACKUP OK backups/first.db' <<< "$out" && ok "backup while the api runs" || bad "backup: rc=$rc $out"
+run verify; [ "$rc" = 0 ] && grep -qx "VERIFIED backups/first.db: last migration $last, users $users" <<< "$out" && ok "verify: $(head -1 <<< "$out")" || bad "verify: rc=$rc $out"
+sum=$(sed -n 's/^sha256 //p' <<< "$out")
+run backup; [ "$rc" != 0 ] && grep -q 'already exists' <<< "$out" && ok "an existing backup is never overwritten" || bad "overwrite: rc=$rc $out"
+run copy-out; [ "$rc" = 0 ] && [ "${out%% *}" = "$sum" ] && ok "the copy taken off the volume has the same checksum" || bad "copy-out: rc=$rc $out"
+V=insight-workfolio-no-such-volume run backup; [ "$rc" != 0 ] && ! docker volume inspect insight-workfolio-no-such-volume > /dev/null 2>&1 \
+  && ok "a wrong volume name fails and creates no volume" || bad "wrong volume: rc=$rc $out"
+
+echo "-- after a refused deploy: no api container, and the backup still works"
+rc=0; ONEDRIVE_REDIRECT_URI="$API_ORIGIN/CHANGE_ME" dc up -d --no-build > /dev/null 2>&1 || rc=$?
+eq "refused deploy; api containers left" "$([ "$rc" != 0 ] && echo refused) $(dc ps -q api | wc -l | tr -d ' ')" "refused 0"
+export B=second.db
+run backup; [ "$rc" = 0 ] && ok "backup without an api container" || bad "backup: rc=$rc $out"
+run verify; [ "$rc" = 0 ] && ok "$(head -1 <<< "$out")" || bad "verify: rc=$rc $out"
+dc down > /dev/null 2>&1
+
+echo "-- restore with every container gone; data written after the backup disappears, the old database is kept"
+sql "$live" "INSERT INTO users (id, email, role) VALUES ('00000000-0000-4000-8000-000000000001', 'after-backup@example.com', 'EMPLOYEE')" > /dev/null
+eq "one user added after the backup" "$(sql "$live" 'SELECT count(*) FROM users')" "$((users + 1))"
+run stop; [ "$rc" = 0 ] && [ -z "$out" ] && ok "stop step with nothing running" || bad "stop: rc=$rc $out"
+run restore; [ "$rc" = 0 ] && grep -q '^RESTORED backups/second.db; the previous database is in backups/pre-restore-' <<< "$out" && ok "$out" || bad "restore: rc=$rc $out"
+eq "users after the restore; journal mode" "$(sql "$live" 'SELECT count(*) FROM users') $(sql "$live" 'PRAGMA journal_mode')" "$users wal"
+aside=${out##* }
+eq "the replaced database is kept, with the later user" "$(sql "$aside/workfolio.db" 'SELECT count(*) FROM users')" "$((users + 1))"
+dc up -d --no-build > /dev/null 2>&1 || bad "deploy after the restore"
+wait_healthy api; wait_healthy dashboard
+ok "a deploy brings the whole stack back on the restored database"
+
+echo "-- restore while the stack runs"
+run restore; [ "$rc" != 0 ] && grep -q 'RESTORE NOT DONE' <<< "$out" && ok "refused while a container still uses the volume" || bad "restore while running: rc=$rc $out"
+run stop; [ "$rc" = 0 ] && [ -z "$(docker ps -q --filter "volume=$V")" ] && ok "stop step stops the api" || bad "stop: rc=$rc $out"
+printf 'not a database, but long enough to be read as a broken SQLite header.%.0s' {1..40} > "$work/damaged.db"
+head -c 60000 "$work/first.db" > "$work/truncated.db"; : > "$work/empty.db"
+for f in damaged truncated empty; do
+  export B=$f.db
+  run copy-in; [ "$rc" = 0 ] || bad "copy-in $f: $out"
+  run verify; [ "$rc" != 0 ] && grep -q '^NOT USABLE' <<< "$out" || bad "verify accepted a $f backup: $out"
+  run restore; [ "$rc" != 0 ] && grep -q 'RESTORE FAILED, database not touched' <<< "$out" || bad "restored a $f backup: $out"
+done
+eq "damaged, truncated and empty backups are refused and the database is untouched" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
+
+echo "-- an older backup: the deploy refuses until it is approved, and only a start without migrate crash-loops"
+# Every migration of this build except the last, recorded as the real runner records them.
+docker run --rm --network none -v "$V:/var/lib/workfolio" --entrypoint node "$IMG" --input-type=module -e "
+import { createHash } from 'node:crypto';
+import { createDatabase, MIGRATIONS } from '@workfolio/database';
+const db = createDatabase({ url: 'file:/var/lib/workfolio/backups/older.db' });
+await db.execute(\"CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT 'x', checksum TEXT) STRICT\");
+for (const m of MIGRATIONS.slice(0, -1)) await db.batch([...m.statements, { sql: 'INSERT INTO schema_migrations (id, checksum) VALUES (?, ?)', args: [m.id, createHash('sha256').update(JSON.stringify(m.statements)).digest('hex')] }], 'write');"
+export B=older.db
+run restore; [ "$rc" = 0 ] && ok "$out" || bad "restore older: rc=$rc $out"
+docker start "$(dc ps -aq api)" > /dev/null
+for _ in $(seq 1 30); do n=$(docker inspect -f '{{.RestartCount}}' "$(dc ps -aq api)"); [ "$n" -ge 2 ] && break; sleep 2; done
+[ "$n" -ge 2 ] && grep -q 'pending migration(s)' <<< "$(dc logs --no-color --tail 60 api 2>&1)" && ok "docker start skips migrate: the api refuses the database and crash-loops (restarted $n times), as the guide warns" || bad "restarts: $n"
+run stop; [ "$rc" = 0 ] || bad "stop: $out"
+rc=0; dc up -d --no-build > /dev/null 2>&1 || rc=$?
+eq "deploy without approval: refused, exit code of migrate, api containers running" "$([ "$rc" != 0 ] && echo refused) $(docker inspect -f '{{.State.ExitCode}}' "$(dc ps -aq migrate)") $(dc ps -q --status running api | wc -l | tr -d ' ')" "refused 3 0"
+WORKFOLIO_MIGRATE_COMMIT=$commit dc up -d --no-build > /dev/null 2>&1 || bad "approved deploy on the older database"
 wait_healthy api
-eq "restored database serves the same users ($users)" "$(sql "$(dc ps -q api)" "$db" 'SELECT count(*) FROM users')" "$users"
+grep -q "^APPLIED  $last" <<< "$(dc logs --no-color --no-log-prefix migrate)" && eq "approved deploy applies only the missing migration" "$(dc logs --no-color --no-log-prefix migrate | grep -c '^APPLIED')" 1 || bad "approved deploy"
+
+echo "-- back to the copy that left the volume, into the same stack"
+export B=returned.db; cp "$work/first.db" "$work/returned.db"
+run copy-in; [ "$rc" = 0 ] || bad "copy-in: $out"
+run verify; grep -qx "sha256 $sum" <<< "$out" && ok "the copy brought back has the original checksum" || bad "copy-in checksum: $out"
+run stop; run restore; [ "$rc" = 0 ] || bad "restore: $out"
+dc up -d --no-build > /dev/null 2>&1 || bad "deploy after the last restore"
+wait_healthy api
+eq "users" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
+rm -rf "$work"; unset V IMG B
 
 echo "== 6. local development overlay (deploy/docker/compose.local.yaml) with the same images"
 dc down -v > /dev/null 2>&1

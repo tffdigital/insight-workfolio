@@ -4,8 +4,10 @@ Guide: docs/deployment-hostinger-docker.md, section 7. PLACEHOLDERS ONLY: never 
 
 How to use
 - Copy the lines between the two "8<" markers into the project's "Environment variables" box, one KEY=value
-  per line, then replace every CHANGE_ME. A leftover CHANGE_ME stops the deploy (migrate names the variable).
+  per line, then replace every CHANGE_ME. CHANGE_ME anywhere in a value stops the deploy (migrate names the variable).
 - Leave out a line rather than leaving its value empty. Empty values are refused or ignored.
+- Hostinger accepts at most 8192 characters for all variables together.
+- Avoid values with a $ sign: Compose may read what follows as a variable name and cut the value short.
 - Generate fresh secrets for staging. Never copy production's JWT_SECRET, ONEDRIVE_TOKEN_KEY, Entra client secret
   or OneDrive folder. A shared JWT_SECRET would let tokens from one stack sign in to the other.
     JWT_SECRET:          node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
@@ -38,6 +40,16 @@ Add only when needed (one line each; the value shown is the default that applies
     DASHBOARD_HOST_PORT=3100
     DOCKER_NETWORK_SUBNET=172.31.252.0/24
     DOCKER_NETWORK_GATEWAY=172.31.252.1
+- Attendance and monitoring policy. Overtime is net time above SCHEDULED_HOURS_PER_DAY, so use production's values
+  when results must match. WORKWEEK_START_DAY: 1 = Monday ... 7 = Sunday.
+    WORKWEEK_START_DAY=1
+    SCHEDULED_HOURS_PER_DAY=8
+    OFFLINE_MAX_AGE_DAYS=7
+    ACTIVITY_SAMPLE_SECONDS=15
+    IDLE_THRESHOLD_SECONDS=300
+- Timelapse cache:
+    TIMELAPSE_TTL_HOURS=24
+    TIMELAPSE_MIN_FREE_MB=1024
 - Logging and limits:
     LOG_LEVEL=info
     API_RATE_LIMIT_PER_MINUTE=600
@@ -45,6 +57,11 @@ Add only when needed (one line each; the value shown is the default that applies
     REPORT_MAIL_PROVIDER=none
     INVITATION_MAIL_PROVIDER=none
     MAIL_SENDER=<mailbox; for graph-delegated it must equal ONEDRIVE_ACCOUNT_EMAIL>
+    REPORT_SCHEDULER_SECONDS=300
+  Only for INVITATION_MAIL_PROVIDER=graph:
+    MAIL_GRAPH_TENANT_ID=CHANGE_ME
+    MAIL_GRAPH_CLIENT_ID=CHANGE_ME
+    MAIL_GRAPH_CLIENT_SECRET=CHANGE_ME
 - Policy switches (only after HR/Legal approval, docs/website-usage.md):
     WEBSITE_TRACKING_APPROVED=false
     WEBSITE_RETENTION_APPROVED=false
@@ -55,12 +72,21 @@ Add only when needed (one line each; the value shown is the default that applies
     GRAPH_CLIENT_SECRET=CHANGE_ME
     GRAPH_DRIVE_ID=CHANGE_ME
     GRAPH_FOLDER=Workfolio Screenshots Docker
+    GRAPH_PERMANENT_DELETE=false
+    GRAPH_SITE_ID=<optional, only for verify:graph>
+  A certificate instead of GRAPH_CLIENT_SECRET (never both); the key file must be in the data volume:
+    GRAPH_CERT_KEY_PATH=/var/lib/workfolio/secrets/graph.key
+    GRAPH_CERT_THUMBPRINT=CHANGE_ME
   GRAPH_FOLDER_ID cannot be set in this stack, because it could name production's folder.
 - Google Drive (SCREENSHOT_STORAGE=google-drive, testing only):
     GOOGLE_OAUTH_CLIENT_ID=CHANGE_ME
     GOOGLE_OAUTH_CLIENT_SECRET=CHANGE_ME
     GOOGLE_OAUTH_REDIRECT_URI=https://workfolio.tffdigital.com/api/v1/storage/google-drive/oauth/callback
     GOOGLE_DRIVE_ACCOUNT_EMAIL=CHANGE_ME
+    GOOGLE_DRIVE_PERMANENT_DELETE=false
+- The API's backup-upload command (encrypted files only; KEEP_DAYS absent = never delete):
+    ONEDRIVE_BACKUP_FOLDER=db-backups
+    ONEDRIVE_BACKUP_KEEP_DAYS=<days>
 - Production cutover only, with separate written approval (guide, section 15):
     WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=false
 

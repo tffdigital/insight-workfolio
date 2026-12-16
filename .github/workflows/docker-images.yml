@@ -52,7 +52,7 @@ env:
   # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
   # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
   # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
-  # Unset: the staging API origin (docs/deployment-hostinger-docker.md, section 9).
+  # Unset: the staging API origin (docs/deployment-hostinger-docker.md, section 10).
   DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || 'https://workfolio.tffdigital.com' }}
   # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
   DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)

@@ -25,7 +25,7 @@ Every command below is marked **[read-only]** or **[changes state]**. Commands m
 How the stack is kept separate from production and locked down:
 - **Ports.** It binds only to loopback, on ports 4100 and 3100. Nothing listens on 80, 443, 3000 or 4000, and Traefik is not used.
 - **Storage.** It has its own external volume, its own OneDrive folder and its own secrets.
-- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has memory and PID limits, and logs go to json-file with rotation (5 × 10 MB).
+- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has a memory limit (`migrate` 512 MB, `api` 2 GB, `dashboard` 1.5 GB) and a PID limit (256), and logs go to json-file with rotation (5 × 10 MB).
 - **One API per database.** Never run this API and the systemd API against the same database file.
 
 The configuration lives in four files:
@@ -42,10 +42,10 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 - **Docker Manager installed** on the VPS: hPanel → VPS → Docker Manager. Hostinger's API reference says Docker Manager is "only available for VPS instances using Docker OS templates". **Never reinstall the VPS with a Docker template to get it: that erases production.** If hPanel offers only the template, stop and ask Hostinger.
 - Docker Compose **2.24 or newer** on the VPS. Check with `docker compose version` [read-only].
-- Free memory for the containers (api limit 2 GB, dashboard 1.5 GB). Check with `free -m` [read-only].
+- Free memory for the containers (limits: api 2 GB, dashboard 1.5 GB, and migrate 512 MB while it runs). Check with `free -m` [read-only].
 - Ports 4100 and 3100 free on loopback. Check with `ss -ltnp | grep -E ':(4100|3100)\b'` [read-only]. It should print nothing.
 - A green CI run on the commit you deploy, including the job "Docker images build and compose stack runs".
-- An Entra app registration for staging, or staging's redirect URI added to an existing one (§9).
+- An Entra app registration for staging, or staging's redirect URI added to an existing one (§10).
 
 ## 3. GitHub repository variable setup
 
@@ -106,7 +106,7 @@ To check [read-only]: `docker manifest inspect ghcr.io/tffdigital/insight-workfo
 
 **Do not use the plain repository URL.** Hostinger resolves it to `docker-compose.yaml` on the `master` branch, which this repository does not have. That is what caused "No Docker compose files found".
 
-**Pasting the YAML also works.** `compose.yaml` stays under Hostinger's 8,192-character `content` limit (CI checks it). However, a pasted file records no commit, so prefer the URL.
+**Pasting the YAML also works.** Hostinger's API limits both `content` (the compose file) and `environment` (all project variables together) to 8,192 characters each. CI checks `compose.yaml` and the template's paste block against that. However, a pasted file records no commit, so prefer the URL.
 
 **What CI tests, and what only the first real deploy proves.** CI renders and runs this exact file:
 - variables reach the containers both when delivered as the project `.env` and as process environment (whichever Docker Manager uses);
@@ -117,9 +117,11 @@ Hostinger documents neither its Compose version nor how it stores variables, so 
 
 ## 7. Complete environment-variable template
 
-Copy the block between the `8<` markers in **`docs/deployment/hostinger-environment-template.txt`** into the project's environment variables, then replace every `CHANGE_ME`. A `CHANGE_ME` left in place stops the deploy, and `migrate` names the variable. CI fails if the template and `compose.yaml` ever disagree.
+Copy the block between the `8<` markers in **`docs/deployment/hostinger-environment-template.txt`** into the project's environment variables, then replace every `CHANGE_ME`. `CHANGE_ME` anywhere in a value, in any letter case, stops the deploy, and `migrate` names the variable. CI fails if the template, `compose.yaml` and the API's own settings (`apps/api/src/config/env.ts`) ever disagree.
 
-**The contract.** Only the variables listed here reach the containers. A variable `compose.yaml` does not name is ignored.
+**The contract.** Only the variables listed here reach the containers: every setting the API supports, except those fixed or left out on purpose (below). A variable `compose.yaml` does not name is ignored.
+
+**A `$` in a value.** If Docker Manager stores the variables as a `.env` file, Compose treats `$name` as a variable and cuts the value short. The generated secrets never contain `$`. If a secret from Microsoft or Google does, create a new one.
 
 | Variable | Class | Purpose / rule |
 |---|---|---|
@@ -131,17 +133,27 @@ Copy the block between the `8<` markers in **`docs/deployment/hostinger-environm
 | `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_ACCOUNT_EMAIL` | storage: onedrive | All required with `onedrive`. Redirect: `https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback` |
 | `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_TOKEN_KEY` | storage: onedrive, **secret** | Generate `ONEDRIVE_TOKEN_KEY` with `openssl rand -base64 32`. Never reuse production's. |
 | `ONEDRIVE_ROOT_FOLDER` | safe default | Default `InsightWorkfolio-Docker`; the template uses `InsightWorkfolio-Staging`. Production's `InsightWorkfolio` is refused. |
+| `ONEDRIVE_BACKUP_FOLDER`, `ONEDRIVE_BACKUP_KEEP_DAYS` | optional | Only for the API's `backup-upload` command. Defaults: `db-backups` inside `ONEDRIVE_ROOT_FOLDER`, and never delete |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_DRIVE_ID` | storage: graph | All required with `graph` |
-| `GRAPH_CLIENT_SECRET` | storage: graph, **secret** | |
+| `GRAPH_CLIENT_SECRET` | storage: graph, **secret** | Exactly one credential: this, or the certificate below |
+| `GRAPH_CERT_KEY_PATH`, `GRAPH_CERT_THUMBPRINT` | storage: graph | Certificate instead of a secret. The key file must be in the volume, for example `/var/lib/workfolio/secrets/graph.key` |
+| `GRAPH_SITE_ID`, `GRAPH_PERMANENT_DELETE` | storage: graph, optional | API defaults: unset and `false` |
 | `GRAPH_FOLDER` | safe default | Default `Workfolio Screenshots Docker`. Production's `Workfolio Screenshots` is refused. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_DRIVE_ACCOUNT_EMAIL` | storage: google-drive | |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | storage: google-drive, **secret** | |
+| `GOOGLE_DRIVE_PERMANENT_DELETE` | storage: google-drive, optional | API default `false` |
+| `WORKWEEK_START_DAY`, `SCHEDULED_HOURS_PER_DAY`, `OFFLINE_MAX_AGE_DAYS` | attendance policy | API defaults 1 (Monday), 8 and 7. Net time above `SCHEDULED_HOURS_PER_DAY` is overtime, so **use production's values** if staging results must match, and at a cutover (§15). |
+| `ACTIVITY_SAMPLE_SECONDS`, `IDLE_THRESHOLD_SECONDS` | monitoring policy | API defaults 15 and 300. They apply until an admin saves monitoring settings in the dashboard. |
+| `TIMELAPSE_TTL_HOURS`, `TIMELAPSE_MIN_FREE_MB` | optional | API defaults 24 and 1024 |
 | `WORKFOLIO_MIGRATE_COMMIT` | migration-only | Approves migrations for **one** commit (§11 and §12). Any other value is ignored. |
 | `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE` | migration-only, default `false` | Production cutover only (§15) |
 | `API_HOST_PORT`, `DASHBOARD_HOST_PORT` | safe default | 4100 and 3100, always bound to 127.0.0.1 |
 | `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY` | safe default | `172.31.252.0/24` and `.1`. The API trusts only this gateway as its proxy. |
 | `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE` | optional | API defaults: `info` and 600 |
 | `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER` | optional | Mail is off by default (`none`) |
+| `MAIL_GRAPH_TENANT_ID`, `MAIL_GRAPH_CLIENT_ID` | mail: graph | Required, with the secret and `MAIL_SENDER`, for `INVITATION_MAIL_PROVIDER=graph` |
+| `MAIL_GRAPH_CLIENT_SECRET` | mail: graph, **secret** | |
+| `REPORT_SCHEDULER_SECONDS` | optional | API default 300; 0 turns the report scheduler off |
 | `WEBSITE_TRACKING_APPROVED`, `WEBSITE_RETENTION_APPROVED` | optional | `false` until HR/Legal approve |
 | `DESKTOP_UPDATER_PUBKEY` | optional | The updater **public** key |
 
@@ -151,7 +163,10 @@ Copy the block between the `8<` markers in **`docs/deployment/hostinger-environm
 - `ONEDRIVE_TOKEN_FILE` and `GOOGLE_DRIVE_TOKEN_FILE` under `/var/lib/workfolio/secrets/`;
 - `TIMELAPSE_DIR`.
 
-`DATABASE_AUTH_TOKEN` and `GRAPH_FOLDER_ID` deliberately cannot be passed, because either could point at production's data.
+**Left out on purpose:**
+- `GRAPH_FOLDER_ID`: it could name production's folder.
+- `DATABASE_AUTH_TOKEN`: only for a hosted database, and this stack always uses the file in its volume.
+- `SCREENSHOT_LOCAL_DIR`: only for local storage, which production mode refuses.
 
 **Failure behaviour.**
 - A missing required variable stops the deploy before anything starts, for example `required variable JWT_SECRET is missing a value: set JWT_SECRET …`.
@@ -186,7 +201,58 @@ Screenshots are stored in OneDrive or Graph, never on the VPS. The dashboard kee
 
 The last two delete the volume whenever no container uses it, for example while the stack is stopped.
 
-## 9. DNS configuration
+## 9. Migrations and rollback
+
+Migrations are entries in one file, **`packages/database/src/migrations.ts`**. There is no folder of migration files. To list what a new commit adds, run this in a clone that has both commits [read-only]:
+
+```bash
+git diff <deployed commit> <new commit> -- packages/database/src/migrations.ts | grep -E '^\+ +id: "'
+```
+
+Each line it prints is a migration that the deploy must approve (§12). No line means none.
+
+| Migration | What it changes | Where it is |
+|---|---|---|
+| `0037_shift_notifications` | Adds two tables (`shift_notification_settings`, with one row and every reminder off, and `shift_notifications`), three indexes and one trigger. No existing table or row changes. | On `main` |
+| `0039_break_cause` | Adds one nullable column, `break_sessions.cause`: `SCREEN_LOCK`, or empty for a break started by hand. Existing breaks stay as they are, with an empty cause. | Comes with PR #14. A commit without PR #14 does not contain it. |
+
+`0038` is reserved for Leave Management. A database that already has 0039 applies 0038 later, once.
+
+**Which backup covers what.** A database at `0036` gets 0037 and 0039 in one run, and one backup taken before that run covers both. A database already at `0037` needs a new backup before 0039. Otherwise a rollback would also lose what was written since 0037.
+
+**Why an old build stops working after a migration.** Every build refuses to start on a database that records a migration it does not know (`Database has migrations this build does not know (…); refusing to start`). That is deliberate, also when the migration only adds something. There are no down-migrations. **So after a migration, going back to old code always means going back to the old database.**
+
+### Rolling back this Docker stack
+
+| Situation | Action |
+|---|---|
+| Bad deploy, no migration applied | Redeploy the previous commit: change the URL and `WORKFOLIO_BUILD_COMMIT`. Published `sha-` tags are never overwritten. |
+| Bad deploy after a migration | (1) Restore the backup taken before the migration (§14, steps 1 to 3). (2) Deploy the previous commit, without `WORKFOLIO_MIGRATE_COMMIT`. **Do not start `api` between the two.** |
+| Remove the staging stack | Run `docker compose -p $P down` [changes state; **keeps the volume**] and remove the Caddy site blocks. Production was never touched. |
+
+**What is lost.** Everything written after the backup: attendance, breaks, leave, settings, users, and the records of screenshots taken since (their files stay in OneDrive without a record). Nothing merges the two databases. Back up right before migrating, in a quiet window, and decide about a rollback early.
+
+### Rolling back the systemd production
+
+For reference: nothing in this guide changes production. It applies there as well, because `main` already contains 0037. `deploy/README.md` has the scripts.
+
+**Where production is.** The production build `91d5e3f` ends at `0036_employee_shifts`. Its live database was not inspected for this guide, so check before any release [read-only]:
+
+```bash
+sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations;'
+```
+
+**Before migrating.** `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Load `/etc/workfolio/backup.env` in that shell beforehand, or this backup is unencrypted and stays only on the VPS. Check it with `deploy/scripts/verify-backup.sh`, and keep the file name: it is the only way back.
+
+**Going back**, in this order:
+1. As root: `deploy/scripts/restore-db.sh <backup taken before the migration>`. It keeps the current database in `pre-restore-<ts>/` and ends with exit 3 and the API stopped, because the current release sees pending migrations. That is expected here. Do **not** run `--migrate-only`.
+2. As `workfolio`: `deploy/scripts/deploy.sh --rollback`. If another release was deployed after the migration, this is refused, because the previous release is also newer than the restored database. Deploy the old commit by name instead: `deploy.sh <old commit>`.
+
+`deploy.sh --rollback` without step 1 is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving. After step 2 the "previous" release is the newer one, so a second `--rollback` is refused too. To go forward again, use `deploy.sh <ref> --migrate`.
+
+## 10. DNS and Caddy reverse proxy
+
+### DNS
 
 Owner action, in the `tffdigital.com` DNS zone. It needs approval, and nothing in this change does it.
 
@@ -197,7 +263,7 @@ Owner action, in the `tffdigital.com` DNS zone. It needs approval, and nothing i
 
 Two names keep the API and the web app on separate origins, which CI tests end to end in a real browser. Both are under `tffdigital.com`, so the browser treats them as the same site and credentialed requests work. Add `https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback` to the staging Entra app's redirect URIs.
 
-## 10. Caddy reverse proxy
+### Caddy
 
 **Documentation only. Do not apply it without approval.** The host Caddy is production infrastructure, and its config runs with `admin off`, so a change needs a restart.
 
@@ -259,30 +325,31 @@ The exact sequence:
    docker compose -p $P exec api node dist/cli/create-admin.js --email you@tffdigital.com --super-admin
    ```
    It prints a one-time setup link on `DASHBOARD_URL`, valid for 72 h.
-7. **After DNS and Caddy (§9, §10):** sign in, then connect OneDrive in Settings › Microsoft OneDrive, using the staging storage account. `/api/v1/ready` then returns 200.
+7. **After DNS and Caddy (§10):** sign in, then connect OneDrive in Settings › Microsoft OneDrive, using the staging storage account. `/api/v1/ready` then returns 200.
 
 **Why it is safe:**
 - An ordinary restart never migrates. `migrate` has `restart: "no"`, so Docker restarts, VPS reboots and `restart api` never run it.
 - A redeploy without approval only checks.
 - A stale approval names an old commit and is ignored.
-- A failed check or migration stops the deploy before `api` starts. The API never crash-loops on a pending migration.
+- A failed check or migration stops the deploy before `api` starts, so **a deploy** does not leave the API restarting on a pending migration.
+- **The API can still crash-loop if something starts it without `migrate`.** The tested example is `docker start` on the api container after the database was replaced by an older one. The API then refuses the database, exits, and `restart: unless-stopped` starts it again and again. `docker compose start api` ran `migrate` first and refused in our test, but that can differ between Compose versions, and Hostinger does not document what Docker Manager's *Start* does. Stop it and deploy instead (§13).
 - Re-running an approved migration is a no-op (`No pending migrations.`). The framework records each migration with a checksum and refuses edited or unknown ones.
 
 ## 12. Subsequent deployment / update procedure
 
 1. Merge to `main` and wait for CI to pass. Then, with approval, publish images for the new commit (§4).
-2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, see whether the diff since the deployed commit adds files under `packages/database/migrations/`.
+2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, run the `git diff` on `packages/database/src/migrations.ts` from §9. For a commit with PR #14 it prints `0039_break_cause`.
 3. **No new migrations.** In Docker Manager:
    - change the URL to the new commit;
    - change `WORKFOLIO_BUILD_COMMIT` to the new commit;
    - redeploy.
 4. **New migrations:**
-   1. Back up (§14).
+   1. Back up and verify (§14). This works whether or not `api` is running.
    2. Make the same changes as in step 3, and also set `WORKFOLIO_MIGRATE_COMMIT=<new sha>`.
    3. Deploy, then check `migrate`'s log for `APPLIED …`.
    4. Remove `WORKFOLIO_MIGRATE_COMMIT`.
 
-   If you forget the approval, the deploy stops at `migrate` and says so.
+   If you forget the approval, the deploy stops at `migrate` and says so. `api` is then gone, but the backup in §14 does not need it: back up, then deploy with the approval.
 5. Verify as in §11, step 5. `health.commit` must be the new commit.
 
 **Notes:**
@@ -314,48 +381,161 @@ docker volume inspect insight-workfolio-data
 | `Invalid environment configuration: <VAR>: …` | Fix the variable it names. |
 | `REFUSED: ONEDRIVE_ROOT_FOLDER=… is the production folder` | Use a staging folder name. |
 | `api` unhealthy | Read `docker compose logs api`, and the `State.Health` probes shown above. |
+| `api` keeps restarting, log says `Database has … pending migration(s)` or `… migrations this build does not know` | It was started without `migrate` on a database that does not match its build. Stop it with `docker compose -p $P stop api`, then deploy: with the approval if migrations are pending (§12), or the matching commit (§9). Ignore the `pnpm … db:migrate` command in that message: it is for the systemd host. |
 | `dashboard` never starts | It waits for a healthy `api`. Fix the api first. |
 | Browser: CORS or sign-in errors | `CORS_ORIGINS` must contain the dashboard origin exactly, and the dashboard image must have been built for `https://workfolio.tffdigital.com` (see the workflow summary). |
 
 ## 14. Backup and restore
 
-**Backup:** online, consistent, safe while the API runs. It uses the API image's own SQLite driver, so the host needs nothing installed. [changes state: writes a new file into the volume.] CI runs exactly these steps.
+These commands start a **one-off container** on the data volume. They need only the volume and any `insight-workfolio-api` image on the VPS. They work while the API runs, after a refused deploy has removed it, and before the project exists. The one-off container has no network, and nothing here can reach production's database. CI takes the marked blocks out of this file and runs them as they are.
+
+Set these first, in a root shell on the VPS. `SHA` is any published commit: `docker image ls ghcr.io/tffdigital/insight-workfolio-api` [read-only] lists the images already there.
 
 ```bash
-P=insight-workfolio-staging; API=$(docker compose -p $P ps -q api); TS=$(date -u +%Y%m%dT%H%M%SZ)
-docker exec "$API" mkdir -p /var/lib/workfolio/backups
-docker exec "$API" node --input-type=module -e "import { createDatabase } from '@workfolio/database';
-await createDatabase({ url: 'file:/var/lib/workfolio/db/workfolio.db' }).execute(\"VACUUM INTO '/var/lib/workfolio/backups/workfolio-$TS.db'\")"
-# [read-only] check it, then copy it off the VPS
-docker exec "$API" node --input-type=module -e "import { createDatabase } from '@workfolio/database';
-console.log((await createDatabase({ url: 'file:/var/lib/workfolio/backups/workfolio-$TS.db' }).execute('PRAGMA integrity_check')).rows[0][0])"   # ok
-sudo cp /var/lib/docker/volumes/insight-workfolio-data/_data/backups/workfolio-$TS.db /root/   # then off-box (scp)
+V=insight-workfolio-data
+IMG=ghcr.io/tffdigital/insight-workfolio-api:sha-<SHA>
+B=workfolio-$(date -u +%Y%m%dT%H%M%SZ).db     # for a restore: the name of the backup to restore
 ```
+
+### Back up
+
+[changes state: writes one new file into the volume.] Consistent while the API runs (SQLite `VACUUM INTO`). It stops if the volume or the database does not exist, and never overwrites a backup.
+
+<!-- ci:backup -->
+```bash
+docker volume inspect "$V" > /dev/null && docker run --rm -i --network none --memory 512m -v "$V:/var/lib/workfolio" -e B="$B" \
+  --entrypoint node "$IMG" --input-type=module - <<'JS'
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { createDatabase } from "@workfolio/database";
+const root = "/var/lib/workfolio", db = `${root}/db/workfolio.db`, out = `${root}/backups/${process.env.B}`, tmp = `${out}.partial`;
+const fail = (m) => { console.error(`BACKUP FAILED: ${m}`); process.exit(1); };
+if (!/^[\w.-]+\.db$/.test(process.env.B ?? "")) fail("B must be a plain file name ending in .db");
+if (!existsSync(db)) fail("the volume has no db/workfolio.db");
+if (existsSync(out)) fail(`${process.env.B} already exists`);
+mkdirSync(`${root}/backups`, { recursive: true, mode: 0o700 });
+rmSync(tmp, { force: true });
+await createDatabase({ url: `file:${db}` }).execute(`VACUUM INTO '${tmp}'`);
+const check = (await createDatabase({ url: `file:${tmp}` }).execute("PRAGMA integrity_check")).rows[0][0];
+if (check !== "ok") fail(`integrity_check: ${check}`);
+chmodSync(tmp, 0o600);
+renameSync(tmp, out);
+console.log(`BACKUP OK backups/${process.env.B}`);
+JS
+```
+<!-- /ci -->
+
+### Verify
+
+[read-only] Run it after every backup and before every restore. The volume is mounted read-only. It must print `VERIFIED`, the last migration and the number of users you expect. A truncated or damaged file fails.
+
+<!-- ci:verify -->
+```bash
+docker volume inspect "$V" > /dev/null && docker run --rm -i --network none --memory 512m -v "$V:/var/lib/workfolio:ro" -e B="$B" \
+  --entrypoint node "$IMG" --input-type=module - <<'JS'
+import { createHash } from "node:crypto";
+import { copyFileSync, createReadStream, existsSync } from "node:fs";
+import { createDatabase } from "@workfolio/database";
+const file = `/var/lib/workfolio/backups/${process.env.B}`, copy = "/tmp/verify.db";
+const fail = (m) => { console.error(`NOT USABLE: ${m}`); process.exit(1); };
+if (!existsSync(file)) fail(`backups/${process.env.B} does not exist`);
+copyFileSync(file, copy);
+const db = createDatabase({ url: `file:${copy}` });
+const one = async (sql) => (await db.execute(sql)).rows[0]?.[0];
+try {
+  const check = await one("PRAGMA integrity_check");
+  if (check !== "ok") fail(`integrity_check: ${check}`);
+  if ((await db.execute("PRAGMA foreign_key_check")).rows.length) fail("foreign_key_check found broken references");
+  console.log(`VERIFIED backups/${process.env.B}: last migration ${await one("SELECT max(id) FROM schema_migrations")}, users ${await one("SELECT count(*) FROM users")}`);
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  console.log(`sha256 ${hash.digest("hex")}`);
+} catch (e) { fail(e.message); }
+JS
+```
+<!-- /ci -->
+
+### Copy it off the VPS
+
+[read-only for the volume] A backup inside the volume is lost with the volume. Copy it out, compare the checksum with the one `Verify` printed, then move it to another machine (`scp`):
+
+<!-- ci:copy-out -->
+```bash
+(umask 077; docker run --rm --network none -v "$V:/var/lib/workfolio:ro" --entrypoint cat "$IMG" "/var/lib/workfolio/backups/$B" > "$B") && sha256sum "$B"
+```
+<!-- /ci -->
+
+To bring a copy back, for example into a new volume [changes state: adds one file]:
+
+<!-- ci:copy-in -->
+```bash
+docker volume inspect "$V" > /dev/null && docker run --rm -i --network none -v "$V:/var/lib/workfolio" -e B="$B" --entrypoint /bin/sh "$IMG" \
+  -c 'umask 077; mkdir -p /var/lib/workfolio/backups && set -C && cat > "/var/lib/workfolio/backups/$B"' < "$B"
+```
+<!-- /ci -->
 
 The nightly systemd backup covers **production only**. A scheduled backup of this volume is a separate host change that needs approval.
 
-**Restore** [changes state: replaces the staging database; staging is down meanwhile]:
+### Restore
 
+[changes state: replaces the staging database. Staging is down until step 4.] It works with the `api` and `dashboard` containers running, stopped or gone.
+
+**Step 1: verify** the backup (above). Note its last migration.
+
+**Step 2: stop everything that uses the volume.** The second command must print nothing.
+
+<!-- ci:stop -->
 ```bash
-P=insight-workfolio-staging; SHA=<deployed commit>; B=workfolio-<ts>.db
-docker compose -p $P stop dashboard api
-docker run --rm --network none -v insight-workfolio-data:/var/lib/workfolio --entrypoint /bin/sh \
-  ghcr.io/tffdigital/insight-workfolio-api:sha-$SHA -c "cd /var/lib/workfolio/db &&
-  mkdir -p ../backups/pre-restore && cp workfolio.db ../backups/pre-restore/workfolio-\$(date -u +%Y%m%dT%H%M%SZ).db &&
-  rm -f workfolio.db-wal workfolio.db-shm && cp ../backups/$B workfolio.db"
-docker compose -p $P start api dashboard
+docker ps -q --filter "volume=$V" | xargs -r docker stop
+docker ps --filter "volume=$V" --format '{{.Names}}'
 ```
+<!-- /ci -->
 
-This keeps a copy of the replaced database in `backups/pre-restore/`. The files stay owned by `node` (1000:1000). If the backup's schema is older than the deployed commit, `api` refuses to start: redeploy with `WORKFOLIO_MIGRATE_COMMIT` (§12).
+**Step 3: replace the database.** The old one, with its `-wal` and `-shm` files, moves to `backups/pre-restore-<time>/`. It is not deleted.
 
-## 15. Rollback procedure
+<!-- ci:restore -->
+```bash
+[ -z "$(docker ps -q --filter "volume=$V")" ] && docker volume inspect "$V" > /dev/null && docker run --rm -i --network none --memory 512m \
+  -v "$V:/var/lib/workfolio" -e B="$B" --entrypoint node "$IMG" --input-type=module - <<'JS' || { echo "RESTORE NOT DONE"; false; }
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { createDatabase, enableWal } from "@workfolio/database";
+const root = "/var/lib/workfolio", db = `${root}/db/workfolio.db`, from = `${root}/backups/${process.env.B}`, tmp = `${db}.restoring`;
+const fail = (m) => { rmSync(tmp, { force: true }); console.error(`RESTORE FAILED, database not touched: ${m}`); process.exit(1); };
+if (!existsSync(from)) fail(`backups/${process.env.B} does not exist`);
+mkdirSync(`${root}/db`, { recursive: true });
+copyFileSync(from, tmp);
+chmodSync(tmp, 0o600);
+const one = (sql) => createDatabase({ url: `file:${tmp}` }).execute(sql).then((r) => r.rows[0][0], (e) => e.message);
+const check = await one("PRAGMA integrity_check");
+if (check !== "ok") fail(`integrity_check: ${check}`);
+if (!(Number(await one("SELECT count(*) FROM schema_migrations")) > 0)) fail("not a Workfolio database");
+const aside = `${root}/backups/pre-restore-${new Date().toISOString().replace(/[-:]|\.\d+/g, "")}`;
+mkdirSync(aside, { recursive: true, mode: 0o700 });
+for (const x of ["", "-wal", "-shm"]) if (existsSync(db + x)) renameSync(db + x, `${aside}/workfolio.db${x}`);
+renameSync(tmp, db);
+await enableWal(createDatabase({ url: `file:${db}` }));
+console.log(`RESTORED backups/${process.env.B}; the previous database is in ${aside.slice(root.length + 1)}`);
+JS
+```
+<!-- /ci -->
 
-| Situation | Action |
-|---|---|
-| Bad deploy, no migration applied | Redeploy the previous commit: change the URL and `WORKFOLIO_BUILD_COMMIT`. The images stay in GHCR forever (`sha-` tags are write-once). |
-| Bad deploy after a migration | Migrations have no down step, and an older build refuses a database that has migrations it does not know. So: (1) restore the backup taken before the migration (§14), then (2) redeploy the previous commit. Data written since the backup is lost. |
-| Remove the staging stack | Run `docker compose -p $P down` [changes state; **keeps the volume**] and remove the Caddy site blocks. Production was never touched. |
-| Production cutover (future, separate approval) | Not part of this change. It needs, in a quiet window: a backup of the systemd DB; the systemd API stopped; the DB copied into the volume; the same `ONEDRIVE_TOKEN_KEY`; `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` with `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`; Caddy switched over. To roll back, revert the Caddyfile and start the systemd units. |
+**Step 4: bring the stack back with a deploy** in Docker Manager. This recreates missing containers and runs `migrate` first. **Do not start the old `api` container by hand** (`docker start`): that skips `migrate`, and the API crash-loops if the schema does not match.
+- The backup's last migration is the newest one of the deployed commit: redeploy the same commit.
+- The backup is older and you want to keep the current commit: redeploy with `WORKFOLIO_MIGRATE_COMMIT=<sha>` (§12).
+- You are rolling back: deploy the previous commit (§9).
+
+**Step 5: verify** the stack as in §11, step 5. If you must undo the restore, stop everything again and move the three files back from `pre-restore-<time>/`.
+
+## 15. Production cutover (future, separate approval)
+
+Not part of this change. Outline only, in a quiet window:
+1. Back up the systemd database (`deploy/scripts/backup-db.sh`), then stop the systemd API. From then on there is one writer.
+2. Decrypt and unpack that backup to a plain `.db` file, copy it into the volume and restore it (§14). Copy the OneDrive token file into `secrets/` and use the same `ONEDRIVE_TOKEN_KEY`.
+3. Copy production's policy settings (§7, attendance and monitoring policy), so that overtime is calculated as before.
+4. Set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
+5. Deploy. A database at `0036` shows `0037` as pending, and also `0039` if the commit contains PR #14 (§9). Approve them with `WORKFOLIO_MIGRATE_COMMIT=<sha>`.
+6. Point Caddy at the stack. Keep the systemd units installed but stopped.
+
+To go back, revert the Caddyfile and start the systemd units. Data written after the cutover stays in the Docker database.
 
 ## 16. Safe project recreation
 
@@ -379,7 +559,7 @@ Never delete the project and run a prune before redeploying.
 | `required variable X is missing a value: set X …` | Variable `X` is not in the project's environment, or is empty. Add it (§7). |
 | `external volume "insight-workfolio-data" not found` | Create the volume (§8). |
 | `pull access denied` / `unauthorized` / `manifest unknown` for `ghcr.io/...` | No registry credential (§5), or no images for that commit (§4). The tag must be `sha-<full commit>`. |
-| `service "migrate" didn't complete successfully: exit 3` | Migrations are pending. This is expected on the first deploy (§11). |
+| `service "migrate" didn't complete successfully: exit 3` | Migrations are pending. Expected on the first deploy (§11). On a later one: back up (§14 works without the API), then approve (§12). |
 | `service "migrate" didn't complete successfully: exit 1` | Read `migrate`'s log. It names the refused setting. |
 | `dependency failed to start: container … api … is unhealthy` | The API started but its health check failed. See §13. |
 | `Bind for 127.0.0.1:4100 failed: port is already allocated` | Another process holds the port. Set `API_HOST_PORT` / `DASHBOARD_HOST_PORT` and change Caddy to match. |

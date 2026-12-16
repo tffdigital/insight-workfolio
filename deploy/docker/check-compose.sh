@@ -81,7 +81,27 @@ eq "every variable compose.yaml reads is in the template, and nothing else" "$(d
 paste_block | sed "s/^WORKFOLIO_BUILD_COMMIT=.*/WORKFOLIO_BUILD_COMMIT=$commit/; s/=CHANGE_ME$/=x/" > "$tmp/.env"
 eq "the paste block (placeholders filled) renders" "$(render | jq -r '.services.api.environment.SCREENSHOT_STORAGE')" onedrive
 eq "paste block: KEY=value lines only" "$(paste_block | grep -cvE '^[A-Z][A-Z0-9_]+=[^ ]+$' || true)" 0
+# Hostinger's API limits the project's environment (all variables together) to 8192 characters, like the file.
+# Worst case: every variable compose.yaml reads, with a 100-character value each.
+worst=$(awk '{ n += length($0) + 102 } END { print n }' <<< "$read_by_compose")
+[ "$worst" -le 8192 ] && ok "environment: all $(wc -l <<< "$read_by_compose" | tr -d ' ') variables with 100-character values are $worst characters, within Hostinger's 8192" || bad "environment can reach $worst characters"
 rm "$tmp/.env"
+
+echo "== every API setting reaches the api and migrate containers"
+# The list comes from the API's own schema (apps/api/src/config/env.ts): a new setting there fails this check until
+# compose.yaml passes it, fixes it, or it is listed here as left out on purpose (guide, section 7).
+left_out="DATABASE_AUTH_TOKEN GRAPH_FOLDER_ID SCREENSHOT_LOCAL_DIR"
+supported=$(grep -oE '^    [A-Z][A-Z0-9_]+:' apps/api/src/config/env.ts | tr -d ' :' | sort -u)
+[ "$(wc -l <<< "$supported")" -ge 50 ] && ok "$(wc -l <<< "$supported" | tr -d ' ') settings found in env.ts" || bad "could not read the settings from env.ts"
+eq "compose.yaml names every one, except: $left_out" "$(comm -3 <(echo "$supported") <(q '.services.api.environment | keys[]' | sort -u) | tr -d '\t' | tr '\n' ' ')" "$left_out "
+fixed="NODE_ENV HOST PORT DATABASE_URL ONEDRIVE_TOKEN_FILE GOOGLE_DRIVE_TOKEN_FILE TIMELAPSE_DIR FFMPEG_PATH TRUST_PROXY"
+probe=()
+for v in $supported; do case " $left_out $fixed " in *" $v "*) ;; *) probe+=("$v=probe-$v") ;; esac; done
+probed=$(render "${base[@]}" "${probe[@]}")
+for s in api migrate; do
+  eq "$s: a value set for each of the ${#probe[@]} settings arrives unchanged" \
+    "$(jq -r --arg s "$s" '.services[$s].environment | to_entries[] | select(.value == "probe-" + .key) | .key' <<< "$probed" | wc -l | tr -d ' ')" "${#probe[@]}"
+done
 
 echo "== migrations, ordering, restarts, health"
 eq "migrations are not approved by default" "$(q '.services.migrate.environment.WORKFOLIO_MIGRATE_COMMIT')" ""
@@ -98,5 +118,7 @@ echo "== hardening"
 eq "read-only root, no capabilities, no-new-privileges, log rotation" \
   "$(q '[.services[] | (.read_only and .cap_drop == ["ALL"] and (.security_opt | index("no-new-privileges:true")) and .logging.options["max-size"] == "10m")] | all')" true
 eq "every tmpfs mount is an absolute path (a comma in an unquoted flow list splits it)" "$(q '[.services[].tmpfs[]? | select(startswith("/") | not)] | length')" 0
+eq "every service has a memory and a PID limit" "$(q '[.services[] | (.mem_limit // 0 | tonumber) > 0 and .pids_limit > 0] | all')" true
+eq "memory limits: api dashboard migrate (as in the guide)" "$(q '[.services.api, .services.dashboard, .services.migrate | .mem_limit | tonumber / 1048576 | tostring] | join(" ")')" "2048 1536 512"
 eq "no privileged containers or host PID/IPC" "$(q '[.services[] | select(.privileged or .pid == "host" or .ipc == "host")] | length')" 0
 echo "compose check: PASS ($file)"
