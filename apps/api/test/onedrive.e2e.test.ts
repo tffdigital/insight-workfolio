@@ -39,6 +39,7 @@ const ms = {
   files: new Map<string, Uint8Array>(),
   sessions: new Map<string, Uint8Array>(),
   folderExists: false,
+  folderName: "InsightWorkfolio", // of fld-app
   subfolders: new Set<string>(), // children of the app folder created by name (id `fld:<name>`)
   calls: [] as { url: string; auth: string | null; body: string }[],
   n: 0,
@@ -91,6 +92,7 @@ globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}
   if (path.startsWith("/me/drive/root:/InsightWorkfolio?")) return ms.folderExists ? json(200, { id: "fld-app", folder: {} }) : json(404, { error: { code: "itemNotFound" } });
   if (path === "/me/drive/root/children" && method === "POST") return (ms.folderExists = true), json(201, { id: "fld-app" });
   if (path.startsWith("/sites") || path.startsWith("/users")) return json(403, { error: { code: "accessDenied" } }); // Files.ReadWrite: no sites, no other users
+  if (path === "/drives/drv-it/items/fld-app?$select=name") return json(200, { name: ms.folderName });
   // Subfolders of the app folder (the off-site backup folder): create, look up by name, list children.
   if (path === "/drives/drv-it/items/fld-app/children" && method === "POST") {
     const { name } = JSON.parse(String(init.body)) as { name: string };
@@ -129,7 +131,7 @@ const { AppModule } = await import("../dist/app.module.js");
 const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { hashPassword } = await import("../dist/auth/crypto.js");
-const { readOneDriveConnection, scopesAcceptable, oneDriveScopes } = await import("../dist/storage/onedrive.js");
+const { OneDriveService, readOneDriveConnection, writeOneDriveConnection, scopesAcceptable, oneDriveScopes } = await import("../dist/storage/onedrive.js");
 const { SCREENSHOT_STORAGE, ONEDRIVE_AUTH } = await import("../dist/screenshots/storage.js");
 const { run: backupUpload } = await import("../dist/cli/backup-upload.js");
 const { TimelapseService } = await import("../dist/screenshots/timelapse.service.js");
@@ -365,6 +367,60 @@ describe("OneDrive (IT storage account, delegated Files.ReadWrite) — MOCKED Mi
     assert.ok(lines.some((l) => l.includes("removed off-site backup older than 30 days")));
     // the backup folder can never be the screenshot or timelapse folder (env validation)
     for (const bad of ["screenshots", "timelapses", "Timelapses"]) await assert.rejects(upload(["check"], { ONEDRIVE_BACKUP_FOLDER: bad }), /screenshot or timelapse folder/);
+  });
+
+  test("ONEDRIVE_ROOT_FOLDER isolation: a connection made for another folder is refused before any file operation", async () => {
+    const key = Buffer.from(process.env.ONEDRIVE_TOKEN_KEY!, "base64");
+    const current = (await readOneDriveConnection(TOKEN_FILE, key))!;
+    assert.equal(current.rootFolder, "InsightWorkfolio", "connect records the folder name");
+    const legacy = { ...current };
+    delete legacy.rootFolder;
+    const file = join(DIR, "secrets", "isolation.json");
+    /** A second installation (its own file and root folder) against the same fake Microsoft. */
+    const other = (rootFolder: string) => {
+      const env: Record<string, unknown> = {
+        ONEDRIVE_TENANT_ID: TENANT,
+        ONEDRIVE_CLIENT_ID: "client-od",
+        ONEDRIVE_CLIENT_SECRET: SECRET,
+        ONEDRIVE_REDIRECT_URI: process.env.ONEDRIVE_REDIRECT_URI,
+        ONEDRIVE_TOKEN_FILE: file,
+        ONEDRIVE_TOKEN_KEY: process.env.ONEDRIVE_TOKEN_KEY,
+        ONEDRIVE_ACCOUNT_EMAIL: "it@tffdigital.com",
+        ONEDRIVE_ROOT_FOLDER: rootFolder,
+      };
+      return new OneDriveService({ get: (k: string) => env[k] } as never);
+    };
+    const put = (c: object) => writeOneDriveConnection(file, key, { ...c, refreshToken: ms.refresh! } as never);
+    const lookups = () => ms.calls.filter((c) => c.url.endsWith("/items/fld-app?$select=name")).length;
+
+    // The production file copied into an installation with its own folder: refused, and Microsoft is never called.
+    await put(current);
+    let calls = ms.calls.length;
+    await assert.rejects(other("InsightWorkfolio-Docker").target(), /another folder than ONEDRIVE_ROOT_FOLDER/);
+    await assert.rejects(other("InsightWorkfolio-Docker").token(false), /another folder than ONEDRIVE_ROOT_FOLDER/);
+    assert.equal(ms.calls.length, calls);
+    assert.equal((await other("insightworkfolio").target()).folderId, "fld-app", "OneDrive names ignore case");
+
+    // A file from before the name was recorded: Graph says which folder it is, and no token is handed out.
+    await put(legacy);
+    await assert.rejects(other("InsightWorkfolio-Docker").token(false), /another folder than ONEDRIVE_ROOT_FOLDER/);
+    assert.equal(lookups(), 1);
+    // With the default folder (production today) such a file keeps working, without any extra call.
+    await put(legacy);
+    assert.match(await other("InsightWorkfolio").token(false), /^at-/);
+    assert.equal(lookups(), 1);
+    // A custom folder whose name matches is confirmed once, recorded, and not looked up again.
+    ms.folderName = "Custom Folder";
+    await put(legacy);
+    assert.match(await other("Custom Folder").token(false), /^at-/);
+    assert.equal((await readOneDriveConnection(file, key))!.rootFolder, "Custom Folder");
+    assert.match(await other("Custom Folder").token(false), /^at-/);
+    assert.equal(lookups(), 2);
+    ms.folderName = "InsightWorkfolio";
+    // The fake keeps one valid refresh token: hand the latest one back to the main connection.
+    calls = ms.calls.length;
+    await writeOneDriveConnection(TOKEN_FILE, key, { ...current, refreshToken: ms.refresh! });
+    assert.equal(ms.calls.length, calls);
   });
 
   test("revoked authorization: clear 'reconnect' error, nothing marked stored; disconnect forgets the connection", async () => {

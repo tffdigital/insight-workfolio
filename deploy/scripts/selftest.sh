@@ -29,6 +29,9 @@ pass=0; fail=0
 ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL: $*" >&2; fail=$((fail + 1)); [ -n "${SELFTEST_DEBUG:-}" ] && [ -n "${debug_file:-}" ] && [ -f "$debug_file" ] && sed 's/^/      | /' "$debug_file" >&2; return 0; }
 debug_file=""
+# Permission bits. GNU stat first: on Linux `stat -f` is "file system status", prints to stdout and then fails, so
+# trying the BSD/macOS form first would mix its output into the answer.
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 check() { local msg=$1; shift; if "$@"; then ok "$msg"; else bad "$msg"; fi; }
 
 # Production-shaped environment with placeholder (non-secret, non-working) OneDrive values: the API must
@@ -65,7 +68,7 @@ schema=$(sqlite3 "$WORKFOLIO_DB" 'SELECT max(id) FROM schema_migrations;')
 echo "2. backup-db.sh"
 check "backup runs" "$here/backup-db.sh"
 backup=$(ls -1 "$WORKFOLIO_BACKUP_DIR"/workfolio-*.db.gz | head -1)
-check "backup file exists, mode 600" bash -c "[ -f '$backup' ] && [ \"\$(stat -f %Lp '$backup' 2>/dev/null || stat -c %a '$backup')\" = 600 ]"
+check "backup file exists, mode 600" bash -c "[ -f '$backup' ] && [ '$(mode_of "$backup")' = 600 ]"
 check "backup is a valid gzip" gzip -t "$backup"
 gzip -dc "$backup" > "$tmp/check.db"
 check "backup copy passes integrity_check and carries the schema" bash -c "[ \"\$(sqlite3 '$tmp/check.db' 'PRAGMA integrity_check;')\" = ok ] && [ \"\$(sqlite3 '$tmp/check.db' 'SELECT max(id) FROM schema_migrations;')\" = '$schema' ]"
@@ -90,7 +93,7 @@ aside=$(ls -1d "$WORKFOLIO_BACKUP_DIR"/pre-restore-* | head -1)
 ls -la "$aside" > "$tmp/aside.log" 2>&1; debug_file="$tmp/aside.log"
 check "previous database moved aside with its sidecars" bash -c "[ -f '$aside/workfolio.db' ] && ls '$aside' | grep -qE 'workfolio.db-(wal|shm)'"
 check "restored file is WAL, integrity ok, marker table gone (it is the backup, not the old file)" bash -c "[ \"\$(sqlite3 '$WORKFOLIO_DB' 'PRAGMA journal_mode;')\" = wal ] && [ \"\$(sqlite3 '$WORKFOLIO_DB' 'PRAGMA integrity_check;')\" = ok ] && [ \"\$(sqlite3 '$WORKFOLIO_DB' \"SELECT count(*) FROM sqlite_master WHERE name='selftest_marker';\")\" = 0 ]"
-check "restored file mode 600" test "$(stat -f %Lp "$WORKFOLIO_DB" 2>/dev/null || stat -c %a "$WORKFOLIO_DB")" = 600
+check "restored file mode 600" test "$(mode_of "$WORKFOLIO_DB")" = 600
 
 echo "4. restore of an older-schema backup stops before starting the API"
 node --input-type=module -e "
@@ -139,6 +142,30 @@ STORAGE_EXPECTED_DOWN=1 "$here/healthcheck.sh" --no-dashboard > "$tmp/health2.lo
 rc=$?
 set -e
 check "healthcheck.sh with STORAGE_EXPECTED_DOWN=1: exit 0, storage reported as expected, database up" bash -c "[ $rc = 0 ] && grep -q 'database up, storage not connected (expected' '$tmp/health2.log' && ! grep -q WARNING '$tmp/health2.log'"
+
+echo "5b. deploy.sh --rollback: refused while the database is newer or older than the previous release"
+# Both releases are this build; a newer database is one that records a migration this build does not know.
+root="$tmp/root"; mkdir -p "$root/releases/old/apps" "$root/releases/new/apps"
+ln -s "$api" "$root/releases/old/apps/api"; ln -s "$api" "$root/releases/new/apps/api"
+ln -s "$root/releases/new" "$root/current"; ln -s "$root/releases/old" "$root/current.previous"
+gzip -dc "$backup" > "$tmp/newer.db"
+sqlite3 "$tmp/newer.db" "INSERT INTO schema_migrations (id, checksum) VALUES ('9999_from_a_newer_build', 'x');"
+sed "s#^DATABASE_URL=.*#DATABASE_URL=file:$tmp/newer.db#" "$WORKFOLIO_API_ENV" > "$tmp/newer.env"
+rollback() { set +e; env -u WORKFOLIO_API_DIR WORKFOLIO_ROOT="$root" WORKFOLIO_API_ENV="$tmp/newer.env" WORKFOLIO_DASHBOARD_URL="$WORKFOLIO_API_URL/api/v1/health" "$here/deploy.sh" --rollback > "$tmp/rollback.log" 2>&1; rc=$?; set -e; debug_file="$tmp/rollback.log"; }
+if [ "$(id -u)" = 0 ]; then
+  echo "  SKIP: deploy.sh refuses to run as root; run the selftest as a normal user for this part"
+else
+  rollback
+  check "newer database: refused, the unknown migration is named, current is not switched" bash -c "[ $rc != 0 ] && grep -q 'UNKNOWN  9999_from_a_newer_build' '$tmp/rollback.log' && grep -q 'Nothing was switched' '$tmp/rollback.log' && [ \"\$(readlink -f '$root/current')\" = '$(readlink -f "$root/releases/new")' ]"
+  sqlite3 "$tmp/newer.db" "DELETE FROM schema_migrations WHERE id = '9999_from_a_newer_build';"
+  rollback
+  check "after the matching backup is restored: rollback switches current and passes the health check" bash -c "[ $rc = 0 ] && [ \"\$(readlink -f '$root/current')\" = '$(readlink -f "$root/releases/old")' ]"
+  # --rollback again: the previous release is now the newer one. A database without its last migration stands for that.
+  sqlite3 "$tmp/newer.db" "DELETE FROM schema_migrations WHERE id = '$schema';"
+  rollback
+  check "older database: refused, the pending migration is named, current is not switched" bash -c "[ $rc != 0 ] && grep -q '^PENDING  $schema' '$tmp/rollback.log' && grep -q 'Nothing was switched' '$tmp/rollback.log' && [ \"\$(readlink -f '$root/current')\" = '$(readlink -f "$root/releases/old")' ]"
+fi
+debug_file=""
 
 echo "6. monitor.sh: verdict, state, alert on change only"
 export MONITOR_STATE_DIR="$tmp/monitor" ALERT_CMD="cat \"\$2\" >> '$tmp/alerts.log'" TIMELAPSE_DIR="$tmp/data/tmp/timelapses"

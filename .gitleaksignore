@@ -1,0 +1,4 @@
+# gitleaks false positives, by exact fingerprint (commit:file:rule:line). Add only after reviewing the finding.
+# Test-only JWT secrets for in-memory e2e tests (DATABASE_URL=:memory:), never used by any deployed service.
+4d66269b776bc4cb092eea9932d94c90124467da:apps/api/test/qa-round3-fixes.e2e.test.ts:generic-api-key:16
+4d66269b776bc4cb092eea9932d94c90124467da:apps/api/test/qa-round2-security.e2e.test.ts:generic-api-key:19

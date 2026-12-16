@@ -31,6 +31,10 @@ report (fake Microsoft only): [status/ONEDRIVE-INTEGRATION-REPORT.md](status/ONE
   `screenshots/teams/<team id>/<employee id>/<yyyy-mm>/<id>.webp`, `screenshots/unassigned/...` (no team),
   `timelapses/<employee id>/<id>.mp4`. Folders are IDs, never names. Access is enforced by the API (admin,
   team-head scope, the employee), never by folder permissions; nothing is shared or linked.
+- **One folder per installation:** files are addressed by the folder's id, stored in `ONEDRIVE_TOKEN_FILE` at connect
+  together with its name. If `ONEDRIVE_ROOT_FOLDER` names another folder (changed, or a connection file copied from
+  another installation), the API refuses every file operation until OneDrive is reconnected. Files from before the
+  name was recorded keep working with the default folder; with any other, Graph is asked once which folder it is.
 - **Same adapter:** `GraphStorage` in delegated mode (rows record `MICROSOFT_GRAPH`; no migration needed).
 - **Database backups (2026-11-05):** the nightly, gpg-encrypted database backup is uploaded into
   `<ONEDRIVE_ROOT_FOLDER>/<ONEDRIVE_BACKUP_FOLDER>` (default `db-backups`, a sibling of `screenshots/` and

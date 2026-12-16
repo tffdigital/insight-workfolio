@@ -1,0 +1,41 @@
+# Build context for apps/api/Dockerfile and apps/dashboard/Dockerfile (context = repo root).
+# Deny by default would be stricter, but pnpm needs every workspace package.json to match the lockfile.
+**/node_modules
+**/dist
+**/.next
+**/out
+**/coverage
+**/*.tsbuildinfo
+.git
+.github
+.claude
+graphify-out
+docs
+data
+**/data
+
+# Secrets and local databases: never in an image layer.
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.p8
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+
+# Not server workloads (their package.json files stay: the lockfile lists them).
+apps/desktop/src
+apps/desktop/src-tauri
+apps/desktop/test
+apps/desktop/scripts
+apps/browser-extension/*
+!apps/browser-extension/package.json
+
+**/*.log
+**/.DS_Store
+*.md
