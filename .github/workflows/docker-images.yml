@@ -11,7 +11,7 @@
 #     copy of this file and its gates);
 #   - DOCKER_PUBLIC_API_URL (repository variable) passes deploy/docker/public_api_url.py (https DNS origin, never the
 #     systemd production API in any spelling); the canonical form it prints is what gets baked in. Unset: a manual run
-#     uses the staging API, https://workfolio.tffdigital.com; a v* tag publishes nothing;
+#     uses the staging API, https://workfolio.tffdigital.tech; a v* tag publishes nothing;
 #   - the environment docker-publish requires a reviewer (checked, because GitHub creates a missing environment without
 #     any protection), and that reviewer approves the run: job image waits for it. The approval is one click for both
 #     images. Its settings: only main and v* tags, no administrator bypass, no secrets;
@@ -59,7 +59,7 @@ env:
   # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
   # Unset: the staging API origin for a manual run only (docs/deployment-hostinger-docker.md, section 10). A v* tag
   # then stops in job resolve: pushing a tag alone must not choose where the published dashboard sends its users.
-  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || (github.event_name == 'workflow_dispatch' && 'https://workfolio.tffdigital.com') || '' }}
+  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || (github.event_name == 'workflow_dispatch' && 'https://workfolio.tffdigital.tech') || '' }}
   # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
   DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)
 

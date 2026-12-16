@@ -98,6 +98,17 @@ test("staging URLs agree: the dashboard's API origin, the OAuth callbacks, CORS 
   assert.doesNotMatch(compose + template, /189\.72\.144\.117|hstgr\.cloud/, "no production address");
 });
 
+test("staging hostnames are under tffdigital.tech (tffdigital.com has no staging DNS); mailboxes stay on TFFDigital.com", () => {
+  const value = (name: string) => template.match(new RegExp(`^ *${name}=(.+)$`, "m"))![1]!;
+  assert.equal(workflow.match(/workflow_dispatch' && '(https:[^']+)'/)![1], "https://workfolio.tffdigital.tech");
+  assert.equal(value("DASHBOARD_URL"), "https://workfolio-app.tffdigital.tech");
+  for (const [name, text] of Object.entries({ workflow, template, guide })) {
+    assert.doesNotMatch(text, /(?<![@\w])workfolio(-app)?\.tffdigital\.com/i, `${name}: no .com staging hostname`);
+  }
+  for (const host of ["workfolio.tffdigital.tech {", "workfolio-app.tffdigital.tech {", "`tffdigital.tech` DNS zone"]) assert.ok(guide.includes(host), host);
+  assert.match(guide, /--email you@tffdigital\.com/, "the admin mailbox example is not a hostname");
+});
+
 // The real script of job "resolve", with a stand-in for `gh`: no network, nothing is published.
 test("publishing gates: only a commit on main with a passed Docker job, and a tag only with the API URL set", () => {
   const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -121,7 +132,7 @@ esac
         cwd: fileURLToPath(root), encoding: "utf8",
         env: {
           PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_SHA: SHA, REPO: "o/r", DOCKER_STACK_JOB: "stack",
-          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.com",
+          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.tech",
           FAKE_COMPARE: "ahead", FAKE_JOB: "success", FAKE_REVIEWERS: "1", ...env,
         },
       });
@@ -130,7 +141,7 @@ esac
     const tag = { EVENT: "push", REF: "refs/tags/v1.2.3", REF_NAME: "v1.2.3" };
     const manual = resolve({});
     assert.ok(manual.ok, manual.out);
-    assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.com\n`);
+    assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.tech\n`);
     assert.match(resolve({ ...tag, FAKE_COMPARE: "identical" }).result, /version=1\.2\.3\n/);
     for (const [why, env, message] of [
       ["a tag without the variable", { ...tag, DOCKER_PUBLIC_API_URL: "" }, /DOCKER_PUBLIC_API_URL is not set/],
@@ -142,7 +153,7 @@ esac
       ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
       ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
       ["the production hostname", { DOCKER_PUBLIC_API_URL: "https://srv2130302.hstgr.cloud" }, /refused/],
-      ["plain http", { DOCKER_PUBLIC_API_URL: "http://workfolio.tffdigital.com" }, /refused/],
+      ["plain http", { DOCKER_PUBLIC_API_URL: "http://workfolio.tffdigital.tech" }, /refused/],
     ] as const) {
       const r = resolve(env);
       assert.equal(r.ok, false, why);
