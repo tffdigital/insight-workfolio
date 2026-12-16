@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Insight Workfolio dashboard (Next.js standalone). Build from the repo root:
-#   docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> -t workfolio-dashboard:<sha> .
+#   docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> \
+#     --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-dashboard:<sha> .
 # NEXT_PUBLIC_API_URL is public (it ships in the browser bundle) and baked at build time, so the image is
-# per environment. It is not a secret. No other build-time values.
+# per environment. It is not a secret. WORKFOLIO_BUILD_COMMIT (required) is the only other build-time value.
 
 # Pinned by multi-arch index digest (node 24.23.0, bookworm-slim, 2026-12-01). Bump deliberately, never implicitly.
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
@@ -45,6 +46,12 @@ COPY --from=build /repo/apps/dashboard/public apps/dashboard/public
 # Compose mounts tmpfs on both so the root filesystem can stay read-only. Pre-create them for plain `docker run`.
 RUN mkdir -p apps/dashboard/.next/cache apps/dashboard/.next/server/route-cache \
  && chown -R node:node apps/dashboard/.next/cache apps/dashboard/.next/server/route-cache
+# Build identity, as in apps/api/Dockerfile: required, root-owned, read-only, never an ENV. compose.yaml's dashboard
+# service refuses to start when it differs from the WORKFOLIO_BUILD_COMMIT being deployed.
+ARG WORKFOLIO_BUILD_COMMIT
+RUN printf '%s' "$WORKFOLIO_BUILD_COMMIT" | grep -Eqx '[0-9a-f]{40}' \
+ || { echo "WORKFOLIO_BUILD_COMMIT must be the full 40-hex commit (got '$WORKFOLIO_BUILD_COMMIT')" >&2; exit 1; } \
+ && printf '%s\n' "$WORKFOLIO_BUILD_COMMIT" > apps/dashboard/BUILD_COMMIT && chmod 0444 apps/dashboard/BUILD_COMMIT
 ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000 NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app/apps/dashboard
 USER node

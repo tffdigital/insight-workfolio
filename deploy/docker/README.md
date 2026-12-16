@@ -4,7 +4,7 @@ Images are built from the repo root and are free of secrets.
 
 ```bash
 docker build -f apps/api/Dockerfile --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-api:$(git rev-parse --short=12 HEAD) .
-docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> -t workfolio-dashboard:$(git rev-parse --short=12 HEAD) .
+docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-dashboard:$(git rev-parse --short=12 HEAD) .
 ```
 
 ## Colours
