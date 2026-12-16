@@ -5,19 +5,26 @@
 
 Accepted: https://<DNS name>[:port][/], nothing else. The name is lowercased and :443 and a trailing / are dropped.
 Refused: any scheme but https, credentials, a path, query or fragment, any IP literal in any spelling (dotted,
-integer, hex, octal, short forms, IPv6, IPv4-mapped IPv6), a trailing-dot name, non-ASCII, reserved TLDs, and the
-systemd production API by name, by an embedded address (nip.io/sslip.io style), or by DNS resolution.
+integer, hex, octal, short forms, IPv6, IPv4-mapped IPv6), a trailing-dot name, non-ASCII, reserved TLDs,
+wildcard-DNS services (nip.io, sslip.io, ...), the production address embedded in any name, and the known
+production hostnames.
+DNS is deliberately NOT consulted: the Docker stack runs on the same VPS as production, so its own custom domain
+legitimately resolves to the production IP. Names are judged by their text only, so the result never depends on
+whether DNS is configured yet.
 Tests: deploy/docker/test_public_api_url.py.
 """
 import ipaddress
 import re
-import socket
 import sys
 from urllib.parse import urlsplit
 
 # The systemd production API. The Docker dashboard must never be built against it.
 PRODUCTION_IPS = {ipaddress.ip_address("189.72.144.117")}
-PRODUCTION_HOSTS: set[str] = set()  # production DNS names, when it gets one
+# Names that reach the systemd production API (and their subdomains). srv2130302.hstgr.cloud is the VPS's
+# Hostinger hostname. Add production's own domain here when it gets one.
+PRODUCTION_HOSTS = {"srv2130302.hstgr.cloud"}
+# Wildcard-DNS services: <any address>.<service> resolves to that address, in more spellings than can be listed.
+WILDCARD_DNS = {"nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me", "local.gd", "nip.direct"}
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TLD = re.compile(r"[a-z]{2,63}|xn--[a-z0-9-]{1,59}")
 RESERVED_TLDS = {"localhost", "local", "internal", "invalid", "test", "example", "home", "lan", "arpa"}
@@ -35,14 +42,7 @@ def _embedded_forms(ip):
     return {".".join(o), "-".join(o), "%08x" % int(ip)}
 
 
-def resolve(host, port):
-    try:
-        return {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)}
-    except (socket.gaierror, UnicodeError):
-        return None
-
-
-def canonical(raw, resolver=resolve):
+def canonical(raw):
     if not isinstance(raw, str) or not raw or not raw.isascii() or not raw.isprintable() or any(c in raw for c in " \\"):
         raise Refused("must be a plain ASCII https URL without spaces or backslashes")
     if "?" in raw or "#" in raw:
@@ -79,16 +79,14 @@ def canonical(raw, resolver=resolve):
         raise Refused("must be a DNS name (letters, digits and -, with an alphabetic top-level domain)")
     if labels[-1] in RESERVED_TLDS:
         raise Refused(f"must not use the reserved top-level domain .{labels[-1]}")
-    if host in PRODUCTION_HOSTS or any(host.endswith("." + p) for p in PRODUCTION_HOSTS):
+    within = lambda names: any(host == n or host.endswith("." + n) for n in names)  # noqa: E731
+    if within(PRODUCTION_HOSTS):
         raise Refused("is the systemd production API")
+    if within(WILDCARD_DNS):
+        raise Refused("is a wildcard-DNS name (it can point at any address, production included)")
     for ip in PRODUCTION_IPS:
         if any(f in host for f in _embedded_forms(ip)):
             raise Refused("embeds the systemd production API address")
-    addrs = resolver(host, port or 443)
-    if addrs:
-        mapped = {a.ipv4_mapped or a for a in addrs if a.version == 6} | {a for a in addrs if a.version == 4}
-        if mapped & PRODUCTION_IPS:
-            raise Refused("resolves to the systemd production API")
     return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
 
 
@@ -100,6 +98,4 @@ if __name__ == "__main__":
     except Refused as e:
         print(f"DOCKER_PUBLIC_API_URL refused: {e}", file=sys.stderr)
         sys.exit(1)
-    if resolve(urlsplit(out).hostname, 443) is None:
-        print(f"warning: {urlsplit(out).hostname} does not resolve yet; checked by name only", file=sys.stderr)
     print(out)

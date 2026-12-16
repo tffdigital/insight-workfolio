@@ -1,24 +1,9 @@
-# Insight Workfolio on Hostinger Docker Manager. Guide: docs/deployment-hostinger-docker.md
-#
-# Docker Manager reads this file from a commit-pinned URL (guide, section 5). deploy/docker/compose.yml is the
-# separate host Blue/Green plan (host bind mounts, coexists with systemd): it is not used here.
-#
-# What this stack is:
-# - Two services from PREBUILT GHCR images: api (NestJS) and dashboard (Next.js standalone). Hostinger's
-#   Docker Manager refuses services with a build: section, so nothing is built on the VPS. Images are built and
-#   pushed by .github/workflows/docker-images.yml, tagged sha-<40-hex commit>. WORKFOLIO_BUILD_COMMIT picks the
-#   tag and is required. Local and CI builds add deploy/docker/compose.build.yaml.
-# - Ports bind to 127.0.0.1 only. Caddy on the host (it owns 80/443) is the only public entry. Nothing here
-#   binds 80/443, so the stack cannot take over the running site.
-# - Its own data volume (SQLite, OneDrive token, timelapse scratch). It never touches /var/lib/workfolio of
-#   the systemd deployment. Exactly ONE api container per database (API-13: in-memory locks and schedulers).
-# - Settings come from the Docker Manager environment variables (the project .env). See .env.example.
-#   No secrets are in this file or in the images.
-# - Screenshots go to their own OneDrive folder (InsightWorkfolio-Docker), never the production one by default.
-# - Build identity: WORKFOLIO_BUILD_COMMIT must be a full 40-hex commit, and the migrate and dashboard services
-#   refuse to run unless the image's read-only BUILD_COMMIT file (written at build time) is that same commit.
-# - Migrations never run implicitly. The migrate service does a read-only dry run unless
-#   WORKFOLIO_RUN_MIGRATIONS=true. The production API refuses to boot while a migration is pending.
+# Insight Workfolio on Hostinger Docker Manager. Read docs/deployment-hostinger-docker.md (section 2) first.
+# Must stay under 8192 characters (Hostinger API "content" limit; deploy/docker/ci-check.sh enforces it).
+# Prebuilt GHCR images only (Docker Manager refuses build:); local/CI builds add deploy/docker/compose.build.yaml.
+# Loopback ports only (host Caddy is the entry). Own external volume. ONE api container per database (API-13).
+# Settings: the project .env (.env.example). No secrets here or in the images. Migrations: dry run unless
+# WORKFOLIO_RUN_MIGRATIONS=true. migrate and dashboard refuse an image whose BUILD_COMMIT is not WORKFOLIO_BUILD_COMMIT.
 
 x-hardening: &hardening
   read_only: true
@@ -30,23 +15,19 @@ x-hardening: &hardening
     options: { max-size: "10m", max-file: "5" }
 
 x-api-image: &api-image
-  # Immutable per commit. The same image serves migrate and api.
   image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
 
 x-api-env: &api-env
-  # Container paths. Override DATABASE_URL only for a hosted database (libsql:// or https://).
   NODE_ENV: production
   HOST: 0.0.0.0
   PORT: "4000"
   DATABASE_URL: ${DATABASE_URL:-file:/var/lib/workfolio/db/workfolio.db}
   TIMELAPSE_DIR: /var/lib/workfolio/tmp/timelapses
   FFMPEG_PATH: /usr/bin/ffmpeg
-  # Own OneDrive folder: the API default (InsightWorkfolio) is the production one, so this stack never falls back
-  # to it. The migrate service refuses that name unless WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true (cutover only).
+  # Not the API defaults (production's folders); migrate refuses those names (guide, section 4).
   ONEDRIVE_ROOT_FOLDER: ${ONEDRIVE_ROOT_FOLDER:-InsightWorkfolio-Docker}
-  # Same for SCREENSHOT_STORAGE=graph: the API default (Workfolio Screenshots) is the production folder name.
   GRAPH_FOLDER: ${GRAPH_FOLDER:-Workfolio Screenshots Docker}
-  # Host Caddy reaches the container through this network's gateway: trust only that address.
+  # Host Caddy reaches the container through this network's gateway.
   TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
 
 services:
@@ -59,20 +40,17 @@ services:
       <<: *api-env
       WORKFOLIO_RUN_MIGRATIONS: ${WORKFOLIO_RUN_MIGRATIONS:-false}
       WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
-      # The commit this deploy asked for (the same value that picked the image tag). Checked against the image.
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        # Preflight, before anything touches the database. Any failure keeps the api service from starting.
-        # 1. Build identity: a full 40-hex commit, and the image really is that commit (its read-only BUILD_COMMIT
-        #    file, written at build time). Catches a tag that was moved or re-pushed under another commit.
+        # Preflight before any database access; a failure keeps api from starting. 1. build identity
         printf %s "$$WORKFOLIO_DEPLOY_COMMIT" | grep -Eqx '[0-9a-f]{40}' || {
           echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$WORKFOLIO_DEPLOY_COMMIT' is not a full 40-hex commit." >&2; exit 1; }
         image=$$(cat /app/apps/api/BUILD_COMMIT 2>/dev/null)
         [ "$$image" = "$$WORKFOLIO_DEPLOY_COMMIT" ] || {
           echo "REFUSED: the api image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$WORKFOLIO_DEPLOY_COMMIT." >&2; exit 1; }
-        # 2. Storage isolation (names ignore case and spaces). Production uses the API defaults.
+        # 2. storage isolation (names ignore case and spaces)
         norm() { printf %s "$$1" | tr '[:upper:]' '[:lower:]' | tr -d ' '; }
         if [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != "true" ]; then
           if [ "$$(norm "$$ONEDRIVE_ROOT_FOLDER")" = insightworkfolio ]; then
@@ -81,7 +59,6 @@ services:
           if [ "$$SCREENSHOT_STORAGE" = graph ] && [ "$$(norm "$$GRAPH_FOLDER")" = workfolioscreenshots ]; then
             echo "REFUSED: GRAPH_FOLDER=$$GRAPH_FOLDER is the production folder. Use another name." >&2; exit 1
           fi
-          # A folder ID cannot be told apart from production's: address the stack's folder by its name instead.
           if [ "$$SCREENSHOT_STORAGE" = graph ] && [ -n "$${GRAPH_FOLDER_ID:-}" ]; then
             echo "REFUSED: GRAPH_FOLDER_ID is set; it may be the production folder. Leave it out and use GRAPH_FOLDER." >&2; exit 1
           fi
@@ -115,21 +92,18 @@ services:
     mem_limit: 2g
     stop_grace_period: 30s
     networks: [app]
-    # The image HEALTHCHECK probes /api/v1/health (liveness). /api/v1/ready also checks storage, so a
-    # OneDrive outage must not restart the API. Check it by hand after a deploy.
+    # Image HEALTHCHECK = /api/v1/health (liveness). Check /api/v1/ready by hand after a deploy.
 
   dashboard:
     <<: *hardening
-    # The API origin the browser calls is baked into this image by CI (repository variable DOCKER_PUBLIC_API_URL).
+    # API origin baked in by CI (DOCKER_PUBLIC_API_URL). No server-side API calls, so no depends_on.
     image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
     restart: unless-stopped
-    # The browser calls the API at the baked origin; the dashboard makes no server-side API calls,
-    # so it does not wait for the api service.
     environment:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
-    # Same build-identity check as migrate: refuse to serve an image built from another commit.
+    # Same build-identity check as migrate.
     entrypoint: ["/usr/bin/tini", "--", "/bin/sh", "-c"]
     command:
       - |
@@ -151,8 +125,7 @@ services:
 
 volumes:
   workfolio-data:
-    # External: created once on the VPS (docker volume create insight-workfolio-data). Compose never creates or
-    # deletes it, so replacing or removing the Docker Manager project, or down -v, cannot delete the database.
+    # Created once by hand; down -v and project replace keep it. Never docker volume prune -a (guide, section 7).
     external: true
     name: insight-workfolio-data
 

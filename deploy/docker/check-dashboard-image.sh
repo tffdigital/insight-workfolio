@@ -3,7 +3,7 @@
 #   deploy/docker/check-dashboard-image.sh <image> <api origin> <40-hex commit>
 # - its read-only BUILD_COMMIT file is <commit>;
 # - the browser bundle (.next/static) has <api origin> baked in;
-# - nothing in the image names the systemd production API (PRODUCTION_IPS in public_api_url.py), and the browser
+# - nothing in the image names the systemd production API (PRODUCTION_IPS/HOSTS in public_api_url.py), and the browser
 #   bundle has no other API fallback (localhost:4000).
 # Used by .github/workflows/docker-images.yml (before push) and deploy/docker/ci-check.sh.
 # shellcheck disable=SC2015  # "A && pass || fail": pass only echoes
@@ -16,7 +16,7 @@ report=$(docker run --rm --network none --user node --entrypoint /bin/sh "$image
   echo "commit=$(cat BUILD_COMMIT)"
   echo "mode=$(stat -c %a:%U BUILD_COMMIT)"
   echo "with_api=$(grep -rlF -- "$1" .next/static | wc -l)"
-  echo "production=$(grep -rlE "189[.]72[.]144[.]117" /app | wc -l)"
+  echo "production=$(grep -rliE "189[.]72[.]144[.]117|srv2130302[.]hstgr[.]cloud" /app | wc -l)"
   echo "fallback=$(grep -rlE "(localhost|127[.]0[.]0[.]1):4000" .next/static | wc -l)"
 ' sh "$api")
 echo "$report"

@@ -83,6 +83,9 @@ wait_healthy() {
 }
 
 echo "== 1. compose.yaml as Docker Manager would read it (defaults)"
+# Hostinger's API takes the compose file in one "content" field (URL or YAML), maxLength 8192 characters.
+size=$(wc -c < compose.yaml | tr -d ' ')
+[ "$size" -le 8192 ] && ok "compose.yaml is $size bytes, within 8192 (pastable)" || bad "compose.yaml is $size bytes, over Hostinger's 8192"
 if docker compose -f compose.yaml config -q 2> /dev/null; then bad "a missing WORKFOLIO_BUILD_COMMIT must be refused"; else ok "missing WORKFOLIO_BUILD_COMMIT is refused"; fi
 cfg=$(WORKFOLIO_BUILD_COMMIT="$commit" docker compose -f compose.yaml config --format json)
 q() { jq -r "$1" <<< "$cfg"; }
