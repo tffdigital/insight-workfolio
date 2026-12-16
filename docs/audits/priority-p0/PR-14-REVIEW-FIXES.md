@@ -1,0 +1,45 @@
+# PR #14: review findings and fixes (2026-12-16)
+
+Follow-up to the read-only audit of `ae5e1b7`. Two kinds of evidence are kept apart here: **automated** (simulated OS events, run by developers and CI) and **physical** (a person on a real Mac or PC). **No physical test has been run.**
+
+## Findings
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 1 | High | Launch at login would be switched on for existing employees at upgrade: a missing `prefs.json` was taken as a new installation | **Fixed**, 10 automated tests. [`LAUNCH-AT-LOGIN.md`](../../desktop/LAUNCH-AT-LOGIN.md) |
+| 2 | High | Physical macOS and Windows tests not run | **Open.** [Checklist](SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md), 66 rows, all NOT RUN |
+| 3 | Medium | A check before attendance was loaded after a restart deleted the lock marker, so that break never ended at the unlock (found during this review) | **Fixed**, tested |
+| 4 | Medium | After a missed unlock, a break the employee ended and restarted by button within 15 s was ended by the next check (found during this review) | **Fixed**, tested |
+| 5 | Medium | Checklist without launch-at-login, offline, Windows Hello, Touch ID, power key, tray and powered or audio lid-close rows | **Fixed**: rows and automated coverage table added |
+| 6 | Medium | CI had run against an old `main` | **Fixed**: current `main` merged in (no conflicts, no history rewritten) |
+| 7 | Medium | Mac employees' worked time goes down for manual locks | Intended (owner, Q8). Documented for employees: [`P0-EMPLOYEE-CHANGES.md`](../../releases/P0-EMPLOYEE-CHANGES.md). **They must be told before the release** |
+| 8 | Medium | After 0039 an older API build refuses the database | By design. Documented: `docs/deployment-hostinger-docker.md` §9 |
+| 9 | Low | A failed launch-at-login registration was never retried | **Fixed**: three starts |
+| 10 | Low | The launch-at-login default could open System Settings unasked on macOS | **Fixed** |
+| 11 | Low | Export file names said `draft1` | **Fixed** |
+| 12 | Low | Q8 decision record called the work uncommitted; PR #5's audit was missing here | **Fixed**: audit commit `e714c94` carried over with its author, then a dated note added above the unchanged text |
+
+## Screen lock, reviewed
+
+One code path serves both platforms (`collector.rs` → `lock-break.ts` → offline queue → API). Windows behaviour on `main` is kept, and stricter: display-off or a wake during the 2 s confirmation now cancels it. Known and unchanged: no lock detection while monitoring is off; no dedicated lid sensor; an app that is not running at the unlock ends the break at its next start; a late unlock after an automatic clock-out leaves one visible rejected event.
+
+## Migration 0039, reviewed
+
+- One nullable column with a CHECK. On a populated 0037 database: existing breaks, indexes and triggers unchanged, cause empty, an open break still ends, old INSERTs still work, a second run does nothing (`break-cause.test.ts`).
+- 0038 stays reserved: applied later, it is filled in once (`migration-order.test.ts`). No migration was edited or renumbered.
+- Old desktop with new API: breaks are stored without a cause. New desktop with old API: the unknown field is dropped. Existing desktop queues get the column when opened (`queue.rs` tests). Deploy the API first.
+- There is no down-migration. Going back means restoring the backup taken before, and losing what was written since.
+- Never run against production or any live database in this work.
+
+## Automated results (local, 2026-12-16, Node 24)
+
+| Suite | Before (`ae5e1b7` + current `main`) | After |
+|---|---|---|
+| API | 775 / 775 | 776 / 776 |
+| Shared | 180 / 180 | 180 / 180 |
+| Database | 54 / 54 | 55 / 55 |
+| Dashboard unit; build; smoke | 158 / 158; not run | 158 / 158; OK; 53 routes |
+| Desktop TypeScript | 114 / 114 | 118 / 118 |
+| Rust, on Linux | 98 passed, 11 failed, 1 ignored | 110 passed, the same 11 failed, 1 ignored |
+
+The 11 Rust failures are screenshot tests that need macOS or Windows; nothing captures a screen on Linux, which the app does not support. The macOS and Windows jobs on the PR are the real result for Rust. For findings 1 and 3 the old behaviour was put back once: the new tests fail with it.

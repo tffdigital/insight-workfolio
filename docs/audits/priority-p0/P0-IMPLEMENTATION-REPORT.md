@@ -4,6 +4,7 @@
 - **Worktree / branch:** `insight-workfolio-p0` / `feature/p0-startup-clockout-lockbreak`, from `origin/main` @ `1e3def5`
 - **State:** all changes **uncommitted**. No commit, push, PR, merge, deploy or production migration was made. No other worktree was touched. One temporary baseline worktree was created to compare test results and then removed.
 - **Data:** synthetic accounts only, on in-memory or temp-file SQLite databases that were deleted after use. No production or employee data was accessed.
+- **Update 2026-12-16 (PR #14):** this report describes 2026-12-10. Since then the work was committed (`ae5e1b7`), reviewed and corrected; see [`PR-14-REVIEW-FIXES.md`](PR-14-REVIEW-FIXES.md). The auto-start section and limitation 2 below are **superseded**.
 - **Pre-implementation audit:** [`P0-FEATURE-AUDIT.md`](P0-FEATURE-AUDIT.md)
 
 ## Final verdicts
@@ -18,6 +19,9 @@
 ## What changed
 
 ### 1. Auto-start — default ON once, respects opt-outs
+
+> **Superseded 2026-12-16.** A missing `prefs.json` does not mean a new installation, so the rule below would have turned launch at login on for existing employees. Current behaviour: `docs/desktop/LAUNCH-AT-LOGIN.md`.
+
 - `apps/desktop/src-tauri/src/lib.rs` (setup): on the first run, release builds turn launch at login on once. A first run means two things: there is no `prefs.json` yet, **and** the OS shows the item was never registered. The prefs file is then written so it never happens again.
   - The OS check matters because a switch-off in System Settings or Task Manager does not write the prefs file. Without it, an upgrade would re-enable a launch at login the employee had turned off. The independent review found this; it is fixed.
   - Failures are logged and never block startup.
@@ -116,7 +120,7 @@ Scenarios already covered by existing tests: normal shift, already clocked out, 
 
 ## Remaining limitations / owner decisions
 1. **Migration number collision: RESOLVED 2026-12-11.** P0 now uses `0039_break_cause`; the leave branches keep `0038_leave_management`. See SCREEN-LOCK-BREAK-FINAL-REPORT §7. Old API builds refuse unknown migrations, so an API rollback after 0039 needs a DB restore.
-2. **Auto-start default on upgrade:** existing employees who never changed an in-app setting and never registered the login item get launch at login turned on at their first launch after upgrading. On macOS 13+ the OS shows a "Login item added" notification. Under some management policies macOS may ask for approval and open System Settings once.
+2. **Auto-start default on upgrade: FIXED 2026-12-16** (existing installations are never changed). Original text: existing employees who never changed an in-app setting and never registered the login item get launch at login turned on at their first launch after upgrading. On macOS 13+ the OS shows a "Login item added" notification. Under some management policies macOS may ask for approval and open System Settings once.
 3. **Leave semantics** (defined above): if the owner wants leave days exempt from auto clock-out, that is a product change in the worker.
 4. Known items left as-is:
    - Admin corrections keep `clockOutReason`/`cause` labels on a re-timed session or break.

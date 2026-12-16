@@ -3,6 +3,7 @@
 - **Date:** 2026-12-11 (pass 1: remediation; pass 2: owner decisions, migration renumber, reporting; see §13)
 - **Worktree / branch:** `insight-workfolio-p0` / `feature/p0-startup-clockout-lockbreak` (base `origin/main` 1e3def5)
 - **State:** uncommitted. No commit, push, PR, merge, VPS access, deploy or production DB change. No other worktree touched. Synthetic data only (temp-file / in-memory SQLite, deleted after use).
+- **Update 2026-12-16 (PR #14):** this report describes 2026-12-11. The work is now committed and pushed, Windows MSVC CI has run, and review fixes were made: [`PR-14-REVIEW-FIXES.md`](PR-14-REVIEW-FIXES.md). Physical tests are still **NOT RUN**.
 - **Builds on:** 2026-12-10 work recorded in [`P0-FEATURE-AUDIT.md`](P0-FEATURE-AUDIT.md) and [`P0-IMPLEMENTATION-REPORT.md`](P0-IMPLEMENTATION-REPORT.md). Auto Startup, Automatic Clock-Out and Leave Management were not modified in this pass.
 
 ## Final verdict
@@ -210,7 +211,7 @@ The exact step-by-step checklist with evidence columns is in [`SCREEN-LOCK-BREAK
 - The dashboard Monthly and Summary pages do not show the new column on screen; it appears in their JSON and file exports only.
 - Admin corrections of a lock break keep `cause`.
 - An older desktop reading a newer queue uploads lock breaks as manual.
-- Timesheet export file names still say `draft1`. Only the in-file `Format` value moved to `timesheet-csv-draft-2`; file names were left alone so download names do not change.
+- ~~Timesheet export file names still say `draft1`; only the in-file `Format` value moved to `timesheet-csv-draft-2`.~~ Changed 2026-12-16: file names say `draft2` too.
 - Draft PR #5 (Q8) is superseded by this branch for code.
 
 ## 12. Independent QA verdict

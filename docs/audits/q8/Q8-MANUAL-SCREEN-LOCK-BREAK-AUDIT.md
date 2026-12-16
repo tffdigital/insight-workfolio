@@ -1,3 +1,21 @@
+> **Note added 2026-12-16. The audit below is the original of 2026-12-03, unchanged** (PR #5, commit `e714c94`), including its findings and its NO-GO.
+> PR #5's implementation is superseded by **PR #14** (`feature/p0-startup-clockout-lockbreak`), which contains the same change plus improvements. Where the findings stand there:
+>
+> | Finding | In PR #14 |
+> |---|---|
+> | M-1 lid close with a slow suspend | Improved in code: display-off or a wake while a lock is being confirmed cancels it, and confirming needs the display on. Automated tests only; **hardware test still pending** (M-10, M-21, M-22, W-8, W-21, W-22) |
+> | M-2 webview delivery while locked or hidden | Open: **hardware test pending** (M-1, M-25, W-20) |
+> | L-1 break over-counted if the app was not running at the unlock | Unchanged, accepted |
+> | L-2 hot corner "Start Screen Saver" counts as a break | Unchanged, owner awareness |
+> | L-3 Touch ID, power key and remote locks | Open: hardware test pending (M-19, M-20, W-19) |
+> | L-4 old branch base | Closed: PR #14 is based on current `main` |
+> | L-5 red CI from an API test flake | Closed: fixed on `main` by PR #7 |
+>
+> "No backend, database or dashboard change" was true of PR #5 only: PR #14 also records why a break started (migration `0039_break_cause`) and shows it.
+> The physical macOS and Windows tests of §9 are still **mandatory and not done**. They are tracked in [the PR #14 checklist](../priority-p0/SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md).
+
+---
+
 # Q8 — Manual Screen-lock BREAK: Audit Report
 
 | Field | Value |

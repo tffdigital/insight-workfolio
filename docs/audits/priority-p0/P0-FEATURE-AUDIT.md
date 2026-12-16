@@ -71,7 +71,7 @@ Known limitations (not changed here): a later admin correction of `clock_out_at`
 
 | Gap | Change | Owner area |
 |---|---|---|
-| Autostart off by default | Turn on once on first run (no prefs file), release builds only; a later opt-out is never overridden | desktop Rust (`lib.rs`, `prefs.rs`) |
+| Autostart off by default | Turn on once on first run (no prefs file), release builds only; a later opt-out is never overridden. **Corrected 2026-12-16:** "no prefs file" also matched existing installations; now new installations only (`docs/desktop/LAUNCH-AT-LOGIN.md`) | desktop Rust (`lib.rs`, `prefs.rs`, `autostart.rs`) |
 | macOS lock = IDLE | Cherry-pick `2f5db57` (no commit) | desktop Rust + TS |
 | No break cause | `cause` on queued events → sync payload → `break_sessions.cause` (migration `0039_break_cause` (renumbered from 0038 on 2026-12-11)) → API → dashboard labels | desktop queue, shared, API, DB, dashboard |
 | Auto clock-out invisible on timesheet | "automatic clock-out" tag on admin timesheet | dashboard |

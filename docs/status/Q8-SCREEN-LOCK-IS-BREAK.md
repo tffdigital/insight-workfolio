@@ -9,9 +9,11 @@
 | Requirement | Active input = WORKING. Inactivity past the configured threshold = IDLE. macOS screen lock = BREAK. Windows screen lock (Win+L) = BREAK. Manual break = BREAK. Screen lock and inactivity are separate events, never equivalent. |
 | Previous (wrong) interpretation | "A lock is IDLE, never BREAK, on both OSes." It deleted the Windows lock→break from `main` (`06bb9ed`) and kept macOS locks IDLE. Reverted before any commit/push; the patch is kept outside the repo as evidence. |
 | What `main` had | Windows only: `collector.rs` `LOCK_BREAKS = cfg!(windows)`; macOS kept every lock as IDLE. |
-| Status | Committed `2f5db57` on `feature/q8-screen-lock-break` (from `origin/main` `3be9c63`), pushed; **draft PR #5**. Not merged, released or deployed. Audit 2026-12-03: `docs/audits/q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md`. |
+| Status | **Implemented in draft PR #14** (`feature/p0-startup-clockout-lockbreak`), which supersedes the first version, `2f5db57` on `feature/q8-screen-lock-break` (draft PR #5). Committed and pushed; not merged, released or deployed (as of 2026-12-16). Audit of the first version, 2026-12-03: `docs/audits/q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md`. |
 
 ## Behaviour now implemented
+
+> PR #14 adds to the points below: display-off or a wake within the 2 s confirmation cancels the lock; a lock break is not ended while another user's session is in front or the computer sleeps; the marker survives until attendance is loaded and is dropped when the employee presses a break button; the break is stored with its cause (`SCREEN_LOCK`, migration `0039_break_cause`) and shown in the dashboard and reports. So point 8's "no API, database, schema or dashboard change" describes PR #5 only.
 
 One code path for both platforms (no platform gate anywhere):
 
@@ -103,4 +105,4 @@ The owner confirmed the implementation matches the intended requirement and aske
 | Manual break | independent; **never ended by an unlock** |
 
 The earlier open question (should a lock after inactivity be a break?) is closed: **no**, it stays IDLE.
-Physical macOS and Windows testing remains **mandatory before merge**. Pushed as draft PR #5; not merged or released.
+Physical macOS and Windows testing remains **mandatory before merge**. First pushed as draft PR #5, now in draft PR #14; not merged or released.

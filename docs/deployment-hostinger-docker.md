@@ -168,7 +168,7 @@ Not part of this change. Outline only:
 2. Stop the systemd API. From then on there is one writer.
 3. Copy the DB with `sqlite3 -readonly … ".backup"` into the volume's `db/workfolio.db`, and the OneDrive token file into `secrets/`. Use the same `ONEDRIVE_TOKEN_KEY`. Then `chown 1000:1000`.
 4. The deployed commit must match the DB schema. Run a dry run first. A newer schema than the build makes the API refuse to boot.
-   A production DB at `0036` shows exactly one pending migration, `0037` (§9). Back up, then apply it with `WORKFOLIO_RUN_MIGRATIONS=true`.
+   A production DB at `0036` shows two pending migrations, `0037` and `0039` (§9). Back up, then apply them with `WORKFOLIO_RUN_MIGRATIONS=true`.
    For the copied OneDrive connection, set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
 5. Point Caddy's `/api/*` and `/*` at 4100/3100 and restart Caddy.
 6. Keep the systemd units installed but stopped, for rollback.
@@ -181,6 +181,8 @@ sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FRO
 ```
 
 **What 0037 changes.** It adds two tables, `shift_notification_settings` (one row, every reminder off) and `shift_notifications`, with three indexes and one trigger. It changes no existing table or row.
+
+**What 0039 changes.** It adds one nullable column, `break_sessions.cause` (`SCREEN_LOCK`, or empty for a break started by hand). Existing breaks stay as they are, with an empty cause. `0038` is reserved for Leave Management: a database that already has 0039 applies 0038 later, once. Everything below about 0037 holds for 0039 too. A database at `0036` gets both in one run, and one backup taken before that run covers both. A database already at `0037` needs a new backup before 0039, or a rollback would also lose what was written since 0037.
 
 **Why the old build then stops working.** Every build refuses to start on a database that records a migration it does not know (`Database has migrations this build does not know (0037_shift_notifications); refusing to start`). That is deliberate, and it holds although 0037 is additive. There are no down-migrations. **So after 0037, going back to old code always means going back to the old database.**
 

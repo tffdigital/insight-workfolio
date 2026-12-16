@@ -1,7 +1,7 @@
 # Timesheet CSV and Excel export (F03), DRAFT format
 
 **Status: draft, not approved.** The business has not chosen a payroll or accounting format. This
-format (`timesheet-csv-draft-1`, `TIMESHEET_CSV_FORMAT` in `packages/shared/src/export.ts`) is a
+format (`timesheet-csv-draft-2`, `TIMESHEET_CSV_FORMAT` in `packages/shared/src/export.ts`) is a
 proposal built only from data the system already records. Do not feed it into payroll as is.
 
 ## Where
@@ -28,7 +28,9 @@ proposal built only from data the system already records. Do not feed it into pa
   downloads. There is no save dialog, so "cancel" means the Cancel button while the file is prepared
   (the request is aborted and nothing is saved).
 
-## Rows and columns (draft-1)
+## Rows and columns (draft-2)
+
+Draft-2 (December 2026) adds column 17 at the end and changes nothing else: columns 1 to 16 keep their position and values. File names changed from `…-draft1_` to `…-draft2_` with it. Anything that reads the files by name, by column count or by the `Format` value needs that update.
 
 One row per shift (attendance session) whose clock-in falls on a local date in the range, sorted by
 clock-in. A shift crossing midnight belongs to the day it started, as on the timesheet.
@@ -51,6 +53,7 @@ clock-in. A shift crossing midnight belongs to the day it started, as on the tim
 | 14 | No activity record minutes | calculated | worked − active − idle | Time with no activity data. Empty for open shifts |
 | 15 | Corrected | recorded | approved correction | `Yes` / `No` |
 | 16 | Clock-in source | recorded | | `Desktop app`, `Desktop app (offline, synced later)` or `Approved correction` |
+| 17 | Screen-lock break minutes | calculated | breaks with cause `SCREEN_LOCK` | Part of column 10, not in addition to it. Whole minutes, rounded down. Empty for open shifts. Breaks from before migration 0039 or from older apps count as 0 here |
 
 Not included: internal ids (session, employee, user, device), application names, window titles,
 websites, productivity scores (none of the last three is collected), pending correction requests,
@@ -72,7 +75,7 @@ Built on the server with [`write-excel-file`](https://www.npmjs.com/package/writ
 (about nine dependencies, last release 2023) and the npm `xlsx` package (0.18.5, unmaintained on npm,
 with published advisories). Code: `apps/api/src/attendance/timesheet-xlsx.ts`.
 
-- **Sheet "Timesheet":** the same 16 columns, headers and rows as the CSV. Bold shaded header row,
+- **Sheet "Timesheet":** the same 17 columns, headers and rows as the CSV. Bold shaded header row,
   frozen; filter on the header row; column widths from the column list.
   - Text columns are String cells with the Text (`@`) format: stored as strings, never formulas, so
     `=HYPERLINK(…)` in a name is shown as typed. No apostrophe is added (unlike the CSV, where it is
@@ -84,7 +87,7 @@ with published advisories). Code: `apps/api/src/attendance/timesheet-xlsx.ts`.
   - Minute columns are numbers (format `0`); unknown values (open shifts) are **blank, never 0**.
 - **Sheet "Summary":** format version and draft notice, employee code, name and time zone, the work
   date range, generation time (UTC), and only exact counts and column sums: shifts, completed
-  shifts, open shifts, and the sums of Worked, Break, Active, Idle and No-activity-record minutes, each
+  shifts, open shifts, and the sums of Worked, Break, Active, Idle, No-activity-record and Screen-lock break minutes, each
   with a note saying which rows have a value. No overtime, paid hours, leave or other business
   figures. Each row is rounded down before summing, so a sum can be slightly below a total computed
   from unrounded time (e.g. the History tab); the sheet says it is a column sum.

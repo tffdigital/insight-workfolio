@@ -270,6 +270,7 @@ itself, so a window shown from outside would fail to hide on the next close.
   if the value points at this exe *and* Task Manager has not disabled it
   (`…\Explorer\StartupApproved\Run`). Turning it on in the app clears a Task Manager "Disabled".
   The value name equals the product name, which is what the Tauri uninstaller removes.
+  On by default for new installations only, never changed by an upgrade: `docs/desktop/LAUNCH-AT-LOGIN.md`.
 - `prefs.json` is in `%APPDATA%` (roaming profile folder; it holds only two booleans). Its ACL is
   the default per-user profile ACL (the user, SYSTEM, Administrators); no extra ACL is set.
 
