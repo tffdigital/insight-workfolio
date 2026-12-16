@@ -105,4 +105,4 @@ The owner confirmed the implementation matches the intended requirement and aske
 | Manual break | independent; **never ended by an unlock** |
 
 The earlier open question (should a lock after inactivity be a break?) is closed: **no**, it stays IDLE.
-Physical macOS and Windows testing remains **mandatory before merge**. First pushed as draft PR #5, now in draft PR #14; not merged or released.
+Physical macOS and Windows testing was mandatory before merge. **Since 2026-12-16 (owner) it is mandatory after deployment, before the desktop app reaches employees:** `docs/releases/P0-POST-DEPLOYMENT-VALIDATION.md`. First pushed as draft PR #5, now in draft PR #14; not merged or released.

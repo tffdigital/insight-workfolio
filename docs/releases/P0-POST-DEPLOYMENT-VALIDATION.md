@@ -1,8 +1,58 @@
-# P0 physical hardware test checklist: screen lock = break, and launch at login
+# P0 post-deployment validation: 66 physical tests (screen lock = break, launch at login)
 
-Companion to [`SCREEN-LOCK-BREAK-FINAL-REPORT.md`](SCREEN-LOCK-BREAK-FINAL-REPORT.md) §10, the [Q8 audit](../q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md) §9 and [`LAUNCH-AT-LOGIN.md`](../../desktop/LAUNCH-AT-LOGIN.md).
+For PR #14. Companion to the [pre-merge checklist](P0-PRE-MERGE-CHECKLIST.md), [what changes for employees](P0-EMPLOYEE-CHANGES.md), the [final report](../audits/priority-p0/SCREEN-LOCK-BREAK-FINAL-REPORT.md) §10, the [Q8 audit](../audits/q8/Q8-MANUAL-SCREEN-LOCK-BREAK-AUDIT.md) §9 and [`LAUNCH-AT-LOGIN.md`](../desktop/LAUNCH-AT-LOGIN.md).
 
-**Status: NOT RUN. No row has been run on real hardware.** Automated tests (last section) use simulated OS events and do not count here.
+**Status: 66 of 66 NOT RUN (34 macOS, 32 Windows). Nothing here has been run on real hardware.** Automated tests (last section) use simulated OS events and do not count.
+
+> **Decision, 2026-12-16 (project owner):** these tests are **deferred, not waived**. They no longer block merging PR #14. They are **mandatory after deployment**. This replaces the earlier rule "mandatory before merge" (Q8). The risk accepted with it: the code is merged without proof on a real Mac or PC.
+
+## When they run
+
+Merging deploys nothing, and deploying the server changes nothing for employees: the new lock and login behaviour is in the **desktop app**, which is released separately. That gives a safe window:
+
+| Step | What | Gate |
+|---|---|---|
+| 1 | Merge PR #14 | [Pre-merge checklist](P0-PRE-MERGE-CHECKLIST.md) |
+| 2 | Deploy the server (API, dashboard, migration 0039) | Separate approval, verified backup |
+| 3 | **Run the 66 tests** with the new desktop build on test computers only. The release stays unpublished (`DRAFT` or `TESTING`) | This document |
+| 4 | Publish the desktop app to employees, 10 to 25% first | All of "Finish" below, plus the approved monitoring notice and employee communication in [`P0-EMPLOYEE-CHANGES.md`](P0-EMPLOYEE-CHANGES.md) |
+
+**Do not publish the desktop release to employees before step 3 is finished.** From then on a defect changes real working time.
+
+| Group | macOS | Windows | Total |
+|---|---|---|---|
+| No server needed (CI "Test" installers; may also run earlier) | AM-1, 2, 3, 7, 8 | AW-1, 2, 3, 4, 5, 7, 8 | 12 |
+| Connected build needed, launch at login | AM-4, 5, 6 | AW-6 | 4 |
+| Connected build needed, screen lock | M-1 to M-26 | W-1 to W-24 | 50 |
+
+## Rules when testing against the production server
+
+Use a staging server if there is one by then. If not:
+
+- Only a dedicated test employee, in a team of its own. Never a real employee's account or computer.
+- **Attendance cannot be deleted.** The test shifts and breaks stay in the database and show in organisation reports and exports. Name the employee clearly (for example `QA-TEST`) and deactivate the account afterwards.
+- **Change no organisation-wide setting for a test** (monitoring, screenshots, notices, idle threshold): it would affect every employee.
+  - M-16 and W-15: use the variant "notice not accepted", with a second test employee.
+  - M-18 and W-17: only if screenshots are already on. Otherwise `BLOCKED`, with that reason.
+  - M-17 and W-16: give the test employee a shift of their own.
+- Install the signed package by hand on the test computers. `TESTING` offers it only to devices registered by administrators.
+
+## If a test fails
+
+1. Stop. Keep the release unpublished. Record the exact times and evidence.
+2. If it was already published: **Disable** the release (Dashboard › Desktop app updates). New devices stop getting it; installed apps keep it.
+3. Fix it in a new PR and release a higher version. Installed apps never move to a lower one.
+4. Repeat the failed row and every row that the fix can affect.
+5. Correct wrong breaks with a normal correction. **Do not restore the database for a desktop defect**: that loses everyone's later attendance.
+
+These stop the rollout: launch at login turned on for an existing installation or coming back after a switch-off; opening at login clocks someone in; a lock break missing, doubled or ending before the unlock; idle, sleep or a closed lid recorded as a lock break; a break started by button ended by an unlock.
+
+## Finish
+
+- No row is `NOT RUN` or `FAIL`. Every `BLOCKED` row has a written decision from the owner.
+- Both sign-off lines at the end are filled in.
+
+## How to record
 
 - **Actual result / status:** `NOT RUN`, `PASS`, `FAIL` or `BLOCKED`, with what was seen. Only the person who ran the row on the device fills it in.
 - **Evidence:** file name or link of the screenshot, recording or log. `PASS` without evidence does not count.
@@ -12,10 +62,10 @@ Companion to [`SCREEN-LOCK-BREAK-FINAL-REPORT.md`](SCREEN-LOCK-BREAK-FINAL-REPOR
 
 **C, every lock test:** clocked in, activity monitoring on, notice accepted, and input (typing or mouse) within 30 s before the lock unless the steps say otherwise.
 
-- **Build:** a build of branch `feature/p0-startup-clockout-lockbreak` that contains these changes.
+- **Build:** a build that contains PR #14.
   - macOS: a signed `.app`, or the debug app via `verify:native`.
-  - Windows: the CI QA NSIS artifact (`windows-desktop` job). **Lock tests need a server:** run the `CI` workflow by hand on the PR branch with `desktop_api_url` and `desktop_dashboard_url` set to the staging API. That build has the production identity, so use it only on a test computer. The installers of ordinary push runs point at a placeholder that can never be reached; they are enough for AM-1, 2, 3, 7, 8 and AW-1, 2, 3, 4, 5, 7, 8 (skip signing in; for AW-4 and AW-5 set the Run entry by hand). AM-4, 5, 6 and AW-6 use the switch in Settings, which needs a sign-in, so they need the connected build too.
-- **Data:** a staging or throwaway API with a synthetic test employee only. No production database, no real employee data.
+  - Windows: the CI QA NSIS artifact (`windows-desktop` job). **Lock tests need a server:** run the `CI` workflow by hand on the PR branch with `desktop_api_url` and `desktop_dashboard_url` set to the server's addresses. That build has the production identity and is unsigned, so use it only on a test computer. Repeat at least the launch-at-login rows on the signed release candidate. The installers of ordinary push runs point at a placeholder that can never be reached; they are enough for AM-1, 2, 3, 7, 8 and AW-1, 2, 3, 4, 5, 7, 8 (skip signing in; for AW-4 and AW-5 set the Run entry by hand). AM-4, 5, 6 and AW-6 use the switch in Settings, which needs a sign-in, so they need the connected build too.
+- **Data:** a synthetic test employee only, no real employee data. On the production server, the rules above apply.
 - **Org settings:** activity monitoring ON. The employee has accepted the monitoring notice, unless the row says otherwise.
 - **macOS:** System Settings › Lock Screen › "Require password after screen saver begins or display is turned off" = **Immediately**.
 - **Windows:** Settings › Accounts › Sign-in options › "If you've been away, when should Windows require you to sign in again?" = **When PC wakes up from sleep**.
@@ -138,11 +188,11 @@ Record Task Manager › Startup apps, `reg query HKCU\Software\Microsoft\Windows
 | Windows Hello, Touch ID unlock | None possible: the OS sends the same unlock event for every method | M-26, W-18 |
 | Touch ID / power key lock | None: which events and input the key produces is known only on hardware | M-19, M-20, W-19 |
 | App hidden in the tray or menu bar | None: webview throttling exists only in the real app | M-25, W-20 |
-| Launch at login: new, upgrade, on, off, failure, interruption | `autostart.rs`, 10 tests with a simulated OS registration | AM-1 to AM-8, AW-1 to AW-8 |
+| Launch at login: new, upgrade, on, off, failure, interruption | `autostart.rs`, 11 tests with a simulated OS registration | AM-1 to AM-8, AW-1 to AW-8 |
 
 ## Windows build verification (CI)
 
-- The `windows-desktop` job in `.github/workflows/ci.yml` (windows-latest, MSVC) compiles the `cfg(windows)` code, runs clippy, `cargo test` with the Windows-only tests, and on pushes builds the unsigned NSIS installer for the rows above. It runs on PR #14: see the PR's checks for the result on the latest commit.
+- The `windows-desktop` job in `.github/workflows/ci.yml` (windows-latest, MSVC) compiles the `cfg(windows)` code, runs clippy, `cargo test` with the Windows-only tests, and on pushes builds the unsigned NSIS installer for the rows above. It ran on PR #14: see the PR's checks.
 - It is not a physical test: nobody locks, sleeps or signs in on that machine.
 
 ## Sign-off

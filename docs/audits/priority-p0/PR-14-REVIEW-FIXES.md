@@ -7,7 +7,7 @@ Follow-up to the read-only audit of `ae5e1b7`. Two kinds of evidence are kept ap
 | # | Severity | Finding | State |
 |---|---|---|---|
 | 1 | High | Launch at login would be switched on for existing employees at upgrade: a missing `prefs.json` was taken as a new installation | **Fixed**, 10 automated tests. [`LAUNCH-AT-LOGIN.md`](../../desktop/LAUNCH-AT-LOGIN.md) |
-| 2 | High | Physical macOS and Windows tests not run | **Open.** [Checklist](SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md), 66 rows, all NOT RUN |
+| 2 | High | Physical macOS and Windows tests not run | **Open, deferred by the owner on 2026-12-16** to after deployment, before the desktop app reaches employees. [66 rows, all NOT RUN](../../releases/P0-POST-DEPLOYMENT-VALIDATION.md) |
 | 3 | Medium | A check before attendance was loaded after a restart deleted the lock marker, so that break never ended at the unlock (found during this review) | **Fixed**, tested |
 | 4 | Medium | After a missed unlock, a break the employee ended and restarted by button within 15 s was ended by the next check (found during this review) | **Fixed**, tested |
 | 5 | Medium | Checklist without launch-at-login, offline, Windows Hello, Touch ID, power key, tray and powered or audio lid-close rows | **Fixed**: rows and automated coverage table added |

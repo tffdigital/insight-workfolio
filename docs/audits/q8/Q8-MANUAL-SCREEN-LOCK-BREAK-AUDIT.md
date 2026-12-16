@@ -12,7 +12,7 @@
 > | L-5 red CI from an API test flake | Closed: fixed on `main` by PR #7 |
 >
 > "No backend, database or dashboard change" was true of PR #5 only: PR #14 also records why a break started (migration `0039_break_cause`) and shows it.
-> The physical macOS and Windows tests of §9 are still **mandatory and not done**. They are tracked in [the PR #14 checklist](../priority-p0/SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md).
+> The physical macOS and Windows tests of §9 are still **mandatory and not done**. On 2026-12-16 the owner moved them from before the merge to after deployment, before the desktop app reaches employees. They are tracked in [the post-deployment validation](../../releases/P0-POST-DEPLOYMENT-VALIDATION.md).
 
 ---
 

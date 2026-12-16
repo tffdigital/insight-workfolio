@@ -2,6 +2,15 @@
 
 For the desktop release that contains PR #14. **Not released yet.** Tell employees before they get it: the first change affects recorded working time on Macs.
 
+> **Release gate. No employee may get this version until all of these are done.** They do not block merging PR #14 or deploying the server.
+>
+> | Required | Who | Name | Date |
+> |---|---|---|---|
+> | New monitoring notice wording approved (last section) | HR/Legal | **pending** | |
+> | Notice published and set as required in Settings › Monitoring | Administrator | **pending** | |
+> | Employees and managers told about sections 1 to 3 | HR / management | **pending** | |
+> | 66 physical tests finished: [`P0-POST-DEPLOYMENT-VALIDATION.md`](P0-POST-DEPLOYMENT-VALIDATION.md) | Testers, owner | **pending** | |
+
 ## 1. Locking a Mac yourself is now a break
 
 | | Before | After |
@@ -32,6 +41,8 @@ On a computer where the app is installed for the first time, it opens when you s
 **If you already have the app, nothing changes:** updating never turns this on.
 
 ## 3. Timesheet files
+
+This one starts earlier, with the **server** deployment. Tell whoever imports the files before that.
 
 Exports have one more column at the end, "Screen-lock break minutes". It is part of "Break minutes", not extra. File names now start with `workfolio-timesheet-draft2_` instead of `draft1`.
 

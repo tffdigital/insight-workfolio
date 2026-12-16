@@ -43,4 +43,4 @@ Code and tests: `apps/desktop/src-tauri/src/autostart.rs`.
 - Debug builds never apply the default.
 - A tester can repeat a first start by quitting the app, switching launch at login off, and removing the data folder **of the test identity** (`…desktop.test`). Never do this on an employee's computer: the folder holds attendance not uploaded yet.
 
-**Verification:** the rules above are covered by automated tests against a simulated OS registration. Real registration, sign-in and upgrade on macOS and Windows are **pending**: rows AM-1 to AM-8 and AW-1 to AW-8 of the [physical checklist](../audits/priority-p0/SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md).
+**Verification:** the rules above are covered by automated tests against a simulated OS registration. Real registration, sign-in and upgrade on macOS and Windows are **pending**: rows AM-1 to AM-8 and AW-1 to AW-8 of the [physical checklist](../releases/P0-POST-DEPLOYMENT-VALIDATION.md).

@@ -198,7 +198,9 @@ QA scenario coverage, automated:
 
 ## 10. Physical hardware tests still required (mandatory before merge)
 
-The exact step-by-step checklist with evidence columns is in [`SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md`](SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md): 18 macOS rows (M-1…M-18) and 17 Windows rows (W-1…W-17), each covering both S3 and Modern Standby devices where relevant.
+> **Changed 2026-12-16 (owner):** no longer a merge condition. Mandatory after deployment, before the desktop app reaches employees.
+
+The exact step-by-step checklist with evidence columns is in [`P0-POST-DEPLOYMENT-VALIDATION.md`](../../releases/P0-POST-DEPLOYMENT-VALIDATION.md): 18 macOS rows (M-1…M-18) and 17 Windows rows (W-1…W-17), each covering both S3 and Modern Standby devices where relevant.
 
 **Status: NOT RUN.** No hardware verification is claimed. Lid close (M-10) is recorded for information only; detecting it is out of scope.
 
@@ -246,7 +248,7 @@ Files changed in pass 2:
 - API tests: `p0-lock-break-clockout`, `self-service`, `admin-attendance-org`, `attendance-monthly`, `summary-report`
 - `apps/dashboard/src/lib/reports.test.ts`
 - `collector.rs` (test comments only)
-- the P0 docs, and `SCREEN-LOCK-BREAK-PHYSICAL-TEST-CHECKLIST.md` (new)
+- the P0 docs, and the physical test checklist (new; now `docs/releases/P0-POST-DEPLOYMENT-VALIDATION.md`)
 
 ## 14. Screen-lock break reporting (pass 2)
 
