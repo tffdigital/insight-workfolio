@@ -136,6 +136,28 @@ test("duplicate lock events: a replayed BREAK_START is DUPLICATE, a second one w
   assert.equal((await latest(e)).breaks.length, 1);
 });
 
+test("offline lock and unlock uploaded hours later: device times and cause kept; an older app without a cause stays a manual break", async () => {
+  const [e, old] = [await employee(), await employee()];
+  const t0 = floorMin(Date.now() - 6 * H);
+  const events: Ev[] = [
+    { id: randomUUID(), type: "CLOCK_IN", occurredAt: iso(t0) },
+    { id: randomUUID(), type: "BREAK_START", occurredAt: iso(t0 + H), cause: "SCREEN_LOCK" },
+    { id: randomUUID(), type: "BREAK_END", occurredAt: iso(t0 + H + 30 * M) },
+  ];
+  await accepted(e, events);
+  const again = await sync(e, events); // the answer was lost: the same batch is sent again
+  assert.deepEqual(again.body.results.map((r: { status: string }) => r.status), ["DUPLICATE", "DUPLICATE", "DUPLICATE"]);
+  const s = await latest(e);
+  assert.equal(s.clockInSource, "OFFLINE_SYNC");
+  assert.equal(s.breaks.length, 1);
+  const [b] = s.breaks as [{ startedAt: string; endedAt: string; cause: string | null }];
+  assert.equal(b.cause, "SCREEN_LOCK");
+  // The server corrects the device clock by its offset from `sentAt` (milliseconds here), never to the upload time.
+  for (const [got, want] of [[b.startedAt, t0 + H], [b.endedAt, t0 + H + 30 * M]] as const) assert.ok(Math.abs(Date.parse(got) - want) < 5_000, got);
+  await accepted(old, events.map(({ type, occurredAt }) => ({ type, occurredAt })));
+  assert.equal((await latest(old)).breaks[0].cause, null);
+});
+
 test("lock before shift end, never unlocked: deadline unchanged (end + 60 min); auto clock-out closes the lock break at it", async () => {
   const e = await employee();
   const end = await shiftEndedAgo(e, 2 * H);
