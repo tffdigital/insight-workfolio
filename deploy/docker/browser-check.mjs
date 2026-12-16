@@ -39,12 +39,20 @@ try {
   const pending = new Map();
   /** requestId -> { url, method, type, status } for every request the page made. */
   const requests = new Map();
+  /** Set once the login response arrived. Requests sent before it (the anonymous session probe may still be in
+   * flight when the form is submitted) are judged as anonymous. */
+  let loggedIn = false;
   ws.addEventListener("message", (m) => {
     const msg = JSON.parse(m.data);
     if (msg.id && pending.has(msg.id)) return (pending.get(msg.id)(msg), pending.delete(msg.id));
     const p = msg.params;
-    if (msg.method === "Network.requestWillBeSent") requests.set(p.requestId, { url: p.request.url, method: p.request.method, type: p.type, status: null });
-    if (msg.method === "Network.responseReceived" && requests.has(p.requestId)) requests.get(p.requestId).status = p.response.status;
+    if (msg.method === "Network.requestWillBeSent") requests.set(p.requestId, { url: p.request.url, method: p.request.method, type: p.type, status: null, signedIn: loggedIn });
+    if (msg.method === "Network.responseReceived" && requests.has(p.requestId)) {
+      const r = requests.get(p.requestId);
+      r.status = p.response.status;
+      // From here on the session cookies are set: any request sent later must succeed.
+      if (r.method === "POST" && new URL(r.url).pathname === "/api/v1/auth/login" && r.status >= 200 && r.status < 300) loggedIn = true;
+    }
   });
   const cdp = (method, params = {}) => new Promise((res, rej) => {
     const id = ++seq;
@@ -93,11 +101,11 @@ try {
   check("admin overview loaded data from the API", data.length > 0, data.map((r) => new URL(r.url).pathname).slice(0, 5).join(", "));
   // Before sign-in, /auth/me and /auth/refresh answer 401 (no session yet): that is the anonymous probe. /ready is
   // 503 by design here (OneDrive is not connected in CI). Anything else failing after sign-in is a real failure.
-  const signedIn = apiCalls.indexOf(find("POST", "/auth/login"));
+  const signedIn = !!find("POST", "/auth/login");
   const expected503 = (r) => new URL(r.url).pathname === "/api/v1/ready" && r.status === 503;
-  const failed = apiCalls.slice(signedIn).filter((r) => r.status >= 400 && !expected503(r));
-  check("no API call failed after sign-in", signedIn >= 0 && failed.length === 0, failed.map((r) => `${r.method} ${r.url} ${r.status}`).join("; "));
-  const early = apiCalls.slice(0, Math.max(signedIn, 0)).filter((r) => r.status >= 400 && !expected503(r));
+  const failed = apiCalls.filter((r) => r.signedIn && r.status >= 400 && !expected503(r));
+  check("no API call sent after sign-in failed", signedIn && failed.length === 0, failed.map((r) => `${r.method} ${r.url} ${r.status}`).join("; "));
+  const early = apiCalls.filter((r) => !r.signedIn && r.status >= 400 && !expected503(r));
   check("before sign-in only the anonymous session probe failed (401)", early.every((r) => r.status === 401 && /\/auth\/(me|refresh)$/.test(new URL(r.url).pathname)),
     early.map((r) => `${r.method} ${new URL(r.url).pathname} ${r.status}`).join("; "));
   const elsewhere = all.filter((r) => /^https?:/.test(r.url) && !r.url.startsWith(`${WEB}/`) && !r.url.startsWith(`${API}/`));

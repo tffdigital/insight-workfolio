@@ -1,131 +1,157 @@
-# Insight Workfolio on Hostinger Docker Manager. Read docs/deployment-hostinger-docker.md (section 2) first.
-# Must stay under 8192 characters (Hostinger API "content" limit; deploy/docker/ci-check.sh enforces it).
-# Prebuilt GHCR images only (Docker Manager refuses build:); local/CI builds add deploy/docker/compose.build.yaml.
-# Loopback ports only (host Caddy is the entry). Own external volume. ONE api container per database (API-13).
-# Settings: the project .env (.env.example). No secrets here or in the images. Migrations: dry run unless
-# WORKFOLIO_RUN_MIGRATIONS=true. migrate and dashboard refuse an image whose BUILD_COMMIT is not WORKFOLIO_BUILD_COMMIT.
+# Insight Workfolio STAGING on Hostinger Docker Manager ("Compose from URL"). Guide: docs/deployment-hostinger-docker.md
+# Hostinger rules: no build:, at most 8192 bytes (CI enforces). Settings: Hostinger project environment variables,
+# from docs/deployment/hostinger-environment-template.txt. Only the variables named here reach the containers.
+# Both images come from GHCR, pinned to ONE commit, and refuse to run if their baked commit differs.
+# Ports bind to loopback only; host Caddy is the entry. Data lives in an external volume. One api per database.
+# Migrations run only when WORKFOLIO_MIGRATE_COMMIT equals WORKFOLIO_BUILD_COMMIT. Otherwise a check runs.
 
 x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   pids_limit: 256
+  networks: [app]
   logging:
     driver: json-file
     options: { max-size: "10m", max-file: "5" }
-
-x-api-image: &api-image
-  image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
 
 x-api-env: &api-env
   NODE_ENV: production
   HOST: 0.0.0.0
   PORT: "4000"
-  DATABASE_URL: ${DATABASE_URL:-file:/var/lib/workfolio/db/workfolio.db}
+  # Fixed paths inside the volume. Settings cannot change them, so no setting can name production's files.
+  DATABASE_URL: file:/var/lib/workfolio/db/workfolio.db
+  ONEDRIVE_TOKEN_FILE: /var/lib/workfolio/secrets/onedrive.json
+  GOOGLE_DRIVE_TOKEN_FILE: /var/lib/workfolio/secrets/google-drive.json
   TIMELAPSE_DIR: /var/lib/workfolio/tmp/timelapses
   FFMPEG_PATH: /usr/bin/ffmpeg
-  # Not the API defaults (production's folders); migrate refuses those names (guide, section 4).
+  TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
+  # These defaults are not production's folders. migrate refuses production's.
   ONEDRIVE_ROOT_FOLDER: ${ONEDRIVE_ROOT_FOLDER:-InsightWorkfolio-Docker}
   GRAPH_FOLDER: ${GRAPH_FOLDER:-Workfolio Screenshots Docker}
-  # Host Caddy reaches the container through this network's gateway.
-  TRUST_PROXY: ${DOCKER_NETWORK_GATEWAY:-172.31.252.1}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (see the environment template)}
+  CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to the https dashboard origin}
+  DASHBOARD_URL: ${DASHBOARD_URL:?set DASHBOARD_URL to the https dashboard origin}
+  SCREENSHOT_STORAGE: ${SCREENSHOT_STORAGE:?set SCREENSHOT_STORAGE (onedrive, graph or google-drive)}
+  # Passed through when set, absent otherwise. GRAPH_FOLDER_ID and DATABASE_* are deliberately not.
+  # The API validates them; migrate fails first if one is missing.
+  ONEDRIVE_TENANT_ID:
+  ONEDRIVE_CLIENT_ID:
+  ONEDRIVE_CLIENT_SECRET:
+  ONEDRIVE_REDIRECT_URI:
+  ONEDRIVE_TOKEN_KEY:
+  ONEDRIVE_ACCOUNT_EMAIL:
+  GRAPH_TENANT_ID:
+  GRAPH_CLIENT_ID:
+  GRAPH_CLIENT_SECRET:
+  GRAPH_DRIVE_ID:
+  GOOGLE_OAUTH_CLIENT_ID:
+  GOOGLE_OAUTH_CLIENT_SECRET:
+  GOOGLE_OAUTH_REDIRECT_URI:
+  GOOGLE_DRIVE_ACCOUNT_EMAIL:
+  LOG_LEVEL:
+  API_RATE_LIMIT_PER_MINUTE:
+  REPORT_MAIL_PROVIDER:
+  INVITATION_MAIL_PROVIDER:
+  MAIL_SENDER:
+  WEBSITE_TRACKING_APPROVED:
+  WEBSITE_RETENTION_APPROVED:
+  DESKTOP_UPDATER_PUBKEY:
 
 services:
+  # One-shot preflight, run on every deploy: build identity, storage isolation, configuration, schema.
+  # It never restarts on its own, and the api starts only if it exits 0.
   migrate:
-    <<: [*hardening, *api-image]
-    env_file:
-      - path: .env
-        required: false
+    <<: *hardening
+    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    restart: "no"
     environment:
       <<: *api-env
-      WORKFOLIO_RUN_MIGRATIONS: ${WORKFOLIO_RUN_MIGRATIONS:-false}
-      WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
+      WORKFOLIO_MIGRATE_COMMIT: ${WORKFOLIO_MIGRATE_COMMIT:-}
+      WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        # Preflight before any database access; a failure keeps api from starting. 1. build identity
-        printf %s "$$WORKFOLIO_DEPLOY_COMMIT" | grep -Eqx '[0-9a-f]{40}' || {
-          echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$WORKFOLIO_DEPLOY_COMMIT' is not a full 40-hex commit." >&2; exit 1; }
+        fail() { echo "REFUSED: $$*" >&2; exit 1; }
+        c=$$WORKFOLIO_DEPLOY_COMMIT
+        printf %s "$$c" | grep -Eqx '[0-9a-f]{40}' || fail "WORKFOLIO_BUILD_COMMIT='$$c' is not a full 40-hex commit."
         image=$$(cat /app/apps/api/BUILD_COMMIT 2>/dev/null)
-        [ "$$image" = "$$WORKFOLIO_DEPLOY_COMMIT" ] || {
-          echo "REFUSED: the api image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$WORKFOLIO_DEPLOY_COMMIT." >&2; exit 1; }
-        # 2. storage isolation (names ignore case and spaces)
+        [ "$$image" = "$$c" ] || fail "the api image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$c."
+        left=$$(env | grep '=CHANGE_ME$$' | cut -d= -f1 | tr '\n' ' ')
+        [ -z "$$left" ] || fail "still the template placeholder CHANGE_ME: $$left"
         norm() { printf %s "$$1" | tr '[:upper:]' '[:lower:]' | tr -d ' '; }
-        if [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != "true" ]; then
-          if [ "$$(norm "$$ONEDRIVE_ROOT_FOLDER")" = insightworkfolio ]; then
-            echo "REFUSED: ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name." >&2; exit 1
-          fi
-          if [ "$$SCREENSHOT_STORAGE" = graph ] && [ "$$(norm "$$GRAPH_FOLDER")" = workfolioscreenshots ]; then
-            echo "REFUSED: GRAPH_FOLDER=$$GRAPH_FOLDER is the production folder. Use another name." >&2; exit 1
-          fi
-          if [ "$$SCREENSHOT_STORAGE" = graph ] && [ -n "$${GRAPH_FOLDER_ID:-}" ]; then
-            echo "REFUSED: GRAPH_FOLDER_ID is set; it may be the production folder. Leave it out and use GRAPH_FOLDER." >&2; exit 1
-          fi
+        if [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != true ]; then
+          [ "$$(norm "$$ONEDRIVE_ROOT_FOLDER")" != insightworkfolio ] || fail "ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name."
+          [ "$$SCREENSHOT_STORAGE" != graph ] || [ "$$(norm "$$GRAPH_FOLDER")" != workfolioscreenshots ] || fail "GRAPH_FOLDER=$$GRAPH_FOLDER is the production folder. Use another name."
         fi
-        if [ "$$WORKFOLIO_RUN_MIGRATIONS" = "true" ]; then exec node dist/cli/migrate.js; fi
-        echo "WORKFOLIO_RUN_MIGRATIONS is not true: dry run only (read-only)."
-        exec node dist/cli/migrate.js --dry-run
-    volumes:
-      - workfolio-data:/var/lib/workfolio
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-    restart: "no"
-    networks: [app]
+        echo "preflight: image commit $$c, storage isolated"
+        if [ "$$WORKFOLIO_MIGRATE_COMMIT" = "$$c" ]; then
+          echo "WORKFOLIO_MIGRATE_COMMIT matches: applying pending migrations"
+          exec node dist/cli/migrate.js
+        fi
+        [ -z "$$WORKFOLIO_MIGRATE_COMMIT" ] || echo "WORKFOLIO_MIGRATE_COMMIT names another commit: ignored"
+        node dist/cli/migrate.js --check && exit 0
+        rc=$$?; [ $$rc = 3 ] && echo "REFUSED: back up, then deploy once with WORKFOLIO_MIGRATE_COMMIT=$$c (guide, section 11)." >&2
+        exit $$rc
+    volumes: [workfolio-data:/var/lib/workfolio]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
 
   api:
-    <<: [*hardening, *api-image]
+    <<: *hardening
+    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
     restart: unless-stopped
     depends_on:
-      migrate:
-        condition: service_completed_successfully
-    env_file:
-      - path: .env
-        required: false
+      migrate: { condition: service_completed_successfully }
     environment: *api-env
-    ports:
-      - "127.0.0.1:${API_HOST_PORT:-4100}:4000"
-    volumes:
-      - workfolio-data:/var/lib/workfolio
-    tmpfs:
-      - /tmp:size=256m,mode=1777
+    ports: ["127.0.0.1:${API_HOST_PORT:-4100}:4000"]
+    volumes: [workfolio-data:/var/lib/workfolio]
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    # Liveness only. /api/v1/ready also checks storage; check it by hand after a deploy.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     mem_limit: 2g
     stop_grace_period: 30s
-    networks: [app]
-    # Image HEALTHCHECK = /api/v1/health (liveness). Check /api/v1/ready by hand after a deploy.
 
   dashboard:
     <<: *hardening
-    # API origin baked in by CI (DOCKER_PUBLIC_API_URL). No server-side API calls, so no depends_on.
+    # The API origin was baked in by CI (DOCKER_PUBLIC_API_URL). The dashboard starts after the api is healthy.
     image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
     restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
     environment:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
-    # Same build-identity check as migrate.
     entrypoint: ["/usr/bin/tini", "--", "/bin/sh", "-c"]
     command:
       - |
-        printf %s "$$WORKFOLIO_DEPLOY_COMMIT" | grep -Eqx '[0-9a-f]{40}' || {
-          echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$WORKFOLIO_DEPLOY_COMMIT' is not a full 40-hex commit." >&2; exit 1; }
-        image=$$(cat /app/apps/dashboard/BUILD_COMMIT 2>/dev/null)
-        [ "$$image" = "$$WORKFOLIO_DEPLOY_COMMIT" ] || {
-          echo "REFUSED: the dashboard image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$WORKFOLIO_DEPLOY_COMMIT." >&2; exit 1; }
+        c=$$WORKFOLIO_DEPLOY_COMMIT image=$$(cat /app/apps/dashboard/BUILD_COMMIT 2>/dev/null)
+        printf %s "$$c" | grep -Eqx '[0-9a-f]{40}' || { echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$c' is not a full 40-hex commit." >&2; exit 1; }
+        [ "$$image" = "$$c" ] || { echo "REFUSED: the dashboard image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$c." >&2; exit 1; }
         exec node server.js
-    ports:
-      - "127.0.0.1:${DASHBOARD_HOST_PORT:-3100}:3000"
+    ports: ["127.0.0.1:${DASHBOARD_HOST_PORT:-3100}:3000"]
     tmpfs:
       - /tmp:size=64m,mode=1777
       - /app/apps/dashboard/.next/cache:size=256m,uid=1000,gid=1000
       - /app/apps/dashboard/.next/server/route-cache:size=256m,uid=1000,gid=1000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     mem_limit: 1536m
     stop_grace_period: 20s
-    networks: [app]
 
 volumes:
   workfolio-data:
-    # Created once by hand; down -v and project replace keep it. Never docker volume prune -a (guide, section 7).
+    # Created once by hand. down -v and a project replace keep it. Never prune it (guide, section 8).
     external: true
     name: insight-workfolio-data
 

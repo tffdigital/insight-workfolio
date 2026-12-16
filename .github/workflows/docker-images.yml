@@ -7,11 +7,14 @@
 # Gates, all before anything is pushed:
 #   - the commit has a successful CI run whose "Docker images build and compose stack runs" job (docker-stack:
 #     images, compose gates, browser-to-API integration) itself succeeded. A green run that skipped it does not count;
-#   - DOCKER_PUBLIC_API_URL passes deploy/docker/public_api_url.py (https DNS origin, never the systemd production
-#     API in any spelling); the canonical form it prints is what gets baked in;
+#   - DOCKER_PUBLIC_API_URL (repository variable; default https://workfolio.tffdigital.com, the staging API) passes
+#     deploy/docker/public_api_url.py (https DNS origin, never the systemd production API in any spelling); the
+#     canonical form it prints is what gets baked in;
 #   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
 #     overwritten. After a partial failure, re-run only the failed job;
 #   - the dashboard is built once without pushing and its bundle must contain that origin and no production address.
+# After publishing, job verify pulls both images back by tag and checks the manifest, the revision label and the
+# baked BUILD_COMMIT of each, then writes the exact Hostinger Docker Manager values into the run summary.
 #
 # Images (linux/amd64; the VPS is x86_64):
 #   ghcr.io/tffdigital/insight-workfolio-api
@@ -49,7 +52,8 @@ env:
   # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
   # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
   # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
-  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL }}
+  # Unset: the staging API origin (docs/deployment-hostinger-docker.md, section 9).
+  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || 'https://workfolio.tffdigital.com' }}
   # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
   DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)
 
@@ -228,4 +232,56 @@ jobs:
             echo "- source commit: \`$SHA\`"
             echo "- digest: \`$DIGEST\`"
             echo "- tags:"; while IFS= read -r tag; do echo "  - \`$tag\`"; done <<< "$TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: Verify published images and write the Hostinger values
+    needs: [resolve, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Both images exist for the commit, for linux/amd64, and carry that commit
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          API_URL: ${{ needs.resolve.outputs.api_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rows=
+          for i in api dashboard; do
+            ref="ghcr.io/tffdigital/insight-workfolio-$i:sha-$SHA"
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)
+            jq -e '[.manifests[]?.platform | select(.os == "linux" and .architecture == "amd64")] | length == 1' <<< "$raw" > /dev/null \
+              || { echo "::error::$ref has no single linux/amd64 manifest"; exit 1; }
+            rev=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' | jq -r '(.["linux/amd64"] // .).config.Labels["org.opencontainers.image.revision"]')
+            [ "$rev" = "$SHA" ] || { echo "::error::$ref revision label is '$rev', not $SHA"; exit 1; }
+            docker pull -q --platform linux/amd64 "$ref@$digest" > /dev/null
+            baked=$(docker run --rm --network none --platform linux/amd64 --entrypoint cat "$ref@$digest" "/app/apps/$i/BUILD_COMMIT")
+            [ "$baked" = "$SHA" ] || { echo "::error::$ref BUILD_COMMIT is '$baked', not $SHA"; exit 1; }
+            echo "$i: $digest (revision label and BUILD_COMMIT = $SHA)"
+            rows+="| $i | \`$ref\` | \`$digest\` |"$'\n'
+          done
+          {
+            echo "## Verified: both images belong to \`$SHA\`"
+            echo "| image | tag | digest |"; echo "|---|---|---|"; printf '%s' "$rows"
+            echo
+            echo "Dashboard API origin baked in: \`$API_URL\`"
+            echo
+            echo "## Hostinger Docker Manager (docs/deployment-hostinger-docker.md, section 12)"
+            echo "Compose URL (pinned to this commit):"
+            echo '```'; echo "https://github.com/$REPO/blob/$SHA/compose.yaml"; echo '```'
+            echo "If Docker Manager refuses that form, the raw file: \`https://raw.githubusercontent.com/$REPO/$SHA/compose.yaml\`"
+            echo
+            echo "Environment variable to set (or change) in the project:"
+            echo '```'; echo "WORKFOLIO_BUILD_COMMIT=$SHA"; echo '```'
+            echo "Only for a deploy that must apply migrations, after a backup: \`WORKFOLIO_MIGRATE_COMMIT=$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"

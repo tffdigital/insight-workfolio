@@ -84,6 +84,17 @@ import { NotificationsController } from "./notifications/notifications.controlle
 import { NotificationsService } from "./notifications/notifications.service.js";
 import { NotificationRulesService } from "./notifications/notification-rules.service.js";
 
+/** pino-pretty is a devDependency: absent from the production image, which also runs in development mode locally
+ * (deploy/docker/compose.local.yaml). Without it, development logs stay JSON instead of crashing at boot. */
+const hasPrettyLogs = () => {
+  try {
+    import.meta.resolve("pino-pretty");
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, cache: true, validate: validateEnv }),
@@ -116,7 +127,7 @@ import { NotificationRulesService } from "./notifications/notification-rules.ser
             ],
             censor: "[REDACTED]",
           },
-          transport: config.get("NODE_ENV") === "development" ? { target: "pino-pretty" } : undefined,
+          transport: config.get("NODE_ENV") === "development" && hasPrettyLogs() ? { target: "pino-pretty" } : undefined,
         },
       }),
     }),
