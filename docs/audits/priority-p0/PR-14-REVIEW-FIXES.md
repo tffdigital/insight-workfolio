@@ -43,6 +43,14 @@ Not an independent review.
 | 23 | Low | With attendance not loaded yet after a restart, the lock break ended when it loaded, not at the unlock | **Fixed**, tested |
 | 24 | Low | The collector test for cancelled locks was still "idle" from an earlier step, so its last cases passed without testing anything | **Fixed**: each case proves a break was pending; removing the protection makes it fail |
 
+### Fourth review: same-account final review of `24fdb4a` (2026-12-16)
+
+Not an independent review. Findings 18 and 21 to 24 were checked again by putting the old behaviour back: a test fails each time. Findings 19 and 20 were checked against the 0.2.1 release branch and the deploy scripts.
+
+| # | Severity | Finding | State |
+|---|---|---|---|
+| 25 | Medium | Caused by the fix for finding 18. Offline, an employee clocks out and clocks in again for a second shift: the app still used the first shift's automatic clock-out time. After that time, a hand lock started no break until the app was back online, so the locked time counted as worked | **Fixed**: the time is used only for the shift it belongs to (`lockContext`). Tested; the test fails without the fix |
+
 Attendance, break and overtime formulas are the same as on `main`. The recorded inputs change: a hand lock is now a break on macOS, and for Windows employees on 0.2.1 (findings 7 and 19).
 
 ## Screen lock, reviewed

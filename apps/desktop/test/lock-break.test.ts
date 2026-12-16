@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { attendanceTotals, type AttendanceCurrent } from "@workfolio/shared";
-import { lockBreakStep, type LockBreakMarker, type LockInput } from "../src/lock-break.ts";
+import { lockBreakStep, lockContext, type LockBreakMarker, type LockInput } from "../src/lock-break.ts";
 import { project, SyncEngine, type QueuedEvent } from "../src/sync.ts";
 
 // Synthetic events only: a fake clocked-in session and an in-memory queue, driven the way main.ts does
@@ -176,8 +176,23 @@ test("locked in the evening, asleep, unlocked after the automatic clock-out: not
   assert.deepEqual(lockBreakStep("ON_BREAK", marker, { kind: "check", locked: true, nowMs: at(4000) }, { autoClockOutMs }), { event: null, marker });
   // A lock after it, with a stale "clocked in": no break is started either.
   assert.deepEqual(lockBreakStep("CLOCKED_IN", null, { kind: "locked", atMs: at(4000) }, { autoClockOutMs }), { event: null, marker: null });
-  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-  assert.match(main, /autoClockOutMs: clockOutAt \? Date\.parse\(clockOutAt\) - app\.clockOffsetMs : null/, "main.ts passes it, in device time");
+});
+
+test("the clock-out time is the server's shift's only: a shift clocked in offline after it still gets its lock breaks", () => {
+  const ev = (id: string, type: QueuedEvent["type"], s: number): QueuedEvent => ({ id, userId: "u", deviceId: "d", type, occurredAt: new Date(at(s)).toISOString(), status: "PENDING" });
+  const current = { ...clockedIn, autoClockOutAt: new Date(at(1000)).toISOString() };
+  // Same shift: in device time (the server's clock is 5 s ahead here).
+  assert.equal(lockContext(current, project(current, []), 5000).autoClockOutMs, at(995));
+  assert.equal(lockContext({ ...current, autoClockOutAt: null }, project(current, []), 0).autoClockOutMs, null);
+  assert.deepEqual(lockContext(null, null, 0), { cause: undefined, autoClockOutMs: null });
+  // Offline: clocked out, clocked in again after the old shift's time, locked, unlocked.
+  const queued = [ev("out", "CLOCK_OUT", 900), ev("in2", "CLOCK_IN", 2000)];
+  let p = project(current, queued);
+  assert.equal(p!.state, "CLOCKED_IN");
+  const lock = lockBreakStep(p!.state, null, { kind: "locked", atMs: at(2100) }, lockContext(current, p, 0));
+  assert.deepEqual(lock, { event: { type: "BREAK_START", atMs: at(2100) }, marker: { lockedAtMs: at(2100) } });
+  p = project(current, [...queued, { ...ev("b", "BREAK_START", 2100), cause: "SCREEN_LOCK" }]);
+  assert.deepEqual(lockBreakStep(p!.state, lock.marker, { kind: "unlocked", atMs: at(2200) }, lockContext(current, p, 0)), { event: { type: "BREAK_END", atMs: at(2200) }, marker: null });
 });
 
 test("a stale marker from before a switch to another device never ends a break started by hand there", () => {

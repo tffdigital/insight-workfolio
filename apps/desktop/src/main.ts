@@ -33,7 +33,7 @@ import { applyStaticWording, platformOf, setPlatform, setText, words } from "./p
 import { initPrefs } from "./prefs-ui.ts";
 import { initUpdates } from "./updates-ui.ts";
 import { manifestPath } from "./update-policy.ts";
-import { lockBreakStep, type LockBreakMarker, type LockInput } from "./lock-break.ts";
+import { lockBreakStep, lockContext, type LockBreakMarker, type LockInput } from "./lock-break.ts";
 
 /** Set by vite.config.ts: "development" for `tauri dev` and debug bundles, "production" for release. */
 declare const __WORKFOLIO_API_MODE__: ApiUrlMode;
@@ -615,11 +615,7 @@ function onScreenLock(input: LockInput) {
       const key = cacheKey("lock_break");
       const marker = await kvGet<LockBreakMarker>(key);
       const p = project(app.current, app.queued);
-      const clockOutAt = app.current?.autoClockOutAt;
-      const step = lockBreakStep(p?.state ?? null, marker, input, {
-        cause: p?.session?.breaks.find((b) => !b.endedAt)?.cause,
-        autoClockOutMs: clockOutAt ? Date.parse(clockOutAt) - app.clockOffsetMs : null,
-      });
+      const step = lockBreakStep(p?.state ?? null, marker, input, lockContext(app.current, p, app.clockOffsetMs));
       // Marker before a BREAK_START (a restart in between still knows the break is the lock's); cleared
       // after a BREAK_END (a failed queue write is retried by the next check).
       if (step.marker && (step.marker.lockedAtMs !== marker?.lockedAtMs || step.marker.unlockedAtMs !== marker?.unlockedAtMs)) await kvSet(key, step.marker);

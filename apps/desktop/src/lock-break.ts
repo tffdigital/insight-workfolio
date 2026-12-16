@@ -3,7 +3,8 @@
 // monitoring, recent input, not sleep/wake/display sleep; collector.rs) and emits `screen-lock`. This
 // decides the attendance event, using the one attendance state machine (BREAK_START / BREAK_END
 // through the durable offline queue). Pure (no DOM, no Tauri) so node tests cover it.
-import type { AttendanceEventType, AttendanceState } from "@workfolio/shared";
+import type { AttendanceCurrent, AttendanceEventType, AttendanceState } from "@workfolio/shared";
+import type { Projection } from "./sync.ts";
 
 /** Persisted (kv `lock_break:<userId>`) while a break that a screen lock opened is running. */
 export interface LockBreakMarker {
@@ -18,6 +19,15 @@ export interface LockContext {
   cause?: "SCREEN_LOCK" | null;
   /** The server clocks this shift out by itself at this time (device clock); null = never. */
   autoClockOutMs?: number | null;
+}
+
+/**
+ * The context of the shift shown now (`p`: the server's last answer plus queued actions). The server's clock-out time
+ * belongs to the shift in its answer: a shift clocked in offline after it has its own, not known here yet.
+ */
+export function lockContext(current: AttendanceCurrent | null, p: Projection | null, clockOffsetMs: number): LockContext {
+  const at = current?.autoClockOutAt && p?.session?.id === current.session?.id ? Date.parse(current.autoClockOutAt) - clockOffsetMs : null;
+  return { cause: p?.session?.breaks.find((b) => !b.endedAt)?.cause, autoClockOutMs: at };
 }
 
 export type LockInput =
