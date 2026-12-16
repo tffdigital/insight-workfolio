@@ -7,9 +7,11 @@
 # Gates, all before anything is pushed:
 #   - the commit has a successful CI run whose "Docker images build and compose stack runs" job (docker-stack:
 #     images, compose gates, browser-to-API integration) itself succeeded. A green run that skipped it does not count;
-#   - DOCKER_PUBLIC_API_URL (repository variable; default https://workfolio.tffdigital.com, the staging API) passes
-#     deploy/docker/public_api_url.py (https DNS origin, never the systemd production API in any spelling); the
-#     canonical form it prints is what gets baked in;
+#   - the commit is on main, and a manual run was started from main (a run on another branch would use that branch's
+#     copy of this file and its gates);
+#   - DOCKER_PUBLIC_API_URL (repository variable) passes deploy/docker/public_api_url.py (https DNS origin, never the
+#     systemd production API in any spelling); the canonical form it prints is what gets baked in. Unset: a manual run
+#     uses the staging API, https://workfolio.tffdigital.com; a v* tag publishes nothing;
 #   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
 #     overwritten. After a partial failure, re-run only the failed job;
 #   - the dashboard is built once without pushing and its bundle must contain that origin and no production address.
@@ -52,8 +54,9 @@ env:
   # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
   # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
   # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
-  # Unset: the staging API origin (docs/deployment-hostinger-docker.md, section 10).
-  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || 'https://workfolio.tffdigital.com' }}
+  # Unset: the staging API origin for a manual run only (docs/deployment-hostinger-docker.md, section 10). A v* tag
+  # then stops in job resolve: pushing a tag alone must not choose where the published dashboard sends its users.
+  DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || (github.event_name == 'workflow_dispatch' && 'https://workfolio.tffdigital.com') || '' }}
   # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
   DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)
 
@@ -83,20 +86,26 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_SHA: ${{ github.event.inputs.sha }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_dispatch ]; then
+            [ "$REF" = refs/heads/main ] || { echo "::error::run this workflow from main, not from $REF"; exit 1; }
             sha="$INPUT_SHA"; version="$INPUT_VERSION"
           else
             sha="$GITHUB_SHA"; version="${REF_NAME#v}"
           fi
+          [ -n "$DOCKER_PUBLIC_API_URL" ] || { echo "::error::repository variable DOCKER_PUBLIC_API_URL is not set; a tag publishes nothing without it"; exit 1; }
           api_url=$(python3 -I deploy/docker/public_api_url.py "$DOCKER_PUBLIC_API_URL") \
             || { echo "::error::repository variable DOCKER_PUBLIC_API_URL refused (see the log above); it must be the Docker stack's own https origin"; exit 1; }
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
           [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must be semver (got '$version')"; exit 1; }
           gh api "repos/$REPO/commits/$sha" --jq .sha > /dev/null || { echo "::error::commit $sha is not in $REPO"; exit 1; }
+          # compare/<sha>...main is "ahead" or "identical" only when main contains the commit.
+          on_main=$(gh api "repos/$REPO/compare/$sha...main" --jq .status) || on_main=unknown
+          case $on_main in ahead|identical) ;; *) echo "::error::commit $sha is not on main ($on_main); merge it first"; exit 1 ;; esac
           # A successful CI run in which the docker-stack job itself succeeded (not skipped).
           stack_run=
           for run in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=20" --jq '.workflow_runs[].id'); do

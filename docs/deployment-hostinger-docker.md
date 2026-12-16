@@ -51,7 +51,7 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 | Name | Kind | Value | Needed |
 |---|---|---|---|
-| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.com` | Optional. The workflow defaults to this value. Set it only to change the staging API origin. |
+| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.com` | Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
 
 The variable is baked into the dashboard image at build time. `deploy/docker/public_api_url.py` refuses these values:
 - anything but `https://` plus a DNS name;
@@ -64,14 +64,14 @@ Changing the origin means building new images. No other variable or secret is ne
 
 ## 4. Docker image publishing
 
-`.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
+`.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag (only admins can create one). An extra approval step would need a GitHub environment with required reviewers: an owner decision, not set up. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
 
 1. Actions → Docker images → Run workflow. In `sha`, enter the full commit. `version` is optional.
-2. Job **resolve** checks four things:
+2. Job **resolve** checks these things:
    - the SHA is 40 hex characters and exists in the repository;
    - CI passed on it, including the docker-stack job;
    - the API URL passes the guard;
-   - (implicitly) the workflow runs from the default branch.
+   - the commit is on `main`, and a manual run was started from `main`.
 3. Job **image** runs once per image (api, dashboard):
    1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
    2. The dashboard is built once without pushing, and its bundle is checked: it must contain the approved origin and no production address.
@@ -84,12 +84,14 @@ Changing the origin means building new images. No other variable or secret is ne
 
    It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=` line to use.
 
+**Older images.** The tag `v0.1.0` (commit `bf238a9`, 2026-12-03) published images from an earlier version of this workflow. Its dashboard was built for the production API. **This stack refuses them**, because they carry no `BUILD_COMMIT` file. Do not use them for staging.
+
 Both images come from one resolved SHA, so they always match. `compose.yaml` enforces that at run time as well.
 
 ## 5. GHCR authentication
 
 The packages `insight-workfolio-api` and `insight-workfolio-dashboard` are **private**. Choose one option (owner decision):
-- **Registry credential in Docker Manager** (recommended). Create a GitHub fine-grained or classic token with **`read:packages` only**, from an account that can read the packages. Add it in hPanel → Docker Manager → registry credentials, with server `ghcr.io`. Hostinger does not document this screen, so confirm it exists. If it does not, use the next option.
+- **Registry credential in Docker Manager** (recommended). Create a GitHub **classic** personal access token with **`read:packages` only** (GitHub Packages does not accept fine-grained tokens), from an account that can read the packages. Add it in hPanel → Docker Manager → registry credentials, with server `ghcr.io`. Hostinger does not document this screen, so confirm it exists. If it does not, use the next option.
 - **On the VPS** [changes state]: `echo "$TOKEN" | docker login ghcr.io -u <github-user> --password-stdin`. This stores the credential in `/root/.docker/config.json`.
 - **Make both packages public.** The images contain no secrets, and the dashboard's API origin is public anyway.
 
@@ -121,13 +123,27 @@ Copy the block between the `8<` markers in **`docs/deployment/hostinger-environm
 
 **The contract.** Only the variables listed here reach the containers: every setting the API supports, except those fixed or left out on purpose (below). A variable `compose.yaml` does not name is ignored.
 
-**A `$` in a value.** If Docker Manager stores the variables as a `.env` file, Compose treats `$name` as a variable and cuts the value short. The generated secrets never contain `$`. If a secret from Microsoft or Google does, create a new one.
+**Characters to avoid in values: `$`, `,`, `#`, quotes and spaces** (folder names may contain spaces). Nothing reports the damage, and Hostinger does not document how it stores the values:
+
+| Delivery | What happens |
+|---|---|
+| Compose reads a `.env` file | `ab$cdEF` arrives as `ab`, and `a #b` as `a`. `'ab$cdEF'` in single quotes arrives whole. |
+| Process environment | Every value arrives as it is, so the quotes would become part of the value. |
+| Hostinger's own GitHub Action | Its description says that variables are separated "by commas or newlines", so a comma may end a value. |
+
+No quoting is right for all three. The generated secrets (`base64url`, `base64`) contain none of these characters. If a Microsoft or Google secret does, create a new one. That is also why `CORS_ORIGINS` holds only the dashboard origin: `compose.yaml` adds the desktop app's two fixed origins itself.
+
+After the first deploy, compare the stored length of each secret you pasted with the original [read-only, prints a number, never the value]:
+
+```bash
+docker compose -p insight-workfolio-staging exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_SECRET" | wc -c'
+```
 
 | Variable | Class | Purpose / rule |
 |---|---|---|
 | `WORKFOLIO_BUILD_COMMIT` | required | Full 40-hex commit. Selects both image tags, and both images refuse to run if their baked commit differs. |
 | `JWT_SECRET` | required, **secret** | At least 32 characters, generated for staging only |
-| `CORS_ORIGINS` | required | Dashboard origin (`https://workfolio-app.tffdigital.com`), plus the desktop origins `tauri://localhost` and `http://tauri.localhost` |
+| `CORS_ORIGINS` | required | Dashboard origin only (`https://workfolio-app.tffdigital.com`). `compose.yaml` adds the desktop origins `tauri://localhost` and `http://tauri.localhost`. |
 | `DASHBOARD_URL` | required | `https://workfolio-app.tffdigital.com`. Password-setup links point here. |
 | `SCREENSHOT_STORAGE` | required | `onedrive` (staging), `graph`, or `google-drive` (testing). `local` is refused in production mode. |
 | `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_ACCOUNT_EMAIL` | storage: onedrive | All required with `onedrive`. Redirect: `https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback` |
@@ -183,7 +199,7 @@ docker volume create insight-workfolio-data
 docker volume inspect insight-workfolio-data --format '{{.Mountpoint}}'   # [read-only] /var/lib/docker/volumes/insight-workfolio-data/_data
 ```
 
-Until the volume exists, deploys fail with `external volume "insight-workfolio-data" not found`. Compose never creates or deletes an external volume, so `down -v` and a project replace keep it.
+Until the volume exists, deploys fail with `external volume "insight-workfolio-data" not found`. Compose never creates or deletes an external volume, so `down -v` keeps it (CI checks this). Hostinger's API describes deleting a project as removing its "volumes", without mentioning external ones, so keep a backup off the VPS (§14) and do not delete the project.
 
 | Path in the volume (`/var/lib/workfolio/…`) | Contents | Lifecycle |
 |---|---|---|

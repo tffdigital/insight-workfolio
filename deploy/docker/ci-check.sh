@@ -25,6 +25,7 @@ WEB_ORIGIN=https://app.wf-ci.localhost:14443 API_ORIGIN=https://api.wf-ci.localh
 tls() { curl -sk --max-time 10 --resolve api.wf-ci.localhost:14443:127.0.0.1 --resolve app.wf-ci.localhost:14443:127.0.0.1 "$@"; }
 commit=$(git rev-parse HEAD)
 other=fedcba9876543210fedcba9876543210fedcba98 # a valid commit that is not this build
+IMG_API="ghcr.io/tffdigital/insight-workfolio-api:sha-$commit"
 export CI_OTHER_COMMIT=$other
 dcargs=(-p workfolio-ci-check -f compose.yaml -f deploy/docker/compose.build.yaml -f deploy/docker/compose.ci.yaml)
 dc() { docker compose "${dcargs[@]}" "$@"; }
@@ -38,7 +39,9 @@ cleanup() {
   docker image rm "ghcr.io/tffdigital/insight-workfolio-api:sha-$other" "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other" \
     "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" > /dev/null 2>&1 || true
   docker compose -p workfolio-ci-local down > /dev/null 2>&1 || true
-  docker volume rm insight-workfolio-ci-local > /dev/null 2>&1 || true
+  [ ! -e compose.ci-external.yaml ] || docker compose -p workfolio-ci-external -f compose.ci-external.yaml down > /dev/null 2>&1 || true
+  docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external > /dev/null 2>&1 || true
+  rm -f compose.ci-external.yaml
   rm -f .env .env.ci
   exit "$rc"
 }
@@ -210,6 +213,10 @@ pre=$(hdr -X OPTIONS -H "Origin: $WEB_ORIGIN" -H 'Access-Control-Request-Method:
 grep -q '^http/[0-9.]* 204' <<< "$pre" && grep -qx "access-control-allow-origin: $WEB_ORIGIN" <<< "$pre" && grep -qx 'access-control-allow-credentials: true' <<< "$pre" \
   && grep -q '^access-control-allow-methods:.*post' <<< "$pre" && grep -q '^access-control-allow-headers:.*content-type' <<< "$pre" \
   && ok "CORS preflight from the dashboard origin is allowed with credentials" || bad "preflight: $pre"
+for o in tauri://localhost http://tauri.localhost; do
+  pre=$(hdr -X OPTIONS -H "Origin: $o" -H 'Access-Control-Request-Method: POST' "$API_ORIGIN/api/v1/auth/login")
+  grep -qx "access-control-allow-origin: $o" <<< "$pre" && ok "CORS preflight from the desktop app ($o) is allowed" || bad "desktop preflight: $pre"
+done
 pre=$(hdr -X OPTIONS -H 'Origin: https://evil.example' -H 'Access-Control-Request-Method: POST' "$API_ORIGIN/api/v1/auth/login")
 grep -q '^access-control-allow-origin' <<< "$pre" && bad "preflight from another origin allowed: $pre" || ok "CORS preflight from another origin gets no allow-origin"
 got=$(hdr -H "Origin: $WEB_ORIGIN" "$API_ORIGIN/api/v1/health")
@@ -336,6 +343,25 @@ dc up -d --no-build > /dev/null 2>&1 || bad "deploy after the last restore"
 wait_healthy api
 eq "users" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
 rm -rf "$work"; unset V IMG B
+
+echo "== 5c. the external volume survives down -v, and an image without a build identity is refused"
+# compose.yaml's own volume definition (external: true) under another name; the file itself is not changed.
+ext=insight-workfolio-ci-external
+docker volume create "$ext" > /dev/null
+sed "s/^    name: insight-workfolio-data\$/    name: $ext/" compose.yaml > compose.ci-external.yaml
+dcx() { docker compose -p workfolio-ci-external -f compose.ci-external.yaml "$@"; }
+eq "external volume under test" "$(dcx config --format json | jq -r '.volumes["workfolio-data"] | "\(.external) \(.name)"')" "true $ext"
+dc down > /dev/null 2>&1 # frees the ports and the subnet
+WORKFOLIO_MIGRATE_COMMIT=$commit dcx up -d migrate > /dev/null 2>&1
+docker wait "$(dcx ps -aq migrate)" > /dev/null
+dcx down -v --remove-orphans > /dev/null 2>&1
+eq "down -v keeps the volume and its migrated database" "$(docker run --rm --network none -v "$ext:/var/lib/workfolio" --entrypoint node "$IMG_API" --input-type=module -e "import { createDatabase } from '@workfolio/database';
+console.log((await createDatabase({ url: 'file:/var/lib/workfolio/db/workfolio.db' }).execute('SELECT max(id) FROM schema_migrations')).rows[0][0])")" "$last"
+docker volume rm "$ext" > /dev/null; rm -f compose.ci-external.yaml
+# The images that tag v0.1.0 published (2026-12-03) have no BUILD_COMMIT file.
+printf 'FROM %s\nUSER root\nRUN rm BUILD_COMMIT\nUSER node\n' "$IMG_API" | docker build -q -t "ghcr.io/tffdigital/insight-workfolio-api:sha-$other" - > /dev/null
+if out=$(WORKFOLIO_BUILD_COMMIT=$other dc run --rm --no-deps -T migrate 2>&1); then bad "migrate ran an image without a build identity"; fi
+grep -q "^REFUSED: the api image was built from ''" <<< "$out" && ok "an image without BUILD_COMMIT is refused" || bad "no identity: $out"
 
 echo "== 6. local development overlay (deploy/docker/compose.local.yaml) with the same images"
 dc down -v > /dev/null 2>&1

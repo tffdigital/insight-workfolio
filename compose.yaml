@@ -29,7 +29,8 @@ x-api-env: &api-env
   ONEDRIVE_ROOT_FOLDER: ${ONEDRIVE_ROOT_FOLDER:-InsightWorkfolio-Docker}
   GRAPH_FOLDER: ${GRAPH_FOLDER:-Workfolio Screenshots Docker}
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (see the environment template)}
-  CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to the https dashboard origin}
+  # The desktop app's fixed origins are added here: Hostinger may split values at commas.
+  CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to the https dashboard origin},tauri://localhost,http://tauri.localhost
   DASHBOARD_URL: ${DASHBOARD_URL:?set DASHBOARD_URL to the https dashboard origin}
   SCREENSHOT_STORAGE: ${SCREENSHOT_STORAGE:?set SCREENSHOT_STORAGE (onedrive, graph or google-drive)}
   # Passed through when set, absent otherwise; migrate validates them first. Deliberately not passed:

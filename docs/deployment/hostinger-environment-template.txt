@@ -7,7 +7,9 @@ How to use
   per line, then replace every CHANGE_ME. CHANGE_ME anywhere in a value stops the deploy (migrate names the variable).
 - Leave out a line rather than leaving its value empty. Empty values are refused or ignored.
 - Hostinger accepts at most 8192 characters for all variables together.
-- Avoid values with a $ sign: Compose may read what follows as a variable name and cut the value short.
+- No value may contain $ , # ' " or a space (GRAPH_FOLDER and ONEDRIVE_ROOT_FOLDER may contain spaces). Compose or
+  Hostinger can cut such a value short without an error. No way of quoting works for every delivery: if a Microsoft
+  or Google secret contains one, create a new secret. The guide, section 7, shows how to check the stored length.
 - Generate fresh secrets for staging. Never copy production's JWT_SECRET, ONEDRIVE_TOKEN_KEY, Entra client secret
   or OneDrive folder. A shared JWT_SECRET would let tokens from one stack sign in to the other.
     JWT_SECRET:          node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
@@ -18,7 +20,7 @@ How to use
 ------------------------------------------------ 8< ------------------------------------------------
 WORKFOLIO_BUILD_COMMIT=CHANGE_ME
 JWT_SECRET=CHANGE_ME
-CORS_ORIGINS=https://workfolio-app.tffdigital.com,tauri://localhost,http://tauri.localhost
+CORS_ORIGINS=https://workfolio-app.tffdigital.com
 DASHBOARD_URL=https://workfolio-app.tffdigital.com
 SCREENSHOT_STORAGE=onedrive
 ONEDRIVE_TENANT_ID=CHANGE_ME

@@ -69,6 +69,16 @@ printf '%s\n' "${base[@]}" ONEDRIVE_CLIENT_ID=cid > "$tmp/.env"
 eq "as the project .env file" "$(render | jq -r "$sel")" "placeholder-placeholder-placeholder-00 cid true"
 rm "$tmp/.env"
 eq "an unset optional setting stays unset (null = not passed; the API default applies)" "$(q '.services.api.environment.LOG_LEVEL == null')" true
+eq "CORS: the dashboard origin from the settings plus the desktop app's two" "$(q '.services.api.environment.CORS_ORIGINS')" "https://app.example.com,tauri://localhost,http://tauri.localhost"
+# What the guide (section 7) says about special characters. Compose prints a literal $ as $$.
+special() { printf '%s\n' "${base[@]}" "ONEDRIVE_CLIENT_SECRET=$1" > "$tmp/.env"; render 2>/dev/null | sed -n '/^{/,$p' | jq -r '.services.api.environment.ONEDRIVE_CLIENT_SECRET'; rm "$tmp/.env"; }
+# shellcheck disable=SC2016  # literal dollar signs are the point
+{
+eq ".env: an unquoted dollar sign cuts a value short" "$(special 'ab$cdEF')" "ab"
+eq ".env: single quotes keep it" "$(special "'ab\$cdEF'")" 'ab$$cdEF'
+eq ".env: a space and # cut a value short" "$(special 'ab #cd')" "ab"
+eq "environment: the value arrives as it is, quotes included" "$(render "${base[@]}" ONEDRIVE_CLIENT_SECRET="'ab\$cdEF'" | jq -r '.services.api.environment.ONEDRIVE_CLIENT_SECRET')" "'ab\$\$cdEF'"
+}
 eq "dashboard gets no API settings or secrets" "$(q '.services.dashboard.environment | keys | join(" ")')" "HOSTNAME PORT WORKFOLIO_DEPLOY_COMMIT"
 eq "api and migrate get the same settings" "$(q '(.services.migrate.environment | del(.WORKFOLIO_DEPLOY_COMMIT, .WORKFOLIO_MIGRATE_COMMIT, .WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)) == .services.api.environment')" true
 
@@ -81,6 +91,7 @@ eq "every variable compose.yaml reads is in the template, and nothing else" "$(d
 paste_block | sed "s/^WORKFOLIO_BUILD_COMMIT=.*/WORKFOLIO_BUILD_COMMIT=$commit/; s/=CHANGE_ME$/=x/" > "$tmp/.env"
 eq "the paste block (placeholders filled) renders" "$(render | jq -r '.services.api.environment.SCREENSHOT_STORAGE')" onedrive
 eq "paste block: KEY=value lines only" "$(paste_block | grep -cvE '^[A-Z][A-Z0-9_]+=[^ ]+$' || true)" 0
+eq "paste block: no character that Compose or Hostinger may cut a value at" "$(paste_block | grep -c "[\$,#'\"]" || true)" 0
 # Hostinger's API limits the project's environment (all variables together) to 8192 characters, like the file.
 # Worst case: every variable compose.yaml reads, with a 100-character value each.
 worst=$(awk '{ n += length($0) + 102 } END { print n }' <<< "$read_by_compose")
@@ -96,7 +107,7 @@ supported=$(grep -oE '^    [A-Z][A-Z0-9_]+:' apps/api/src/config/env.ts | tr -d 
 eq "compose.yaml names every one, except: $left_out" "$(comm -3 <(echo "$supported") <(q '.services.api.environment | keys[]' | sort -u) | tr -d '\t' | tr '\n' ' ')" "$left_out "
 fixed="NODE_ENV HOST PORT DATABASE_URL ONEDRIVE_TOKEN_FILE GOOGLE_DRIVE_TOKEN_FILE TIMELAPSE_DIR FFMPEG_PATH TRUST_PROXY"
 probe=()
-for v in $supported; do case " $left_out $fixed " in *" $v "*) ;; *) probe+=("$v=probe-$v") ;; esac; done
+for v in $supported; do case " $left_out $fixed CORS_ORIGINS " in *" $v "*) ;; *) probe+=("$v=probe-$v") ;; esac; done
 probed=$(render "${base[@]}" "${probe[@]}")
 for s in api migrate; do
   eq "$s: a value set for each of the ${#probe[@]} settings arrives unchanged" \
