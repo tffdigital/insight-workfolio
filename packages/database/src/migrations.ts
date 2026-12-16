@@ -1557,6 +1557,14 @@ export const MIGRATIONS: Migration[] = [
       "CREATE INDEX shift_notifications_scheduled ON shift_notifications(scheduled_at)",
     ],
   },
+  {
+    id: "0039_break_cause",
+    statements: [
+      // Why a break started (P0 screen lock = break). Additive only: NULL = started by hand (button, older apps,
+      // corrections); SCREEN_LOCK = the desktop app saw the employee lock the screen. Admin reporting shows it.
+      "ALTER TABLE break_sessions ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause = 'SCREEN_LOCK')",
+    ],
+  },
 ];
 
 const checksum = (m: Migration) => createHash("sha256").update(JSON.stringify(m.statements)).digest("hex");

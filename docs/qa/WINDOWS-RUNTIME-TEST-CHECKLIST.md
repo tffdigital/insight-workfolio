@@ -67,7 +67,7 @@ Feature IDs refer to `docs/qa/WINDOWS-FEATURE-INVENTORY.md`.
 | 36 | A05 | Injected input (documented limitation) | Run a software mouse jiggler (e.g. PowerShell `SendInput`) only in the test VM for threshold + 1 min | Record result. Expected per code: stays ACTIVE (injected input counts; no hooks by decision) | App; timeline | BLOCKED |
 | 37 | A06 | Threshold shown | Change policy threshold in dashboard; wait 1 min | "Idle after" updates; new threshold applies | App | BLOCKED |
 | 38 | A08 | Idle-excluded app | Add `notepad.exe` to the exclusion list; leave Notepad in front with no input past threshold | No IDLE while Notepad in front | Timeline | BLOCKED |
-| 39 | A13–A15 | Lock / unlock (Win+L) | Active; Win+L; wait 2 min; type password; unlock | Log `[session] Locked`/`Unlocked`; IDLE from the lock to unlock; ACTIVE only after unlock | App; timeline; log | BLOCKED |
+| 39 | A13–A15 | Lock / unlock (Win+L) | Active; Win+L; wait 2 min; type password; unlock | Log `[session] Locked`/`Unlocked`; **On break** from the lock to the unlock, no IDLE and no ACTIVE in it (Q8); ACTIVE only after unlock | App; timeline; log | BLOCKED |
 | 40 | A15 | Windows Hello unlock | Lock, wait 1 min, face/fingerprint unlock | Locked time IDLE | Timeline | BLOCKED |
 | 41 | A16 | UAC prompt | Start an elevated installer; leave the prompt 30 s; Cancel | ~30 s IDLE (secure desktop counts as locked) | Timeline | BLOCKED |
 | 42 | A16 | Ctrl+Alt+Del screen | Open it 30 s, Cancel | IDLE for that time | Timeline | BLOCKED |

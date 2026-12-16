@@ -29,6 +29,7 @@ import {
   type SyncRequest,
   type SyncResponse,
   type SyncResult,
+  type BreakCause,
 } from "@workfolio/shared";
 import type { AuthContext } from "../auth/auth.service.js";
 import { EmployeeLocks } from "../common/employee-locks.js";
@@ -56,6 +57,8 @@ interface Incoming {
   occurredAt: string;
   deviceTime: string | null;
   source: "ONLINE" | "OFFLINE_SYNC";
+  /** BREAK_START only: SCREEN_LOCK when the desktop's hand screen lock started it. */
+  cause?: BreakCause;
   /** Pre-validation failure; recorded as a rejected event. */
   invalid?: string;
 }
@@ -123,6 +126,7 @@ export class AttendanceService {
             occurredAt: iso(effective),
             deviceTime: iso(deviceMs),
             source: sentAt - deviceMs > ONLINE_WINDOW_MS ? "OFFLINE_SYNC" : "ONLINE",
+            cause: ev.type === "BREAK_START" ? ev.cause : undefined,
             invalid,
           }),
         );
@@ -470,8 +474,8 @@ export class AttendanceService {
         }];
       case "BREAK_START":
         return [{
-          sql: "INSERT INTO break_sessions (id, attendance_session_id, started_at, status) VALUES (?, ?, ?, 'OPEN')",
-          args: [randomUUID(), session.id, at],
+          sql: "INSERT INTO break_sessions (id, attendance_session_id, started_at, status, cause) VALUES (?, ?, ?, 'OPEN', ?)",
+          args: [randomUUID(), session.id, at, ev.cause ?? null],
         }];
       case "BREAK_END":
         return [{

@@ -491,7 +491,8 @@ target. The Intel half has not been launched on Intel hardware.
 
 Launch at login uses `SMAppService.mainApp` (macOS 13+), which registers the signed `.app` itself;
 it appears in System Settings > General > Login Items. An unsigned or moved copy may fail to
-register or need approval there; the app shows the error.
+register or need approval there; the app shows the error. It is on by default for new installations
+only and never changed by an upgrade: `docs/desktop/LAUNCH-AT-LOGIN.md`.
 
 ### Windows signing and SmartScreen
 

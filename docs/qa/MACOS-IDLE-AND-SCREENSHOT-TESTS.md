@@ -26,7 +26,7 @@ The Rust and TypeScript suites ran on this Mac. The desktop app was not launched
 | Install the new build; sign in; Keychain prompt; device registers | NOT RUN |
 | Clock in; no input for the threshold; dashboard shows Idle with the right start | NOT RUN |
 | Mouse, trackpad and keyboard each end idle | NOT RUN |
-| Lock (Ctrl+Cmd+Q) before the threshold: Idle from the lock; Touch ID unlock without typing: Active from the unlock, not before | NOT RUN |
+| Lock (Ctrl+Cmd+Q) right after typing: On break from the lock, no Idle (Q8, from PR #14; Idle before); Touch ID unlock without typing: Active from the unlock, not before | NOT RUN |
 | Lid closed / sleep, then wake: a gap, no idle or active time across it | NOT RUN |
 | Fast user switching: nothing recorded while the other user is in front | NOT RUN |
 | Display sleep without lock: no screenshot | NOT RUN |

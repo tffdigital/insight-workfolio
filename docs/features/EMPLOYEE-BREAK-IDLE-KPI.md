@@ -74,7 +74,7 @@ No migration. Uses existing indexes on `activity_intervals (employee_id, started
 
 ## Known limitations
 
-- macOS screen lock is IDLE on current `main` (lock → BREAK is PR #5, unmerged), so a macOS lock counts as idle
+- Until PR #14 is released, a macOS screen lock is IDLE (from PR #14 a lock by hand is a BREAK, as on Windows), so a macOS lock counts as idle
   until that ships. Windows lock breaks only appear after the desktop syncs its queue (≤ ~1 min online).
 - Ongoing idle shown live only while the desktop reports IDLE; if the device is offline/stale (UNKNOWN) the card
   shows stored idle only until intervals upload.

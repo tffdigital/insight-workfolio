@@ -78,7 +78,7 @@ test("export: one column per day, codes and in–out cells, totals", () => {
   const e = emp("UTC");
   const row = attendanceRow({ ...base, employee: e, ...monthRange("2024-02"), sessions: [s("a", "2024-02-01T09:00:00Z", "2024-02-01T17:30:00Z"), s("b", "2024-02-02T09:00:00Z", null)], holiday: (d) => d === "2024-02-05" });
   const header = monthlyExportHeader("2024-02");
-  assert.equal(header.length, 3 + 29 + 8);
+  assert.equal(header.length, 3 + 29 + 9);
   const [r] = monthlyExportRows([row]);
   assert.equal(r!.length, header.length);
   assert.deepEqual(r!.slice(0, 8), ["S-1", "Synthetic One", "UTC", "09:00–17:30", "09:00–", "WO", "WO", "H"]);

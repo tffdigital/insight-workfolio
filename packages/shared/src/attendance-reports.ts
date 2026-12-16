@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { EmployeeRef, Paginated } from "./api.js";
 import { EXPORT_FORMATS, type Cell } from "./export.js";
 import { dailyAttendanceStatus, type DailyAttendanceStatus, type WorkScheduleSettings } from "./schedule.js";
-import { addDays, buildTimesheet, dateRangeSchema, localTime, type AttendancePolicy, type TimesheetSessionInput } from "./timesheet.js";
+import { addDays, buildTimesheet, dateRangeSchema, localTime, screenLockOnly, type AttendancePolicy, type TimesheetSessionInput } from "./timesheet.js";
 
 // ---- Queries ----------------------------------------------------------------------
 
@@ -56,6 +56,8 @@ export interface MonthlyAttendanceTotals {
   /** Timesheet totals for the range, floored to the minute. */
   workedMinutes: number;
   overtimeMinutes: number;
+  /** Part of the range's break time started by a screen lock (completed shifts, floored): reporting only, never deducted again. */
+  screenLockBreakMinutes: number;
 }
 
 export interface MonthlyAttendanceRow {
@@ -151,6 +153,7 @@ export function attendanceRow(input: {
       holidayDays: n("HOLIDAY"),
       workedMinutes: minutes(sheet.totals.netMs),
       overtimeMinutes: minutes(sheet.totals.overtimeMs),
+      screenLockBreakMinutes: minutes(buildTimesheet(input.sessions.map(screenLockOnly), { from: input.from, to: input.to, timeZone: tz, policy: input.policy, now: input.now }).totals.breakMs),
     },
   };
 }
@@ -173,6 +176,7 @@ export const MONTHLY_EXPORT_LEGEND: [string, string][] = [
 const TOTAL_COLUMNS: [string, keyof MonthlyAttendanceTotals][] = [
   ["Worked days", "workedDays"], ["Present days", "presentDays"], ["Late days", "lateDays"], ["Absent days", "absentDays"],
   ["Leave days", "leaveDays"], ["Holiday days", "holidayDays"], ["Worked minutes", "workedMinutes"], ["Overtime minutes", "overtimeMinutes"],
+  ["Screen-lock break minutes", "screenLockBreakMinutes"],
 ];
 
 export const monthlyExportHeader = (m: string): string[] => {

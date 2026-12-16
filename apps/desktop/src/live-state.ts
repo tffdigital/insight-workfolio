@@ -12,7 +12,7 @@ export interface LiveInputs {
   locked: boolean;
   asleep?: boolean;
   sessionInactive?: boolean;
-  /** Windows only (collector.rs): a hand lock is a break, never idle. Absent/false on macOS. */
+  /** A hand lock is a break, never idle (collector.rs; macOS and Windows). */
   lockBreak?: boolean;
   lastSampleMs: number | null;
 }

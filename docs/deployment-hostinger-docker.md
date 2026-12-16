@@ -168,7 +168,7 @@ Not part of this change. Outline only:
 2. Stop the systemd API. From then on there is one writer.
 3. Copy the DB with `sqlite3 -readonly … ".backup"` into the volume's `db/workfolio.db`, and the OneDrive token file into `secrets/`. Use the same `ONEDRIVE_TOKEN_KEY`. Then `chown 1000:1000`.
 4. The deployed commit must match the DB schema. Run a dry run first. A newer schema than the build makes the API refuse to boot.
-   A production DB at `0036` shows exactly one pending migration, `0037` (§9). Back up, then apply it with `WORKFOLIO_RUN_MIGRATIONS=true`.
+   A production DB at `0036` shows two pending migrations, `0037` and `0039` (§9). Back up, then apply them with `WORKFOLIO_RUN_MIGRATIONS=true`.
    For the copied OneDrive connection, set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
 5. Point Caddy's `/api/*` and `/*` at 4100/3100 and restart Caddy.
 6. Keep the systemd units installed but stopped, for rollback.
@@ -182,12 +182,14 @@ sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FRO
 
 **What 0037 changes.** It adds two tables, `shift_notification_settings` (one row, every reminder off) and `shift_notifications`, with three indexes and one trigger. It changes no existing table or row.
 
+**What 0039 changes.** It adds one nullable column, `break_sessions.cause` (`SCREEN_LOCK`, or empty for a break started by hand). Existing breaks stay as they are, with an empty cause. `0038` is reserved for Leave Management: a database that already has 0039 applies 0038 later, once. Everything below about 0037 holds for 0039 too. A database at `0036` gets both in one run, and one backup taken before that run covers both. A database already at `0037` needs a new backup before 0039, or a rollback would also lose what was written since 0037.
+
 **Why the old build then stops working.** Every build refuses to start on a database that records a migration it does not know (`Database has migrations this build does not know (0037_shift_notifications); refusing to start`). That is deliberate, and it holds although 0037 is additive. There are no down-migrations. **So after 0037, going back to old code always means going back to the old database.**
 
 This applies to the systemd release of `main` as much as to Docker, because `main` already contains 0037.
 
 **Before applying 0037:** take a backup and check it. Keep the file name; it is the only way back.
-- systemd: `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Then run `deploy/scripts/verify-backup.sh`.
+- systemd: `deploy.sh <ref> --migrate` runs `backup-db.sh` first. Then run `deploy/scripts/verify-backup.sh`. Load `/etc/workfolio/backup.env` in that shell first, or this backup is unencrypted and stays only on the VPS (`docs/releases/P0-PRE-MERGE-CHECKLIST.md` §3).
 - Docker: the backup command in §7.
 
 **Rolling back after 0037, systemd.** The order matters:
@@ -195,6 +197,8 @@ This applies to the systemd release of `main` as much as to Docker, because `mai
 2. `deploy/scripts/deploy.sh --rollback`. It switches to the previous release and starts it.
 
 `deploy.sh --rollback` on its own is refused while the database is newer than the previous release. Nothing is switched, and the current release keeps serving.
+
+If another release was deployed after the migration, step 2 is refused too, because the previous release is also newer than the restored database. Deploy the old commit by name instead: `deploy.sh <old commit>`.
 
 After step 2 the "previous" release is the newer one, so running `--rollback` a second time is refused too: its migrations are pending on the restored database and its API would not start. To go forward again, use `deploy.sh <ref> --migrate`.
 

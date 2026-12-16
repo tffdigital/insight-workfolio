@@ -66,7 +66,7 @@ test("zonedIso: local time with its offset, DST-aware", () => {
 test("columns: draft header row and a completed shift", () => {
   const rows = parse(timesheetCsv(employee, [session({ breaks: [{ id: "b1", startedAt: T(7), endedAt: T(7, 30) }] })], new Map([["s1", { activeMs: 5 * 3_600_000, idleMs: 30 * 60_000 }]])));
   assert.deepEqual(rows[0], TIMESHEET_CSV_COLUMNS.map((c) => c.header));
-  assert.deepEqual(rows[0], ["Employee code", "Employee name", "Work date", "Time zone", "Clock in", "Clock out", "Status", "Breaks", "Break count", "Break minutes", "Worked minutes", "Active minutes", "Idle minutes", "No activity record minutes", "Corrected", "Clock-in source"]);
+  assert.deepEqual(rows[0], ["Employee code", "Employee name", "Work date", "Time zone", "Clock in", "Clock out", "Status", "Breaks", "Break count", "Break minutes", "Worked minutes", "Active minutes", "Idle minutes", "No activity record minutes", "Corrected", "Clock-in source", "Screen-lock break minutes"]);
   const r = Object.fromEntries(rows[0]!.map((h, i) => [h, rows[1]![i]]));
   assert.equal(r["Employee code"], "'=HYPERLINK(1)", "untrusted text neutralised");
   assert.equal(r["Employee name"], employee.fullName, "Unicode, comma, quotes and newline survive a round trip");
@@ -101,18 +101,18 @@ test("empty export: header only; rows sorted by clock-in; filename is safe", () 
   assert.deepEqual(parse(timesheetCsv(employee, [], new Map())).length, 1);
   const two = parse(timesheetCsv(employee, [session({ id: "late", clockInAt: T(20), clockOutAt: T(22) }), session({ id: "early" })], new Map()));
   assert.ok(two[1]![4]! < two[2]![4]!);
-  assert.equal(timesheetCsvFilename("EMP-7", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv");
-  assert.equal(timesheetCsvFilename('../a"b c', "2026-10-01", "2026-10-01"), "workfolio-timesheet-draft1__a_b_c_2026-10-01_2026-10-01.csv");
+  assert.equal(timesheetCsvFilename("EMP-7", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv");
+  assert.equal(timesheetCsvFilename('../a"b c', "2026-10-01", "2026-10-01"), "workfolio-timesheet-draft2__a_b_c_2026-10-01_2026-10-01.csv");
   assert.equal(toCsv([["a"]]), "﻿a\r\n");
 });
 
-test("one row source for CSV and XLSX: same 16 columns and values; XLSX metadata per column", () => {
+test("one row source for CSV and XLSX: same 17 columns and values; XLSX metadata per column", () => {
   const sessions = [session({ breaks: [{ id: "b1", startedAt: T(7), endedAt: T(7, 30) }] }), session({ id: "s2", clockInAt: T(20), clockOutAt: null, status: "OPEN" })];
   const rows = timesheetRows(employee, sessions, new Map([["s1", { activeMs: 61_000, idleMs: 0 }]]));
   const csv = parse(timesheetCsv(employee, sessions, new Map([["s1", { activeMs: 61_000, idleMs: 0 }]])));
-  assert.equal(TIMESHEET_CSV_COLUMNS.length, 16);
+  assert.equal(TIMESHEET_CSV_COLUMNS.length, 17);
   assert.deepEqual(csv.slice(1), rows.map((r) => r.map((v) => (v === null ? "" : typeof v === "string" && /^[=+\-@\t\r]/.test(v) ? `'${v}` : String(v)))), "CSV = rows (+ text neutralised)");
-  assert.deepEqual(TIMESHEET_CSV_COLUMNS.filter((c) => c.type === "number").map((c) => c.header), ["Break count", "Break minutes", "Worked minutes", "Active minutes", "Idle minutes", "No activity record minutes"]);
+  assert.deepEqual(TIMESHEET_CSV_COLUMNS.filter((c) => c.type === "number").map((c) => c.header), ["Break count", "Break minutes", "Worked minutes", "Active minutes", "Idle minutes", "No activity record minutes", "Screen-lock break minutes"]);
   assert.deepEqual(TIMESHEET_CSV_COLUMNS.filter((c) => c.type === "date").map((c) => c.header), ["Work date"]);
   for (const [i, c] of TIMESHEET_CSV_COLUMNS.entries()) for (const r of rows) assert.ok(r[i] === null || (c.type === "number" ? typeof r[i] === "number" : typeof r[i] === "string"), `${c.header}: ${r[i]}`);
   assert.equal(rows[1]![TIMESHEET_CSV_COLUMNS.findIndex((c) => c.header === "Work date")], "2026-10-28", "20:00 UTC is 01:30 next day in Kolkata: belongs to the clock-in date");
@@ -135,14 +135,15 @@ test("summary: exact sums and counts of the rows; blanks are not zeros", () => {
     "Active minutes (sum of the column)": 95,
     "Idle minutes (sum of the column)": 10,
     "No activity record minutes (sum of the column)": 380 + 119,
+    "Screen-lock break minutes (sum of the column)": 0,
   });
   assert.match(timesheetSummary(rows).find((x) => x.label.startsWith("Worked"))!.note, /2 of 3 rows have a value/);
   assert.ok(!timesheetSummary(rows).some((x) => /overtime|paid|leave/i.test(x.label)), "no unapproved business figures");
-  assert.deepEqual(timesheetSummary([]).map((x) => x.value), [0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(timesheetSummary([]).map((x) => x.value), [0, 0, 0, 0, 0, 0, 0, 0, 0]);
 });
 
 test("file names and content types per format", () => {
-  assert.equal(timesheetFilename("EMP-7", "2026-10-01", "2026-10-31", "xlsx"), "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx");
-  assert.equal(timesheetFilename("A.B", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft1_A_B_2026-10-01_2026-10-31.csv", "one dot only: the extension");
+  assert.equal(timesheetFilename("EMP-7", "2026-10-01", "2026-10-31", "xlsx"), "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx");
+  assert.equal(timesheetFilename("A.B", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft2_A_B_2026-10-01_2026-10-31.csv", "one dot only: the extension");
   assert.equal(EXPORT_CONTENT_TYPES.xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 });

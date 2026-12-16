@@ -76,7 +76,7 @@ async function shift(p: Emp, at: string, out: string | null, opts: { brk?: [stri
   if (out) await db.execute({ sql: "UPDATE attendance_sessions SET clock_out_at = ?, status = 'CLOSED' WHERE id = ?", args: [out, id] });
 }
 
-type Row = { employee: { id: string; employeeCode: string }; workedDays: number; workedMinutes: number; breakMinutes: number; activeMinutes: number; idleMinutes: number };
+type Row = { employee: { id: string; employeeCode: string }; workedDays: number; workedMinutes: number; breakMinutes: number; activeMinutes: number; idleMinutes: number; screenLockBreakMinutes: number };
 const rowOf = (body: { items: Row[] }, id: string) => body.items.find((r) => r.employee.id === id)!;
 
 before(async () => {
@@ -135,7 +135,7 @@ test("admin: worked and break minutes equal the timesheet to the minute; active/
   assert.deepEqual([n.workedDays, n.workedMinutes, n.activeMinutes, n.idleMinutes], [2, 300 + 480, 420, 10]);
   const items = r.body.items as Row[];
   const sum = (k: keyof Omit<Row, "employee">) => items.reduce((a, x) => a + x[k], 0);
-  assert.deepEqual(r.body.totals, { employees: 5, workedDays: sum("workedDays"), workedMinutes: sum("workedMinutes"), breakMinutes: sum("breakMinutes"), activeMinutes: sum("activeMinutes"), idleMinutes: sum("idleMinutes") });
+  assert.deepEqual(r.body.totals, { employees: 5, workedDays: sum("workedDays"), workedMinutes: sum("workedMinutes"), breakMinutes: sum("breakMinutes"), activeMinutes: sum("activeMinutes"), idleMinutes: sum("idleMinutes"), screenLockBreakMinutes: sum("screenLockBreakMinutes") });
   assert.doesNotMatch(r.text, /SecretPlantedApp|secretapp|@example\.com/, "no app names or emails");
   // Pagination keeps all-page totals; empty range → zeros.
   const p2 = await api(`/attendance/summary-report?${RANGE}&pageSize=2&page=2`, { cookie: admin });

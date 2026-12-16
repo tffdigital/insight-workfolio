@@ -19,7 +19,7 @@ const emp = (id: string) => ({ id, fullName: `Person ${id}`, employeeCode: id.to
 const day = (date: string, over: Partial<MonthlyAttendanceDay> = {}): MonthlyAttendanceDay => ({
   date, status: "ABSENT", firstInLocal: null, lastOutLocal: null, workedMinutes: 0, breakMinutes: 0, overtimeMinutes: 0, lateMinutes: null, dueLocal: "09:10", ...over,
 });
-const totals = { workedDays: 0, presentDays: 0, lateDays: 0, absentDays: 0, leaveDays: 0, holidayDays: 0, workedMinutes: 0, overtimeMinutes: 0 };
+const totals = { workedDays: 0, presentDays: 0, lateDays: 0, absentDays: 0, leaveDays: 0, holidayDays: 0, workedMinutes: 0, overtimeMinutes: 0, screenLockBreakMinutes: 0 };
 const daily = (id: string, status: DailyAttendanceRow["status"], firstClockInLocal: string | null, lateMinutes: number | null = null): DailyAttendanceRow => ({
   employee: emp(id), date: "2026-03-02", scheduled: true, dueAt: null, firstClockInAt: null, firstClockInLocal, lateMinutes, leave: null, holiday: null, status,
 });

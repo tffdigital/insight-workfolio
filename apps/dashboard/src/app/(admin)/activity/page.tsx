@@ -128,7 +128,7 @@ function Activity() {
         about={
           <>
             Recorded by the desktop app only while the employee is clocked in and not on a break: the foreground application&apos;s
-            name and idle time (no input for the configured threshold, or screen locked). No window titles or keystrokes. Website
+            name and idle time (no input for the configured threshold, or the screen locked by itself; an employee locking it is a break). No window titles or keystrokes. Website
             domains are recorded separately and only when website tracking is enabled and approved (see <Link href="/websites" className="underline">Websites</Link>);
             screenshots are separate too (see Settings). Times are in the employee&apos;s time zone. Application labels are your own rules,
             not a measure of performance. Summary, Per employee, App history and Review apps cover everyone you may see (or the team

@@ -57,6 +57,23 @@ pub mod login_item {
         unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
     }
 
+    /// The default for new installations (autostart.rs).
+    pub struct Os;
+    impl crate::autostart::LoginItem for Os {
+        /// A switch-off in System Settings leaves RequiresApproval. An app that was never registered can report
+        /// NotFound as well as NotRegistered.
+        fn never_set(&self) -> bool {
+            let status = unsafe { SMAppService::mainAppService().status() };
+            status == SMAppServiceStatus::NotRegistered || status == SMAppServiceStatus::NotFound
+        }
+
+        /// Never opens System Settings (unlike `set`, which answers a click): if macOS wants approval it shows its
+        /// own notification, and the registration counts as made.
+        fn register(&self) -> Result<(), String> {
+            unsafe { SMAppService::mainAppService().registerAndReturnError() }.map_err(|e| e.localizedDescription().to_string())
+        }
+    }
+
     pub fn set(on: bool) -> Result<(), String> {
         let service = unsafe { SMAppService::mainAppService() };
         let status = unsafe { service.status() };
@@ -148,6 +165,19 @@ pub mod login_item {
         ours && super::startup_approved(read(APPROVED, RRF_RT_REG_BINARY).as_deref())
     }
 
+    /// The default for new installations (autostart.rs).
+    pub struct Os;
+    impl crate::autostart::LoginItem for Os {
+        /// No Run value and no Task Manager switch: never registered, never switched off.
+        fn never_set(&self) -> bool {
+            read(RUN, RRF_RT_REG_SZ).is_none() && read(APPROVED, RRF_RT_REG_BINARY).is_none()
+        }
+
+        fn register(&self) -> Result<(), String> {
+            set(true)
+        }
+    }
+
     pub fn set(on: bool) -> Result<(), String> {
         if !on {
             return match delete(RUN) {
@@ -172,6 +202,17 @@ pub mod login_item {
 pub mod login_item {
     pub fn enabled() -> bool {
         false
+    }
+
+    pub struct Os;
+    impl crate::autostart::LoginItem for Os {
+        fn never_set(&self) -> bool {
+            false
+        }
+
+        fn register(&self) -> Result<(), String> {
+            set(true)
+        }
     }
 
     pub fn set(on: bool) -> Result<(), String> {

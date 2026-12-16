@@ -327,7 +327,7 @@ try {
   t = await text();
   check("reports: attendance summary and activity summary for the range; draft export label", (await h1()) === "My reports" && /7h 30m/.test(t) && /Code Editor/.test(t) && /not yet approved for payroll/i.test(t));
   await js(`document.querySelector('form[aria-label="Export my timesheet"]').requestSubmit()`);
-  await waitFor(`/Downloaded workfolio-timesheet-draft1_MP-1_/.test(document.querySelector('main').innerText)`, "export status");
+  await waitFor(`/Downloaded workfolio-timesheet-draft2_MP-1_/.test(document.querySelector('main').innerText)`, "export status");
   let file = null;
   for (let i = 0; i < 100 && !file; i++) {
     const f = readdirSync(DOWNLOADS).find((x) => x.endsWith(".csv"));

@@ -104,7 +104,7 @@ current shift or break, the status and what is being recorded, **Open Insight Wo
 bar. Quitting (menu bar or Cmd+Q) while clocked in asks first, because it stops activity and
 screenshot recording until the app is opened again. Preferences (`prefs.json`, owner-only, in the
 same Application Support folder): show seconds in the menu bar, hide the Dock icon (the app is then
-only in the menu bar), launch at login (off by default; registered with macOS as a login item,
+only in the menu bar), launch at login (on by default for new installations only, never changed by an upgrade: `docs/desktop/LAUNCH-AT-LOGIN.md`; registered with macOS as a login item,
 visible and removable in System Settings > General > Login Items; works only for the installed
 `.app`, and macOS may ask the employee to approve it there). Opening the app while it runs brings
 up the existing window (macOS reuses the running copy; a second copy started another way exits at

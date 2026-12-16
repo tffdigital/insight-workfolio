@@ -184,7 +184,7 @@ describe("GET /attendance/timesheets/export (organisation)", () => {
     const r = await api(`/attendance/timesheets/export?${range}`, { cookie: admin });
     assert.equal(r.status, 200, r.text);
     assert.match(r.res.headers.get("content-type")!, /^text\/csv/);
-    assert.equal(r.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheets-draft1_all_${addDays(D, -1)}_${D}.csv"`);
+    assert.equal(r.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheets-draft2_all_${addDays(D, -1)}_${D}.csv"`);
     assert.equal(r.res.headers.get("cache-control"), "no-store, private, max-age=0");
     const [head, ...rows] = parseCsv(r.text);
     assert.deepEqual(head, TIMESHEET_CSV_COLUMNS.map((c) => c.header));
@@ -227,7 +227,7 @@ describe("GET /attendance/timesheets/export (organisation)", () => {
     const r = await api(`/attendance/timesheets/export?${range}&format=xlsx`, { cookie: admin });
     assert.equal(r.status, 200);
     assert.equal(r.res.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    assert.equal(r.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheets-draft1_all_${addDays(D, -1)}_${D}.xlsx"`);
+    assert.equal(r.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheets-draft2_all_${addDays(D, -1)}_${D}.xlsx"`);
     assert.equal(r.res.headers.get("x-export-rows"), "3");
     assert.equal(r.bytes.subarray(0, 2).toString(), "PK");
     if (!OPENPYXL) return t.skip("python3 openpyxl not installed: workbook contents not read");
@@ -244,7 +244,7 @@ describe("GET /attendance/timesheets/export (organisation)", () => {
     assert.equal(a[3], "2", "shifts");
     const total = summary.find((x) => x[0] === "All employees")!;
     assert.equal(total[3], "3");
-    assert.ok(summary.some((x) => x[0] === "Format" && x[1] === "timesheet-csv-draft-1"));
+    assert.ok(summary.some((x) => x[0] === "Format" && x[1] === "timesheet-csv-draft-2"));
   });
 });
 
