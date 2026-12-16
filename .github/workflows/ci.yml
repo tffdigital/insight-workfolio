@@ -122,10 +122,12 @@ jobs:
 
   # Docker images and the root compose.yaml (docs/deployment-hostinger-docker.md), started on this disposable runner
   # with placeholder credentials. Not a publish and not a deploy: no registry login, no secret, read-only token.
-  # (docker-images.yml publishes, on v* tags or by hand only.) Pull requests and main; other branches get it by PR.
+  # (docker-images.yml publishes, on v* tags or by hand only.)
+  # REQUIRED CHECK on main, by this exact name: renaming it blocks every merge until branch protection is changed too.
+  # No `if:` on purpose: GitHub counts a skipped job as a passed check, so a run that skipped it under the same name
+  # could satisfy the requirement without testing anything.
   docker-stack:
     name: Docker images build and compose stack runs (no push)
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

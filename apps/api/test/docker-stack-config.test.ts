@@ -103,6 +103,7 @@ test("publishing gates: only a commit on main with a passed Docker job, and a ta
   try {
     writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
+  */environments/docker-publish) echo "$FAKE_REVIEWERS" ;;
   */compare/*) echo "$FAKE_COMPARE" ;;
   */commits/*) echo ok ;;
   */jobs*) echo "$FAKE_JOB" ;;
@@ -118,7 +119,7 @@ esac
         env: {
           PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_SHA: SHA, REPO: "o/r", DOCKER_STACK_JOB: "stack",
           EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.com",
-          FAKE_COMPARE: "ahead", FAKE_JOB: "success", ...env,
+          FAKE_COMPARE: "ahead", FAKE_JOB: "success", FAKE_REVIEWERS: "1", ...env,
         },
       });
       return { ok: r.status === 0, out: r.stdout + r.stderr, result: readFileSync(output, "utf8") };
@@ -133,6 +134,7 @@ esac
       ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /run this workflow from main/],
       ["a commit that is not on main", { FAKE_COMPARE: "behind" }, /is not on main/],
       ["a tag on a commit that is not on main", { ...tag, FAKE_COMPARE: "diverged" }, /is not on main/],
+      ["an environment without a required reviewer", { FAKE_REVIEWERS: "0" }, /no required reviewer/],
       ["a skipped Docker job", { FAKE_JOB: "skipped" }, /no successful CI run/],
       ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
       ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
@@ -149,4 +151,19 @@ esac
   }
   // The default exists for a manual run only.
   assert.match(workflow, /DOCKER_PUBLIC_API_URL: \$\{\{ vars\.DOCKER_PUBLIC_API_URL \|\| \(github\.event_name == 'workflow_dispatch' && 'https:[^']+'\) \|\| '' \}\}/);
+});
+
+test("publishing waits for the approval, and the required Docker check can never pass by being skipped", () => {
+  const job = (text: string, name: string) => text.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n| {2}#.*\\n)+)`, "m"))![1]!;
+  // The only job that may write packages is the one behind the environment.
+  assert.match(job(workflow, "image"), /^ {4}environment: docker-publish$/m);
+  assert.match(job(workflow, "image"), /packages: write/);
+  for (const name of ["resolve", "verify"]) assert.doesNotMatch(job(workflow, name), /packages: write/, name);
+  assert.equal(workflow.match(/packages: write/g)!.length, 1);
+  const stack = job(read(".github/workflows/ci.yml"), "docker-stack");
+  // Branch protection on main and docker-images.yml both go by this name.
+  const name = "Docker images build and compose stack runs (no push)";
+  assert.ok(stack.startsWith(`    name: ${name}\n`));
+  assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
+  assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
 });

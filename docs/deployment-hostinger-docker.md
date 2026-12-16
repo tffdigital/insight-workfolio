@@ -64,19 +64,21 @@ Changing the origin means building new images. No other variable or secret is ne
 
 ## 4. Docker image publishing
 
-`.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag (only admins can create one). An extra approval step would need a GitHub environment with required reviewers: an owner decision, not set up. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
+`.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag (only admins can create one). **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), only `main` and `v*` tags may use it, administrators cannot bypass it, and it holds no secrets. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
 
 1. Actions → Docker images → Run workflow. In `sha`, enter the full commit. `version` is optional.
 2. Job **resolve** checks these things:
    - the SHA is 40 hex characters and exists in the repository;
    - CI passed on it, including the docker-stack job;
    - the API URL passes the guard;
+   - the environment `docker-publish` has a required reviewer;
    - the commit is on `main`, and a manual run was started from `main`.
-3. Job **image** runs once per image (api, dashboard):
+3. **Approval.** The run stops with "Waiting for review". Check the commit and the API origin in the run summary, then use *Review deployments* to approve or reject. Nothing is built or pushed before that.
+4. Job **image** runs once per image (api, dashboard):
    1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
    2. The dashboard is built once without pushing, and its bundle is checked: it must contain the approved origin and no production address.
    3. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>`. No image is ever tagged `latest`.
-4. Job **verify** checks the published images:
+5. Job **verify** checks the published images:
    - it pulls both images back by digest;
    - each must have exactly one `linux/amd64` manifest;
    - its `org.opencontainers.image.revision` label must equal the commit;

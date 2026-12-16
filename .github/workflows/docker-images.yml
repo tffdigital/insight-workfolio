@@ -12,6 +12,9 @@
 #   - DOCKER_PUBLIC_API_URL (repository variable) passes deploy/docker/public_api_url.py (https DNS origin, never the
 #     systemd production API in any spelling); the canonical form it prints is what gets baked in. Unset: a manual run
 #     uses the staging API, https://workfolio.tffdigital.com; a v* tag publishes nothing;
+#   - the environment docker-publish requires a reviewer (checked, because GitHub creates a missing environment without
+#     any protection), and that reviewer approves the run: job image waits for it. The approval is one click for both
+#     images. Its settings: only main and v* tags, no administrator bypass, no secrets;
 #   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
 #     overwritten. After a partial failure, re-run only the failed job;
 #   - the dashboard is built once without pushing and its bundle must contain that origin and no production address.
@@ -106,6 +109,8 @@ jobs:
           # compare/<sha>...main is "ahead" or "identical" only when main contains the commit.
           on_main=$(gh api "repos/$REPO/compare/$sha...main" --jq .status) || on_main=unknown
           case $on_main in ahead|identical) ;; *) echo "::error::commit $sha is not on main ($on_main); merge it first"; exit 1 ;; esac
+          gate=$(gh api "repos/$REPO/environments/docker-publish" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length') || gate=0
+          [ "$gate" -ge 1 ] || { echo "::error::environment docker-publish has no required reviewer; publishing is closed until it has one"; exit 1; }
           # A successful CI run in which the docker-stack job itself succeeded (not skipped).
           stack_run=
           for run in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=20" --jq '.workflow_runs[].id'); do
@@ -121,6 +126,8 @@ jobs:
     needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Nothing below runs, and no token that can write packages exists, until a required reviewer approves.
+    environment: docker-publish
     permissions:
       contents: read
       packages: write
