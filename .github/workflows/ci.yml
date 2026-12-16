@@ -89,6 +89,16 @@ jobs:
         run: pnpm --filter @workfolio/shared test
       - name: Test packages/database
         run: pnpm --filter @workfolio/database test
+      # The XLSX export tests read workbooks back with an independent reader (openpyxl) and SKIP without it.
+      # Install it so they run in CI, and fail the step if it is missing instead of silently skipping.
+      # (setup-python, not the runner's system Python: Ubuntu 24.04 refuses pip installs there, PEP 668.)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python openpyxl for the XLSX export tests
+        run: |
+          python3 -m pip install --disable-pip-version-check openpyxl==3.1.5
+          python3 -c "import openpyxl; print('openpyxl', openpyxl.__version__)"
       - name: Test apps/api
         run: pnpm --filter @workfolio/api test
       - name: Test browser extension
@@ -109,6 +119,31 @@ jobs:
       - name: Dashboard smoke
         working-directory: apps/dashboard
         run: node scripts/smoke.mjs
+
+  # Docker images and the root compose.yaml (docs/deployment-hostinger-docker.md), started on this disposable runner
+  # with placeholder credentials. Not a publish and not a deploy: no registry login, no secret, read-only token.
+  # (docker-images.yml publishes, on v* tags or by hand only.) Pull requests and main; other branches get it by PR.
+  docker-stack:
+    name: Docker images build and compose stack runs (no push)
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Script lint
+        run: shellcheck deploy/docker/*.sh
+      - name: DOCKER_PUBLIC_API_URL guard regression tests
+        run: python3 -I -m unittest discover -v -s deploy/docker -p 'test_*.py'
+      # browser-check.mjs: Node 24 (built-in WebSocket) and the runner's preinstalled Google Chrome.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Compose, Docker and Chrome versions
+        run: docker version && docker compose version && google-chrome --version
+      - name: Build, start and check the stack (identity, isolation, tag guard, browser to API)
+        run: bash deploy/docker/ci-check.sh
 
   # macOS desktop: clippy and tests, then (not on pull requests) the UNSIGNED DMG. One job, like
   # windows-desktop, so the macOS runner sets up, compiles and tests once.

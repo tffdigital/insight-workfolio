@@ -15,6 +15,23 @@ const VERSION = (JSON.parse(readFileSync(new URL("../../package.json", import.me
 /** Only a plain hex commit id is echoed back; anything else in the env is not exposed. */
 const COMMIT = /^[0-9a-f]{7,40}$/;
 
+/**
+ * The commit to report. A Docker image carries its build commit in apps/api/BUILD_COMMIT (root-owned, read-only,
+ * written by apps/api/Dockerfile): when that file exists it is the only source, so no environment variable can
+ * change an image's identity. Without it (systemd releases) WORKFOLIO_BUILD_COMMIT from release.env is used.
+ */
+export function buildCommit(imageFile: URL, env: NodeJS.ProcessEnv): string | null {
+  let commit: string;
+  try {
+    commit = readFileSync(imageFile, "utf8").trim();
+  } catch {
+    commit = env.WORKFOLIO_BUILD_COMMIT ?? "";
+  }
+  return COMMIT.test(commit) ? commit : null;
+}
+/** dist/health/ -> apps/api/BUILD_COMMIT (the same relative path as package.json). */
+const IMAGE_COMMIT_FILE = new URL("../../BUILD_COMMIT", import.meta.url);
+
 @Public()
 @Controller({ version: "1" })
 export class HealthController {
@@ -28,13 +45,12 @@ export class HealthController {
   /** Liveness: the process is up and serving requests. Never touches dependencies. */
   @Get("health")
   health(): HealthResponse {
-    const commit = process.env.WORKFOLIO_BUILD_COMMIT ?? "";
     return {
       status: "ok",
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       version: VERSION,
-      commit: COMMIT.test(commit) ? commit : null,
+      commit: buildCommit(IMAGE_COMMIT_FILE, process.env),
     };
   }
 

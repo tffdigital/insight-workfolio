@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
+import { fileURLToPath } from "node:url";
 
 /**
  * NEXT_PUBLIC_API_URL is baked into the bundle at build time (src/lib/config.ts). Refuse anything
@@ -43,7 +44,19 @@ const SECURITY_HEADERS = [
     : []),
 ];
 
+/**
+ * Docker only (apps/dashboard/Dockerfile sets WORKFOLIO_DASHBOARD_STANDALONE=1): a self-contained server in
+ * .next/standalone, run with `node server.js`. Every other build, above all the systemd one (deploy.sh, then
+ * `next start`), stays without it: Next does not support `next start` on a standalone build.
+ * Tracing root = monorepo root so workspace packages (@workfolio/shared) are traced in.
+ */
+const STANDALONE: NextConfig =
+  process.env.WORKFOLIO_DASHBOARD_STANDALONE === "1"
+    ? { output: "standalone", outputFileTracingRoot: fileURLToPath(new URL("../..", import.meta.url)) }
+    : {};
+
 const nextConfig: NextConfig = {
+  ...STANDALONE,
   cacheComponents: true,
   poweredByHeader: false,
   async headers() {

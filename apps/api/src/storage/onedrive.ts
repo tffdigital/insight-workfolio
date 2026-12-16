@@ -93,9 +93,17 @@ export interface OneDriveConnection {
   driveId: string;
   /** The app folder (ONEDRIVE_ROOT_FOLDER) every key lives under. */
   folderId: string;
+  /** Name of that folder when it was connected. Absent in files written before this field existed. */
+  rootFolder?: string;
   refreshToken: string;
   connectedAt: string;
 }
+
+/** The folder every connection without a recorded name is assumed to use (the default of ONEDRIVE_ROOT_FOLDER). */
+const DEFAULT_ROOT_FOLDER = "InsightWorkfolio";
+/** OneDrive names are case-insensitive. */
+const sameFolder = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const OTHER_ROOT_FOLDER = "OneDrive connection was made for another folder than ONEDRIVE_ROOT_FOLDER; reconnect OneDrive";
 
 /** Null when not connected. Unreadable, tampered or wrong-key files are errors (never silently replaced). */
 export async function readOneDriveConnection(path: string, key: Buffer): Promise<OneDriveConnection | null> {
@@ -233,7 +241,23 @@ export class OneDriveService implements GraphAuth {
     if (c.clientId !== cfg.clientId || c.tenantId !== cfg.tenantId || c.account !== cfg.account) {
       throw new StorageError("OneDrive connection belongs to another app registration, tenant or account; reconnect OneDrive");
     }
+    // Files are addressed by the stored folder id, so a changed ONEDRIVE_ROOT_FOLDER (or a connection file copied
+    // from another installation) would otherwise keep writing into the old folder.
+    if (c.rootFolder !== undefined && !sameFolder(c.rootFolder, cfg.rootFolder)) throw new StorageError(OTHER_ROOT_FOLDER);
     return c;
+  }
+
+  /**
+   * A connection file from before `rootFolder` was recorded, used with a non-default ONEDRIVE_ROOT_FOLDER: asks
+   * Graph once which folder the stored id is. With the default name nothing changes (no lookup).
+   */
+  private async confirmRootFolder(c: OneDriveConnection, accessToken: string): Promise<OneDriveConnection> {
+    const cfg = this.config();
+    if (c.rootFolder !== undefined || sameFolder(cfg.rootFolder, DEFAULT_ROOT_FOLDER)) return c;
+    const url = `${GRAPH}/drives/${encodeURIComponent(c.driveId)}/items/${encodeURIComponent(c.folderId)}?$select=name`;
+    const item = (await graphJson(this.fetchFn, accessToken, "folder lookup", url)).body as { name?: unknown } | null;
+    if (typeof item?.name !== "string" || !sameFolder(item.name, cfg.rootFolder)) throw new StorageError(OTHER_ROOT_FOLDER);
+    return { ...c, rootFolder: cfg.rootFolder };
   }
 
   // GraphAuth ------------------------------------------------------------------------------
@@ -276,6 +300,19 @@ export class OneDriveService implements GraphAuth {
         throw new StorageError("ONEDRIVE_TOKEN_FILE could not be written");
       });
       this.conn = next;
+    }
+    // Before the token is handed out: no file operation can run until the folder is confirmed.
+    const held = this.conn ?? c;
+    const confirmed = await this.confirmRootFolder(held, t.access_token).catch((err: unknown) => {
+      this.access = null;
+      throw err;
+    });
+    if (gen !== this.generation) throw new StorageError("OneDrive was reconnected or disconnected meanwhile; try again");
+    if (confirmed !== held) {
+      await writeOneDriveConnection(cfg.tokenFile, cfg.tokenKey, confirmed).catch(() => {
+        throw new StorageError("ONEDRIVE_TOKEN_FILE could not be written");
+      });
+      this.conn = confirmed;
     }
     this.access = { value: t.access_token, expiresAt: Date.now() + t.expires_in * 1000 };
     return this.access.value;
@@ -373,6 +410,7 @@ export class OneDriveService implements GraphAuth {
       userId: claims.oid,
       driveId: drive.id,
       folderId,
+      rootFolder: cfg.rootFolder,
       refreshToken: t.refresh_token,
       connectedAt: new Date().toISOString(),
     };

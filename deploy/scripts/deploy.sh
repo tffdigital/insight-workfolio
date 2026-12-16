@@ -6,7 +6,9 @@
 #   deploy.sh [<ref>]            build <ref> (default origin/main); refuse to activate while migrations are pending
 #   deploy.sh <ref> --migrate    same, but back up the database and apply pending migrations before activating
 #   deploy.sh --migrate-only     back up and migrate with the CURRENT release's build (after a restore)
-#   deploy.sh --rollback         switch back to the previous release and restart (schema is not rolled back)
+#   deploy.sh --rollback         switch back to the previous release and restart (schema is not rolled back; refused
+#                                when the database is newer than that release: restore the backup first; or older:
+#                                deploy <ref> --migrate instead)
 #
 # Layout: $WORKFOLIO_ROOT/repo (bare-ish clone), releases/<ts>-<sha>/ (git archive + build), current -> release,
 # current.previous -> the one before. The three newest releases are kept.
@@ -65,7 +67,20 @@ case "$mode" in
     [ -L "$previous" ] || die "no previous release recorded"
     target=$(readlink -f "$previous")
     [ -d "$target" ] || die "previous release $target is gone"
-    log "rolling back to $target (the database schema stays as it is; an older build refuses unknown migrations by design)"
+    # The previous build refuses to boot on a database with migrations it does not know. Find out before switching,
+    # while the current release is still serving (read-only check, run with the PREVIOUS release's build).
+    WORKFOLIO_API_DIR="$target/apps/api"
+    if ! out=$(migrate_cli --dry-run 2>&1); then
+      printf '%s\n' "$out"
+      die "the previous release cannot run on this database (see above). Nothing was switched. If it lists UNKNOWN migrations: restore the backup taken before them (restore-db.sh <backup>, data written since is lost), then run --rollback again"
+    fi
+    # The other direction: a target NEWER than the database (--rollback run again after a restore and a rollback). Its
+    # API would refuse to boot while migrations are pending, and a rollback never migrates.
+    if printf '%s\n' "$out" | grep -q '^PENDING'; then
+      printf '%s\n' "$out"
+      die "the previous release is newer than this database: its migrations are pending (see above) and its API would not start. Nothing was switched. To go forward again: deploy.sh <ref> --migrate (it backs up first)"
+    fi
+    log "rolling back to $target (the database schema stays as it is)"
     ln -sfn "$(readlink -f "$current")" "$previous"
     ln -sfn "$target" "$current"
     restart_and_check

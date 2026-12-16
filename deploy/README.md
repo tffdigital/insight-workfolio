@@ -125,7 +125,7 @@ encoder threads, 150 MB output cap, 15 min per job) and from the unit's `MemoryM
 ```bash
 deploy/scripts/deploy.sh                 # build origin/main; refuses to activate while migrations are pending
 deploy/scripts/deploy.sh v1.2.0 --migrate   # back up, apply migrations, then activate
-deploy/scripts/deploy.sh --rollback      # previous release; the schema is not rolled back (restore a backup for that)
+deploy/scripts/deploy.sh --rollback      # previous release; refused while the database is newer (restore the backup first) or older (use --migrate) than it
 deploy/scripts/deploy.sh --migrate-only  # after a restore of an older-schema backup
 ```
 
@@ -134,7 +134,8 @@ Order inside `deploy.sh`: clone/fetch → `git archive` the commit into `release
 `db:migrate --dry-run` with the **new** build → (with `--migrate`: `backup-db.sh`, then `db:migrate`) →
 switch `current` → restart API → `healthcheck.sh` → restart dashboard → `healthcheck.sh` → prune old
 releases. A failed health check stops the script with the journal command to run; `--rollback` puts the
-previous release back. The API itself never migrates at boot in production (`NODE_ENV=production` →
+previous release back, after checking that it can run on the current database (after a migration it cannot:
+`restore-db.sh <backup taken before it>` first, then `--rollback`; data written since that backup is lost). The API itself never migrates at boot in production (`NODE_ENV=production` →
 verify-only, see `apps/api/src/database/prepare.ts`): a release whose migrations were not applied refuses
 to start and says so, it does not alter the database.
 

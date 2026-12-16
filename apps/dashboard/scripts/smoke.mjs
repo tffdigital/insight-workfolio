@@ -6,7 +6,10 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 
 const port = 3100;
-const server = spawn("pnpm", ["exec", "next", "start", "--port", String(port)], { stdio: "ignore" });
+// Next directly, as the systemd unit runs it: through pnpm, kill() would leave the real server holding the pipes.
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--port", String(port)], { stdio: ["ignore", "pipe", "pipe"] });
+let serverLog = "";
+for (const s of [server.stdout, server.stderr]) s.on("data", (d) => (serverLog += d));
 const get = (path) => fetch(`http://localhost:${port}${path}`).then(async (r) => ({ status: r.status, html: await r.text() }));
 
 const ROUTES = {
@@ -77,6 +80,9 @@ try {
     assert.equal(status, 200, `${path} returned ${status}`);
     for (const text of texts) assert.ok(html.includes(text), `${path} missing: ${text}`);
   }
+  // This is how workfolio-dashboard.service runs it: the build must be one `next start` supports (not standalone).
+  assert.equal(existsSync(new URL("../.next/standalone", import.meta.url)), false, "standalone build: next start does not support it");
+  assert.doesNotMatch(serverLog, /does not work with/, `next start does not support this configuration: ${serverLog}`);
   // Desktop installers: every manifest entry is a real file in public/downloads with the recorded size and
   // SHA-256, served as-is; and nothing sits in public/downloads that the manifest does not vouch for.
   const releases = JSON.parse(readFileSync(new URL("../src/lib/desktop-releases.json", import.meta.url), "utf8"));
