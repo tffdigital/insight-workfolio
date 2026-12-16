@@ -177,7 +177,8 @@ WORKFOLIO_MIGRATE_COMMIT=$commit dc up -d --no-build
 wait_healthy api
 wait_healthy dashboard
 log=$(dc logs --no-color --no-log-prefix migrate)
-grep -q '^APPLIED  0037_shift_notifications' <<< "$log" && grep -q '^Foreign keys enforced' <<< "$log" && ok "migrations applied through 0037" || bad "$log"
+grep -q '^APPLIED  0037_shift_notifications' <<< "$log" && grep -q '^APPLIED  0039_break_cause' <<< "$log" && grep -q '^Foreign keys enforced' <<< "$log" \
+  && ok "migrations applied through 0039 (PR #14's break cause)" || bad "$log"
 eq "health reports the image's commit" "$(curl -s "$API/api/v1/health" | jq -r .commit)" "$commit"
 eq "... although the api's environment says otherwise (override attempt)" "$(dc exec -T api printenv WORKFOLIO_BUILD_COMMIT)" "$other"
 eq "ready is 503: database up, OneDrive not connected" "$(code "$API/api/v1/ready") $(curl -s "$API/api/v1/ready" | grep -o '"database":{"status":"up"' | head -1)" '503 "database":{"status":"up"'

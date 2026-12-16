@@ -65,6 +65,9 @@ test("the guide's migration instructions are true", () => {
   // Migrations from 0037 on are explained, so a new one cannot be added without its line.
   for (const id of MIGRATIONS.map((m: { id: string }) => m.id).filter((id: string) => id >= "0037")) assert.ok(guide.includes(`\`${id}\``), `${id} is in section 9`);
   assert.ok(guide.includes("`0039_break_cause`"));
+  // 0039 is on main (PR #14): the guide must not tell an operator that a commit may lack it, or that it is still to come.
+  assert.ok(MIGRATIONS.some((m: { id: string }) => m.id === "0039_break_cause"));
+  assert.doesNotMatch(guide, /Comes with PR #14|if the commit contains PR #14|For a commit with PR #14/);
 });
 
 test("one approval switch, and the section numbers other files refer to", () => {
