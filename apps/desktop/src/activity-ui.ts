@@ -292,7 +292,7 @@ export function initActivity(ctx: ActivityContext) {
     $("#mon-app").textContent = collectorStateText(collector, decision.mode === "ACTIVE", clock);
     // The threshold in force in the collector while recording, otherwise the organization's policy.
     const idleAfter = (collector.collecting && collector.idleThresholdSeconds) || policy().idleThresholdSeconds;
-    $("#mon-idle-after").textContent = `${idleAfter % 60 ? `${idleAfter} s` : `${idleAfter / 60} min`} without keyboard or mouse input, or when the screen locks after that inactivity. Locking the screen yourself (${s.platform === "windows" ? "Win+L" : "Ctrl+Cmd+Q"}) starts a break instead; unlocking ends it`;
+    $("#mon-idle-after").textContent = `${idleAfter % 60 ? `${idleAfter} s` : `${idleAfter / 60} min`} without keyboard or mouse input, or when the screen locks by itself. Locking the screen yourself (${s.platform === "windows" ? "Win+L" : "Ctrl+Cmd+Q"}) starts a break instead; unlocking ends it`;
 
     const today = status && status.today.date === todayIn(s.profile!.timezone) ? status.today : { activeMs: 0, idleMs: 0 };
     $("#mon-today-active").textContent = formatDuration(today.activeMs + unsynced.activeMs);
