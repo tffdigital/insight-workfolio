@@ -20,13 +20,13 @@ How to use
 ------------------------------------------------ 8< ------------------------------------------------
 WORKFOLIO_BUILD_COMMIT=CHANGE_ME
 JWT_SECRET=CHANGE_ME
-CORS_ORIGINS=https://workfolio-app.tffdigital.com
-DASHBOARD_URL=https://workfolio-app.tffdigital.com
+CORS_ORIGINS=https://workfolio-app.tffdigital.tech
+DASHBOARD_URL=https://workfolio-app.tffdigital.tech
 SCREENSHOT_STORAGE=onedrive
 ONEDRIVE_TENANT_ID=CHANGE_ME
 ONEDRIVE_CLIENT_ID=CHANGE_ME
 ONEDRIVE_CLIENT_SECRET=CHANGE_ME
-ONEDRIVE_REDIRECT_URI=https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback
+ONEDRIVE_REDIRECT_URI=https://workfolio.tffdigital.tech/api/v1/storage/onedrive/oauth/callback
 ONEDRIVE_TOKEN_KEY=CHANGE_ME
 ONEDRIVE_ACCOUNT_EMAIL=CHANGE_ME
 ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging
@@ -83,7 +83,7 @@ Add only when needed (one line each; the value shown is the default that applies
 - Google Drive (SCREENSHOT_STORAGE=google-drive, testing only):
     GOOGLE_OAUTH_CLIENT_ID=CHANGE_ME
     GOOGLE_OAUTH_CLIENT_SECRET=CHANGE_ME
-    GOOGLE_OAUTH_REDIRECT_URI=https://workfolio.tffdigital.com/api/v1/storage/google-drive/oauth/callback
+    GOOGLE_OAUTH_REDIRECT_URI=https://workfolio.tffdigital.tech/api/v1/storage/google-drive/oauth/callback
     GOOGLE_DRIVE_ACCOUNT_EMAIL=CHANGE_ME
     GOOGLE_DRIVE_PERMANENT_DELETE=false
 - The API's backup-upload command (encrypted files only; KEEP_DAYS absent = never delete):

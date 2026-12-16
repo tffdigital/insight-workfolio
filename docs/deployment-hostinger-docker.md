@@ -8,8 +8,8 @@ Every command below is marked **[read-only]** or **[changes state]**. Commands m
 
 ```
  browser ──https──▶ host Caddy (:443, already production's entry)
-                     ├─ workfolio-app.tffdigital.com ─▶ 127.0.0.1:3100 ─▶ dashboard  (Next.js standalone)
-                     └─ workfolio.tffdigital.com     ─▶ 127.0.0.1:4100 ─▶ api        (NestJS + FFmpeg)
+                     ├─ workfolio-app.tffdigital.tech ─▶ 127.0.0.1:3100 ─▶ dashboard  (Next.js standalone)
+                     └─ workfolio.tffdigital.tech     ─▶ 127.0.0.1:4100 ─▶ api        (NestJS + FFmpeg)
                                                                   ▲ depends_on: service_completed_successfully
                                                                   migrate (one-shot preflight / migrations)
  Docker volume insight-workfolio-data (external) ─▶ /var/lib/workfolio in migrate + api
@@ -51,7 +51,7 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 | Name | Kind | Value | Needed |
 |---|---|---|---|
-| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.com` | Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
+| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.tech` | Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
 
 The variable is baked into the dashboard image at build time. `deploy/docker/public_api_url.py` refuses these values:
 - anything but `https://` plus a DNS name;
@@ -145,10 +145,10 @@ docker compose -p insight-workfolio-staging exec api sh -c 'printf %s "$ONEDRIVE
 |---|---|---|
 | `WORKFOLIO_BUILD_COMMIT` | required | Full 40-hex commit. Selects both image tags, and both images refuse to run if their baked commit differs. |
 | `JWT_SECRET` | required, **secret** | At least 32 characters, generated for staging only |
-| `CORS_ORIGINS` | required | Dashboard origin only (`https://workfolio-app.tffdigital.com`). `compose.yaml` adds the desktop origins `tauri://localhost` and `http://tauri.localhost`. |
-| `DASHBOARD_URL` | required | `https://workfolio-app.tffdigital.com`. Password-setup links point here. |
+| `CORS_ORIGINS` | required | Dashboard origin only (`https://workfolio-app.tffdigital.tech`). `compose.yaml` adds the desktop origins `tauri://localhost` and `http://tauri.localhost`. |
+| `DASHBOARD_URL` | required | `https://workfolio-app.tffdigital.tech`. Password-setup links point here. |
 | `SCREENSHOT_STORAGE` | required | `onedrive` (staging), `graph`, or `google-drive` (testing). `local` is refused in production mode. |
-| `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_ACCOUNT_EMAIL` | storage: onedrive | All required with `onedrive`. Redirect: `https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback` |
+| `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_ACCOUNT_EMAIL` | storage: onedrive | All required with `onedrive`. Redirect: `https://workfolio.tffdigital.tech/api/v1/storage/onedrive/oauth/callback` |
 | `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_TOKEN_KEY` | storage: onedrive, **secret** | Generate `ONEDRIVE_TOKEN_KEY` with `openssl rand -base64 32`. Never reuse production's. |
 | `ONEDRIVE_ROOT_FOLDER` | safe default | Default `InsightWorkfolio-Docker`; the template uses `InsightWorkfolio-Staging`. Production's `InsightWorkfolio` is refused. |
 | `ONEDRIVE_BACKUP_FOLDER`, `ONEDRIVE_BACKUP_KEEP_DAYS` | optional | Only for the API's `backup-upload` command. Defaults: `db-backups` inside `ONEDRIVE_ROOT_FOLDER`, and never delete |
@@ -273,26 +273,26 @@ sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FRO
 
 ### DNS
 
-Owner action, in the `tffdigital.com` DNS zone. It needs approval, and nothing in this change does it.
+Owner action, in the `tffdigital.tech` DNS zone. It needs approval, and nothing in this change does it.
 
 | Record | Type | Value | Serves |
 |---|---|---|---|
-| `workfolio.tffdigital.com` | A | VPS IPv4 | staging API (baked into the dashboard) |
-| `workfolio-app.tffdigital.com` | A | VPS IPv4 | staging dashboard (**recommended separate name**) |
+| `workfolio.tffdigital.tech` | A | VPS IPv4 | staging API (baked into the dashboard) |
+| `workfolio-app.tffdigital.tech` | A | VPS IPv4 | staging dashboard (**recommended separate name**) |
 
-Two names keep the API and the web app on separate origins, which CI tests end to end in a real browser. Both are under `tffdigital.com`, so the browser treats them as the same site and credentialed requests work. Add `https://workfolio.tffdigital.com/api/v1/storage/onedrive/oauth/callback` to the staging Entra app's redirect URIs.
+Two names keep the API and the web app on separate origins, which CI tests end to end in a real browser. Both are under `tffdigital.tech`, so the browser treats them as the same site and credentialed requests work. Add `https://workfolio.tffdigital.tech/api/v1/storage/onedrive/oauth/callback` to the staging Entra app's redirect URIs.
 
 ### Caddy
 
 **Documentation only. Do not apply it without approval.** The host Caddy is production infrastructure, and its config runs with `admin off`, so a change needs a restart.
 
 ```caddy
-workfolio.tffdigital.com {
+workfolio.tffdigital.tech {
     encode zstd gzip
     reverse_proxy 127.0.0.1:4100
 }
 
-workfolio-app.tffdigital.com {
+workfolio-app.tffdigital.tech {
     encode zstd gzip
     reverse_proxy 127.0.0.1:3100
 }
@@ -402,7 +402,7 @@ docker volume inspect insight-workfolio-data
 | `api` unhealthy | Read `docker compose logs api`, and the `State.Health` probes shown above. |
 | `api` keeps restarting, log says `Database has … pending migration(s)` or `… migrations this build does not know` | It was started without `migrate` on a database that does not match its build. Stop it with `docker compose -p $P stop api`, then deploy: with the approval if migrations are pending (§12), or the matching commit (§9). Ignore the `pnpm … db:migrate` command in that message: it is for the systemd host. |
 | `dashboard` never starts | It waits for a healthy `api`. Fix the api first. |
-| Browser: CORS or sign-in errors | `CORS_ORIGINS` must contain the dashboard origin exactly, and the dashboard image must have been built for `https://workfolio.tffdigital.com` (see the workflow summary). |
+| Browser: CORS or sign-in errors | `CORS_ORIGINS` must contain the dashboard origin exactly, and the dashboard image must have been built for `https://workfolio.tffdigital.tech` (see the workflow summary). |
 
 ## 14. Backup and restore
 
