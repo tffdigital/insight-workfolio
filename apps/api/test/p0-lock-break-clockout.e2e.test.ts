@@ -172,6 +172,25 @@ test("lock before shift end, never unlocked: deadline unchanged (end + 60 min); 
   assert.deepEqual(auto.map((a) => [Number(a.break_ended), a.reason]), [[1, "AUTOMATIC_SHIFT_END"]]);
 });
 
+test("unlocked after the automatic clock-out: the server refuses a BREAK_END, and tells the app the time up front (desktop lock-break.ts relies on both)", async () => {
+  const e = await employee();
+  const end = await shiftEndedAgo(e, 2 * H);
+  const r = await sync(e, [{ type: "CLOCK_IN", occurredAt: iso(end - 8 * H) }]);
+  assert.equal(r.body.results[0].status, "ACCEPTED");
+  const s = await latest(e);
+  assert.equal(s.clockOutAt, iso(end + H), "clocked out at shift end + 1 h");
+  const late = await sync(e, [{ type: "BREAK_END", occurredAt: iso(Date.now() - M) }]);
+  assert.equal(late.body.results[0].status, "REJECTED");
+  assert.equal(late.body.current.state, "CLOCKED_OUT");
+  // While the shift runs, the same answer carries the clock-out time the app compares the unlock with.
+  const f = await employee();
+  const later = await shiftEndedAgo(f, -H);
+  const now = await sync(f, [{ type: "CLOCK_IN", occurredAt: iso(Date.now() - M) }, { type: "BREAK_START", occurredAt: iso(Date.now() - 30_000), cause: "SCREEN_LOCK" }]);
+  assert.equal(now.body.current.autoClockOutAt, iso(later + H));
+  assert.equal(now.body.current.session.breaks[0].cause, "SCREEN_LOCK", "and whose break it is");
+  assert.equal((await api("/attendance/current", { bearer: f.bearer, device: f.device })).body.session.breaks[0].cause, "SCREEN_LOCK");
+});
+
 test("never before shift end + 1 h: 30 min after shift end, a locked employee stays clocked in", async () => {
   const e = await employee();
   const end = await shiftEndedAgo(e, 30 * M);

@@ -8,6 +8,16 @@ import type { AttendanceEventType, AttendanceState } from "@workfolio/shared";
 /** Persisted (kv `lock_break:<userId>`) while a break that a screen lock opened is running. */
 export interface LockBreakMarker {
   lockedAtMs: number;
+  /** The unlock was seen but the break could not be ended yet (see lockBreakStep): it ends at this time, not later. */
+  unlockedAtMs?: number;
+}
+
+/** What attendance says about the running break and shift. */
+export interface LockContext {
+  /** Cause of the open break: null = known to be started by hand; undefined = unknown (an older server does not say). */
+  cause?: "SCREEN_LOCK" | null;
+  /** The server clocks this shift out by itself at this time (device clock); null = never. */
+  autoClockOutMs?: number | null;
 }
 
 export type LockInput =
@@ -24,22 +34,28 @@ export interface LockStep {
 }
 
 /**
- * Only a break the lock opened is ever ended here: a break the employee started stays theirs. Repeated
+ * Only a break the lock opened is ever ended here: a break the employee started stays theirs, also when this
+ * computer still holds the marker of an older lock (sign-in switched to another device meanwhile). Repeated
  * lock or unlock notifications change nothing (the state machine allows one break at a time). A missed
  * unlock ends the break when the check sees the screen unlocked. Clocked out: nothing.
+ *
+ * Nothing is recorded at or after the automatic clock-out time: the server has ended (or will end) the break and
+ * the shift there and would reject it, e.g. locked in the evening, computer asleep, unlocked the next morning.
+ * The marker waits for the refreshed attendance: clocked out drops it, a later clock-out time ends the break.
  */
-export function lockBreakStep(state: AttendanceState | null, marker: LockBreakMarker | null, input: LockInput): LockStep {
+export function lockBreakStep(state: AttendanceState | null, marker: LockBreakMarker | null, input: LockInput, open: LockContext = {}): LockStep {
+  const over = (atMs: number) => open.autoClockOutMs != null && atMs >= open.autoClockOutMs;
+  if (input.kind === "locked" && state === "CLOCKED_IN") {
+    return over(input.atMs) ? { event: null, marker: null } : { event: { type: "BREAK_START", atMs: input.atMs }, marker: { lockedAtMs: input.atMs } };
+  }
+  const unlockedAtMs = input.kind === "unlocked" ? input.atMs : input.kind === "check" && !input.locked ? input.nowMs : undefined;
+  const seen = marker && marker.unlockedAtMs === undefined && unlockedAtMs !== undefined ? { ...marker, unlockedAtMs } : marker;
   // Attendance not loaded yet (no answer and no cache after a restart): keep the marker, or the lock's break
   // would lose its owner and never end at the unlock. The next check decides.
-  if (state === null) return { event: null, marker };
-  const mine = state === "ON_BREAK" ? marker : null;
-  switch (input.kind) {
-    case "locked":
-      return state === "CLOCKED_IN" ? { event: { type: "BREAK_START", atMs: input.atMs }, marker: { lockedAtMs: input.atMs } } : { event: null, marker: mine };
-    case "unlocked":
-      // Never before the break started, even with a late or reordered notification.
-      return mine ? { event: { type: "BREAK_END", atMs: Math.max(input.atMs, mine.lockedAtMs + 1) }, marker: null } : { event: null, marker: null };
-    case "check":
-      return mine && !input.locked ? { event: { type: "BREAK_END", atMs: Math.max(input.nowMs, mine.lockedAtMs + 1) }, marker: null } : { event: null, marker: mine };
-  }
+  if (state === null) return { event: null, marker: seen };
+  const mine = state === "ON_BREAK" && open.cause !== null ? seen : null;
+  if (mine?.unlockedAtMs === undefined) return { event: null, marker: mine };
+  // Never before the break started, even with a late or reordered notification.
+  const atMs = Math.max(mine.unlockedAtMs, mine.lockedAtMs + 1);
+  return over(atMs) ? { event: null, marker: mine } : { event: { type: "BREAK_END", atMs }, marker: null };
 }

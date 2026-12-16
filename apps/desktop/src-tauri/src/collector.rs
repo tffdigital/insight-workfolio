@@ -22,6 +22,8 @@ const WAKE_LOCK_MS: i64 = 10_000;
 /// A hand lock becomes a break only if the screen is still locked and the computer is not going to
 /// sleep this long after it: closing the lid also locks, and a quick lock/unlock is not a break.
 const LOCK_CONFIRM_MS: i64 = 2_000;
+/// Not confirmed any more when first looked at this long after the lock (`due_lock_break`).
+const LOCK_CONFIRM_LATE_MS: i64 = 15_000;
 
 /// Sent to the webview (event `screen-lock`): a confirmed hand lock (`locked`, the break starts at
 /// `at_ms`) or any unlock (the webview ends the break only if a lock opened it).
@@ -268,7 +270,10 @@ impl Collector {
         let mut st = self.lock_state();
         let at_ms = st.pending_lock.filter(|at| now_ms - at >= LOCK_CONFIRM_MS)?;
         st.pending_lock = None;
-        if st.mode != "ACTIVE" || !session.locked || session.asleep || session.display_asleep || session.session_inactive {
+        // The worker looks every 250 ms. A first look this late means the computer was suspended right after the lock and
+        // its sleep notification has not arrived (yet): the lock was the sleep's, not a break of hours.
+        let suspended = now_ms - at_ms > LOCK_CONFIRM_LATE_MS;
+        if suspended || st.mode != "ACTIVE" || !session.locked || session.asleep || session.display_asleep || session.session_inactive {
             st.status.lock_break = false;
             return None;
         }
@@ -709,22 +714,35 @@ mod tests {
         deliver_input(&c, &db, &mut os, Locked, 3_900, 120_000);
         assert_eq!(c.due_lock_break(4_000_000, os), None, "inactivity lock");
         deliver_input(&c, &db, &mut os, Unlocked, 3_950, 0);
+        // From here on every lock follows real work, and `pending` proves that it was on its way to a break: without that
+        // the checks below would pass for the wrong reason (still idle from the lock above).
+        let work_then_lock = |os: &mut SessionState, at_s: i64| {
+            feed(&c, &db, sample(at_s - 10, "Code", 0));
+            deliver_input(&c, &db, os, Locked, at_s, 100);
+            assert!(c.status().lock_break, "{at_s}: pending");
+        };
         // A lock-unlock flap shorter than LOCK_CONFIRM_MS: no break.
-        deliver_input(&c, &db, &mut os, Locked, 4_000, 100);
+        work_then_lock(&mut os, 4_000);
         deliver_input(&c, &db, &mut os, Unlocked, 4_001, 0);
         assert_eq!(c.due_lock_break(4_010_000, os), None, "quick lock/unlock");
         // QA-2: lid close / power button with a slow suspend: lock, display off, suspend > 2 s later.
-        deliver_input(&c, &db, &mut os, Locked, 4_100, 100);
+        work_then_lock(&mut os, 4_100);
         deliver_input(&c, &db, &mut os, ScreensSlept, 4_101, 100);
         assert_eq!(c.due_lock_break(4_110_000, os), None, "display off while confirming: not a break");
         assert!(!c.status().lock_break);
         deliver_input(&c, &db, &mut os, ScreensWoke, 4_200, 0);
         deliver_input(&c, &db, &mut os, Unlocked, 4_200, 0);
         // QA-3: the wake's lock screen delivered ahead of DidWake (same batch): not a break.
-        deliver_input(&c, &db, &mut os, Locked, 4_300, 100);
+        work_then_lock(&mut os, 4_300);
         deliver_input(&c, &db, &mut os, DidWake, 4_300, 100);
         assert_eq!(c.due_lock_break(4_310_000, os), None, "lock queued before DidWake: not a break");
         deliver_input(&c, &db, &mut os, Unlocked, 4_400, 0);
+        // Lid closed, suspended before the sleep notification arrived: the first look is after the wake, hours later,
+        // and the wake's own events are not there yet.
+        work_then_lock(&mut os, 4_500);
+        assert_eq!(c.due_lock_break(12_000_000, os), None, "suspended while confirming: not a break of hours");
+        assert!(!c.status().lock_break);
+        deliver_input(&c, &db, &mut os, Unlocked, 12_000, 0);
         // While not monitoring (clocked out, on a break, org monitoring off, notice not accepted): no lock
         // detection at all, so no break. Owner decision 2026-12-11: consent/privacy gate kept; the locked
         // time stays unobserved ("No activity record"), never productive.

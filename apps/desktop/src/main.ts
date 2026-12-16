@@ -614,12 +614,19 @@ function onScreenLock(input: LockInput) {
       if (!app.profile || !app.queue || !app.engine) return;
       const key = cacheKey("lock_break");
       const marker = await kvGet<LockBreakMarker>(key);
-      const step = lockBreakStep(project(app.current, app.queued)?.state ?? null, marker, input);
+      const p = project(app.current, app.queued);
+      const clockOutAt = app.current?.autoClockOutAt;
+      const step = lockBreakStep(p?.state ?? null, marker, input, {
+        cause: p?.session?.breaks.find((b) => !b.endedAt)?.cause,
+        autoClockOutMs: clockOutAt ? Date.parse(clockOutAt) - app.clockOffsetMs : null,
+      });
       // Marker before a BREAK_START (a restart in between still knows the break is the lock's); cleared
       // after a BREAK_END (a failed queue write is retried by the next check).
-      if (step.marker && step.marker.lockedAtMs !== marker?.lockedAtMs) await kvSet(key, step.marker);
+      if (step.marker && (step.marker.lockedAtMs !== marker?.lockedAtMs || step.marker.unlockedAtMs !== marker?.unlockedAtMs)) await kvSet(key, step.marker);
       if (step.event) await recordAttendance(step.event.type, new Date(step.event.atMs).toISOString(), "SCREEN_LOCK");
       if (!step.marker && marker) await kvSet(key, null);
+      // Unlocked after the automatic clock-out time: fetch what the server did now, not at the next poll.
+      if (input.kind === "unlocked" && step.marker) void checkApi();
     })
     .catch((err) => console.error("screen lock break failed", err));
 }
