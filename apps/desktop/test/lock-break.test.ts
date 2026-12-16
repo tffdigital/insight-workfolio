@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { attendanceTotals, type AttendanceCurrent } from "@workfolio/shared";
 import { lockBreakStep, type LockBreakMarker, type LockInput } from "../src/lock-break.ts";
-import { project, type QueuedEvent } from "../src/sync.ts";
+import { project, SyncEngine, type QueuedEvent } from "../src/sync.ts";
 
 // Synthetic events only: a fake clocked-in session and an in-memory queue, driven the way main.ts does
 // (marker before BREAK_START, cleared after BREAK_END, events through the attendance state machine).
@@ -123,6 +123,82 @@ test("unlock or check without a previous lock: nothing queued, manual break stil
   assert.deepEqual(d.queued.map((e) => e.type), ["BREAK_START", "BREAK_END"]);
   const totals = attendanceTotals({ start: d.session().clockInAt, end: null }, d.session().breaks.map((b) => ({ start: b.startedAt, end: b.endedAt })), at(600));
   assert.equal(totals.breakMs, 300_000, "the manual break's own times, untouched by the lock");
+});
+
+test("attendance not loaded after a restart: the marker is kept and the unlock still ends the lock's break", () => {
+  const marker = { lockedAtMs: at(100) };
+  for (const input of [
+    { kind: "check", locked: false, nowMs: at(200) },
+    { kind: "check", locked: true, nowMs: at(200) },
+    { kind: "unlocked", atMs: at(200) },
+  ] satisfies LockInput[]) {
+    assert.deepEqual(lockBreakStep(null, marker, input), { event: null, marker }, input.kind);
+  }
+  // Loaded by the next check: ended then.
+  assert.equal(lockBreakStep("ON_BREAK", marker, { kind: "check", locked: false, nowMs: at(215) }).event?.type, "BREAK_END");
+});
+
+test("unlock missed, employee ends the break by button and starts their own: the check does not end it", () => {
+  const d = device();
+  const press = (type: "BREAK_START" | "BREAK_END", s: number) => {
+    d.queued.push({ id: crypto.randomUUID(), userId: "u", deviceId: "d", type, occurredAt: new Date(at(s)).toISOString(), status: "PENDING" });
+    d.restartWith(null); // forgetLockBreak in main.ts
+  };
+  d.send({ kind: "locked", atMs: at(100) });
+  press("BREAK_END", 300);
+  press("BREAK_START", 305); // all within one 15 s check period
+  d.send({ kind: "check", locked: false, nowMs: at(310) });
+  assert.equal(d.state(), "ON_BREAK");
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.match(main, /dataset\.action as AttendanceEventType\)\.then\(\(ok\) => ok && forgetLockBreak\(\)\)/, "the buttons clear the marker");
+});
+
+test("session switch or sleep while on a lock break: not ended until this user's unlocked screen is seen", () => {
+  const d = device();
+  d.send({ kind: "locked", atMs: at(100) });
+  // lib.rs screen_locked: locked || away (asleep, another user in front, RDP disconnected).
+  for (const s of [115, 130, 145]) d.send({ kind: "check", locked: true, nowMs: at(s) });
+  assert.equal(d.state(), "ON_BREAK");
+  d.send({ kind: "unlocked", atMs: at(900) });
+  assert.deepEqual(d.queued.map((e) => [e.type, e.occurredAt]), [["BREAK_START", new Date(at(100)).toISOString()], ["BREAK_END", new Date(at(900)).toISOString()]]);
+});
+
+test("offline lock and unlock: queued, then uploaded once, in order, with device times and the cause", async () => {
+  const items: QueuedEvent[] = [];
+  const event = (type: "BREAK_START" | "BREAK_END", s: number, cause?: "SCREEN_LOCK"): QueuedEvent => ({ id: `${type}-${s}`, userId: "u", deviceId: "d", type, occurredAt: new Date(at(s)).toISOString(), status: "PENDING", ...(cause ? { cause } : {}) });
+  const queue = {
+    add: async (e: QueuedEvent) => void items.push(e),
+    list: async () => [...items],
+    ack: async (ids: string[]) => ids.forEach((id) => items.splice(items.findIndex((e) => e.id === id), 1)),
+    reject: async () => assert.fail("nothing is rejected"),
+    dismissRejected: async () => undefined,
+  };
+  let online = false;
+  const sent: QueuedEvent[][] = [];
+  const engine = new SyncEngine<QueuedEvent>(
+    queue,
+    async (body) => {
+      if (!online) throw new TypeError("Failed to fetch");
+      sent.push(body.items);
+      return { results: body.items.map((e) => ({ id: e.id, status: "ACCEPTED" as const })), current: clockedIn } as never;
+    },
+    { setTimer: () => 0, clearTimer: () => undefined },
+  );
+  await queue.add(event("BREAK_START", 100, "SCREEN_LOCK"));
+  await engine.kick();
+  await queue.add(event("BREAK_END", 700));
+  await engine.kick();
+  assert.equal(engine.status.phase, "offline");
+  assert.equal(items.length, 2, "nothing lost while offline");
+  online = true;
+  await engine.kick();
+  await engine.kick();
+  engine.stop();
+  assert.deepEqual(sent.flat().map((e) => [e.type, e.occurredAt, e.cause]), [
+    ["BREAK_START", new Date(at(100)).toISOString(), "SCREEN_LOCK"],
+    ["BREAK_END", new Date(at(700)).toISOString(), undefined],
+  ]);
+  assert.equal(items.length, 0);
 });
 
 test("Q8: lock → break is wired on macOS and Windows alike (no platform gate in main.ts)", () => {

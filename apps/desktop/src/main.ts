@@ -601,7 +601,7 @@ async function recordAttendance(type: AttendanceEventType, occurredAt = new Date
 }
 
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-action]")) {
-  button.addEventListener("click", () => void recordAttendance(button.dataset.action as AttendanceEventType));
+  button.addEventListener("click", () => void recordAttendance(button.dataset.action as AttendanceEventType).then((ok) => ok && forgetLockBreak()));
 }
 
 // ---- Screen lock → break (lock-break.ts) ----------------------------------------------
@@ -622,6 +622,10 @@ function onScreenLock(input: LockInput) {
       if (!step.marker && marker) await kvSet(key, null);
     })
     .catch((err) => console.error("screen lock break failed", err));
+}
+/** After a button press the current break (if any) is the employee's: no later unlock or check may end it. */
+function forgetLockBreak() {
+  lockChain = lockChain.then(() => kvSet(cacheKey("lock_break"), null)).catch((err) => console.error("screen lock marker not cleared", err));
 }
 const checkScreenLock = () => {
   if (IN_TAURI && app.profile) void invoke<boolean>("screen_locked").then((locked) => onScreenLock({ kind: "check", locked, nowMs: Date.now() }), () => undefined);

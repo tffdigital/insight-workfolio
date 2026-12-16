@@ -748,6 +748,67 @@ mod tests {
         assert!(!manual_lock(&SessionState { session_inactive: true, ..awake }, 500, false, None, 100_000));
     }
 
+    /// Lid close or power button while something delays the suspend (audio playing, on power, a wake lock): the
+    /// display goes off first and the suspend comes much later. On power the computer may wake and sleep again.
+    #[test]
+    fn a_delayed_suspend_and_repeated_sleep_wake_are_never_breaks() {
+        use session_events::Event::*;
+        for (os_name, lock, unlock) in lock_events() {
+            let (path, db) = db();
+            let c = Collector::new();
+            active(&c);
+            let mut os = SessionState::default();
+            feed(&c, &db, sample(0, "Code", 0));
+            deliver_input(&c, &db, &mut os, lock, 10, 300); // typing until the lid closed
+            deliver_input(&c, &db, &mut os, ScreensSlept, 11, 300);
+            for s in [12, 20, 120] {
+                assert_eq!(c.due_lock_break(s * 1000, os), None, "{os_name}: display off, not suspended yet");
+            }
+            for s in [130, 400, 700] {
+                deliver_input(&c, &db, &mut os, WillSleep, s, 0);
+                assert_eq!(c.due_lock_break(s * 1000 + 5_000, os), None);
+                deliver_input(&c, &db, &mut os, DidWake, s + 60, 0);
+                deliver_input(&c, &db, &mut os, lock, s + 61, 0);
+                assert_eq!(c.due_lock_break((s + 70) * 1000, os), None, "{os_name}: lock screen after a wake");
+            }
+            deliver_input(&c, &db, &mut os, ScreensWoke, 800, 0);
+            deliver_input(&c, &db, &mut os, unlock, 805, 0);
+            assert!(!c.status().lock_break && !c.status().locked);
+            // Afterwards a hand lock is a break as usual.
+            feed(&c, &db, sample(806, "Code", 0));
+            deliver_input(&c, &db, &mut os, lock, 830, 200);
+            assert_eq!(c.due_lock_break(832_000, os), Some(830_000), "{os_name}");
+            crate::queue::tests::remove_db(&path);
+        }
+    }
+
+    /// Switching to another user locks this session first: not a break when the switch follows at once. A hand lock
+    /// already confirmed stays one break while another user is in front.
+    #[test]
+    fn session_switching_neither_starts_nor_repeats_a_break() {
+        use session_events::Event::*;
+        for (os_name, lock, unlock) in lock_events() {
+            let (path, db) = db();
+            let c = Collector::new();
+            active(&c);
+            let mut os = SessionState::default();
+            feed(&c, &db, sample(0, "Code", 0));
+            deliver_input(&c, &db, &mut os, lock, 10, 300);
+            deliver_input(&c, &db, &mut os, SessionResigned, 11, 300);
+            assert_eq!(c.due_lock_break(60_000, os), None, "{os_name}: user switch");
+            deliver_input(&c, &db, &mut os, SessionActive, 300, 0);
+            deliver_input(&c, &db, &mut os, unlock, 301, 0);
+            feed(&c, &db, sample(302, "Code", 0));
+            deliver_input(&c, &db, &mut os, lock, 320, 300);
+            assert_eq!(c.due_lock_break(322_000, os), Some(320_000), "{os_name}: hand lock");
+            deliver_input(&c, &db, &mut os, SessionResigned, 400, 0);
+            deliver_input(&c, &db, &mut os, SessionActive, 500, 0);
+            deliver_input(&c, &db, &mut os, lock, 501, 0);
+            assert_eq!(c.due_lock_break(600_000, os), None, "{os_name}: still the same break");
+            crate::queue::tests::remove_db(&path);
+        }
+    }
+
     /// Q8: inactivity is IDLE on both platforms (no attendance event), and a lock that comes after
     /// the inactivity (screen saver, display sleep) stays IDLE: lock and inactivity are separate events.
     #[test]

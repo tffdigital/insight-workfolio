@@ -29,6 +29,9 @@ export interface LockStep {
  * unlock ends the break when the check sees the screen unlocked. Clocked out: nothing.
  */
 export function lockBreakStep(state: AttendanceState | null, marker: LockBreakMarker | null, input: LockInput): LockStep {
+  // Attendance not loaded yet (no answer and no cache after a restart): keep the marker, or the lock's break
+  // would lose its owner and never end at the unlock. The next check decides.
+  if (state === null) return { event: null, marker };
   const mine = state === "ON_BREAK" ? marker : null;
   switch (input.kind) {
     case "locked":
