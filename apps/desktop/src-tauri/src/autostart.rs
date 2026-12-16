@@ -50,6 +50,13 @@ fn ran_before(dir: &Path, prefs: &Path) -> bool {
     }
 }
 
+/// macOS only: the app was opened from a disk image, or Gatekeeper runs it from a randomised read-only copy. The OS
+/// would register a place that is gone later, so the default waits (still PENDING, no attempt counted) for a start
+/// from where the app is kept. An app kept on another volume never gets the default: doubt, so hands off.
+pub fn temporary_location(exe: &Path) -> bool {
+    exe.starts_with("/Volumes") || exe.components().any(|c| c.as_os_str() == "AppTranslocation")
+}
+
 /// Replaced as a whole and flushed, so an interrupted write leaves the old record or none, never half of one.
 fn write(dir: &Path, d: Install) -> std::io::Result<()> {
     let tmp = dir.join(format!("{RECORD}.tmp"));
@@ -301,6 +308,30 @@ mod tests {
         std::fs::write(pc.dir().join(format!("{RECORD}.tmp")), r#"{"sta"#).unwrap();
         assert_eq!(pc.start(), Install::Done);
         assert!(pc.registered.get());
+    }
+
+    #[test]
+    fn a_start_from_the_disk_image_waits_for_the_installed_app() {
+        for exe in [
+            "/Volumes/Insight Workfolio/Insight Workfolio.app/Contents/MacOS/insight-workfolio-desktop",
+            "/private/var/folders/ab/xyz/T/AppTranslocation/0F-1/d/Insight Workfolio.app/Contents/MacOS/insight-workfolio-desktop",
+        ] {
+            assert!(temporary_location(Path::new(exe)), "{exe}");
+        }
+        for exe in [
+            "/Applications/Insight Workfolio.app/Contents/MacOS/insight-workfolio-desktop",
+            "/Users/ana/Applications/Insight Workfolio.app/Contents/MacOS/insight-workfolio-desktop",
+            r"C:\Users\ana\AppData\Local\Insight Workfolio\insight-workfolio-desktop.exe",
+        ] {
+            assert!(!temporary_location(Path::new(exe)), "{exe}");
+        }
+        // Opened from the disk image: classified, the queue is created, the default is not applied.
+        let pc = Pc::new();
+        assert_eq!(classify(&pc.dir(), &pc.prefs()), Install::Pending { attempts: 0 });
+        pc.old_version_ran();
+        // Then dragged to Applications and opened there: still a new installation.
+        assert_eq!(pc.start(), Install::Done);
+        assert_eq!(pc.calls.get(), 1);
     }
 
     #[test]

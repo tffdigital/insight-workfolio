@@ -594,8 +594,10 @@ pub fn run() {
             std::fs::create_dir_all(&config_dir)?;
             let store = prefs::Store { path: config_dir.join("prefs.json"), prefs: Mutex::new(prefs::load(&config_dir.join("prefs.json"))) };
             let stored = *store.prefs.lock().unwrap_or_else(|e| e.into_inner());
-            // Launch at login is on by default for new installations only (autostart.rs). Not in debug builds.
-            if !cfg!(debug_assertions) {
+            // Launch at login is on by default for new installations only (autostart.rs). Not in debug builds,
+            // and not from a disk image: the next start from the installed app applies it.
+            let temporary = std::env::current_exe().is_ok_and(|exe| autostart::temporary_location(&exe));
+            if !cfg!(debug_assertions) && !temporary {
                 autostart::apply(&dir, install, &prefs::login_item::Os);
             }
             app.manage(tray::Shell::init(app.handle(), stored.show_seconds)?);
