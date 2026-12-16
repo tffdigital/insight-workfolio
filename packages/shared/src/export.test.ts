@@ -101,8 +101,8 @@ test("empty export: header only; rows sorted by clock-in; filename is safe", () 
   assert.deepEqual(parse(timesheetCsv(employee, [], new Map())).length, 1);
   const two = parse(timesheetCsv(employee, [session({ id: "late", clockInAt: T(20), clockOutAt: T(22) }), session({ id: "early" })], new Map()));
   assert.ok(two[1]![4]! < two[2]![4]!);
-  assert.equal(timesheetCsvFilename("EMP-7", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv");
-  assert.equal(timesheetCsvFilename('../a"b c', "2026-10-01", "2026-10-01"), "workfolio-timesheet-draft1__a_b_c_2026-10-01_2026-10-01.csv");
+  assert.equal(timesheetCsvFilename("EMP-7", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv");
+  assert.equal(timesheetCsvFilename('../a"b c', "2026-10-01", "2026-10-01"), "workfolio-timesheet-draft2__a_b_c_2026-10-01_2026-10-01.csv");
   assert.equal(toCsv([["a"]]), "﻿a\r\n");
 });
 
@@ -143,7 +143,7 @@ test("summary: exact sums and counts of the rows; blanks are not zeros", () => {
 });
 
 test("file names and content types per format", () => {
-  assert.equal(timesheetFilename("EMP-7", "2026-10-01", "2026-10-31", "xlsx"), "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx");
-  assert.equal(timesheetFilename("A.B", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft1_A_B_2026-10-01_2026-10-31.csv", "one dot only: the extension");
+  assert.equal(timesheetFilename("EMP-7", "2026-10-01", "2026-10-31", "xlsx"), "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx");
+  assert.equal(timesheetFilename("A.B", "2026-10-01", "2026-10-31"), "workfolio-timesheet-draft2_A_B_2026-10-01_2026-10-31.csv", "one dot only: the extension");
   assert.equal(EXPORT_CONTENT_TYPES.xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 });

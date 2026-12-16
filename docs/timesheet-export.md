@@ -17,12 +17,12 @@ proposal built only from data the system already records. Do not feed it into pa
 - The file is built in memory for each request and is never stored on the server. Both formats come
   from the same rows (`timesheetRows`). Response headers: content type (`text/csv; charset=utf-8;
   header=present` or `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`),
-  `attachment; filename="workfolio-timesheet-draft1_<code>_<from>_<to>.csv|.xlsx"`, `no-store`, and
+  `attachment; filename="workfolio-timesheet-draft2_<code>_<from>_<to>.csv|.xlsx"`, `no-store`, and
   `X-Export-Rows` (the shift count, exposed to the desktop origin so the app need not parse the file).
 - The desktop app downloads it with the bearer token, as an in-memory `blob:` link: no public or
   signed file URL. In the packaged app, the window registers a Tauri `on_download` handler
   (`allowed_download` in `src-tauri/src/lib.rs`) that accepts only a `blob:` URL whose file name is an
-  export name (`workfolio-timesheet-draft1_<code>_<date>_<date>[ (n)].csv|.xlsx`) saved directly in
+  export name (`workfolio-timesheet-draft2_<code>_<date>_<date>[ (n)].csv|.xlsx`) saved directly in
   the Downloads folder; anything else is refused and nothing about the file is logged. wry never
   overwrites: an existing name gets ` (1)`, ` (2)`. Without the handler, the macOS webview ignores
   downloads. There is no save dialog, so "cancel" means the Cancel button while the file is prepared

@@ -223,7 +223,7 @@ describe("timesheet CSV export (draft format)", () => {
     const r = await api(`/attendance/export?${week()}`, { bearer: a.bearer });
     assert.equal(r.status, 200);
     assert.equal(r.headers.get("content-type"), "text/csv; charset=utf-8; header=present");
-    assert.equal(r.headers.get("content-disposition"), `attachment; filename="workfolio-timesheet-draft1_SS-1_${d2}_${addDays(d2, 6)}.csv"`);
+    assert.equal(r.headers.get("content-disposition"), `attachment; filename="workfolio-timesheet-draft2_SS-1_${d2}_${addDays(d2, 6)}.csv"`);
     assert.match(r.headers.get("cache-control")!, /no-store/);
     assert.equal(r.headers.get("x-export-rows"), "1", "shift count for the app's message");
     assert.match(r.headers.get("access-control-expose-headers") ?? "", /x-export-rows/i, "readable cross-origin (desktop app)");
@@ -328,7 +328,7 @@ describe("timesheet XLSX export (draft format)", () => {
     const x = await xlsx(week(), a.bearer);
     assert.equal(x.res.status, 200);
     assert.equal(x.res.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    assert.equal(x.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheet-draft1_SS-1_${d2}_${addDays(d2, 6)}.xlsx"`);
+    assert.equal(x.res.headers.get("content-disposition"), `attachment; filename="workfolio-timesheet-draft2_SS-1_${d2}_${addDays(d2, 6)}.xlsx"`);
     assert.match(x.res.headers.get("cache-control")!, /no-store/);
     assert.equal(x.res.headers.get("x-export-rows"), "1");
     assert.equal(x.bytes.subarray(0, 2).toString(), "PK", "a ZIP container, not renamed CSV");

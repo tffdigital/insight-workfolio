@@ -396,10 +396,10 @@ fn e2e_script() -> Option<String> {
 }
 
 /// A timesheet export file name, as made by `timesheetFilename` (packages/shared/src/export.ts):
-/// `workfolio-timesheet-draft1_<CODE>_<YYYY-MM-DD>_<YYYY-MM-DD>.csv|.xlsx`, optionally with the
+/// `workfolio-timesheet-draft2_<CODE>_<YYYY-MM-DD>_<YYYY-MM-DD>.csv|.xlsx`, optionally with the
 /// " (n)" wry adds instead of overwriting an existing file.
 fn is_export_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("workfolio-timesheet-draft1_") else { return false };
+    let Some(rest) = name.strip_prefix("workfolio-timesheet-draft2_") else { return false };
     let Some(stem) = rest.strip_suffix(".csv").or_else(|| rest.strip_suffix(".xlsx")) else { return false };
     let stem = match stem.rsplit_once(" (") {
         Some((base, n)) => match n.strip_suffix(')') {
@@ -652,21 +652,21 @@ mod download_tests {
     #[test]
     fn only_timesheet_export_names_are_accepted() {
         for ok in [
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx",
-            "workfolio-timesheet-draft1_A_B_2026-10-01_2026-10-31 (1).csv",
-            "workfolio-timesheet-draft1_employee_2026-01-01_2026-04-02 (12).xlsx",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx",
+            "workfolio-timesheet-draft2_A_B_2026-10-01_2026-10-31 (1).csv",
+            "workfolio-timesheet-draft2_employee_2026-01-01_2026-04-02 (12).xlsx",
         ] {
             assert!(is_export_name(ok), "{ok}");
         }
         for bad in [
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.exe",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.csv.app",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31 (x).csv",
-            "workfolio-timesheet-draft1__2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP 7_2026-10-01_2026-10-31.csv",
-            "workfolio-timesheet-draft1_EMP-7_2026-10-1_2026-10-31.csv",
-            "workfolio-timesheet-draft1_../x_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.exe",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.csv.app",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31 (x).csv",
+            "workfolio-timesheet-draft2__2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP 7_2026-10-01_2026-10-31.csv",
+            "workfolio-timesheet-draft2_EMP-7_2026-10-1_2026-10-31.csv",
+            "workfolio-timesheet-draft2_../x_2026-10-01_2026-10-31.csv",
             "invoice.pdf",
             "",
         ] {
@@ -677,7 +677,7 @@ mod download_tests {
     #[test]
     fn only_blob_urls_into_the_downloads_folder() {
         let downloads = Path::new("/Users/test/Downloads");
-        let name = "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx";
+        let name = "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx";
         let blob = tauri::Url::parse("blob:tauri://localhost/0b6f1a3e-0000-4000-8000-000000000000").unwrap();
         assert!(allowed_download(&blob, &downloads.join(name), Some(downloads)));
         let https = tauri::Url::parse("https://example.com/workfolio.xlsx").unwrap();

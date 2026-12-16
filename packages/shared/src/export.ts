@@ -110,11 +110,11 @@ export function timesheetSummary(rows: readonly Cell[][]): { label: string; valu
   ];
 }
 
-/** "workfolio-timesheet-draft1_EMP-7_2026-10-01_2026-10-31.xlsx": safe characters only (no dots in the code part). */
+/** "workfolio-timesheet-draft2_EMP-7_2026-10-01_2026-10-31.xlsx": safe characters only (no dots in the code part). */
 export const timesheetFilename = (employeeCode: string, from: string, to: string, format: ExportFormat = "csv") =>
-  `workfolio-timesheet-draft1_${employeeCode.replace(/[^\w-]+/g, "_").slice(0, 40) || "employee"}_${from}_${to}.${format}`;
-/** Organisation-wide export: "workfolio-timesheets-draft1_all_2026-10-01_2026-10-31.csv". */
-export const orgTimesheetFilename = (from: string, to: string, format: ExportFormat = "csv") => `workfolio-timesheets-draft1_all_${from}_${to}.${format}`;
+  `workfolio-timesheet-draft2_${employeeCode.replace(/[^\w-]+/g, "_").slice(0, 40) || "employee"}_${from}_${to}.${format}`;
+/** Organisation-wide export: "workfolio-timesheets-draft2_all_2026-10-01_2026-10-31.csv". */
+export const orgTimesheetFilename = (from: string, to: string, format: ExportFormat = "csv") => `workfolio-timesheets-draft2_all_${from}_${to}.${format}`;
 export const timesheetCsvFilename = (employeeCode: string, from: string, to: string) => timesheetFilename(employeeCode, from, to, "csv");
 
 export const EXPORT_CONTENT_TYPES: Record<ExportFormat, string> = {
