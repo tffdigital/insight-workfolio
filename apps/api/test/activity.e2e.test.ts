@@ -42,15 +42,15 @@ async function api(path: string, { method = "GET", body, cookie, bearer, device 
 const iso = (ms: number) => new Date(ms).toISOString();
 
 let seq = 0;
-async function employee({ consent = true } = {}) {
+async function employee({ consent = true, acknowledgedAt = Date.now() - 24 * H } = {}) {
   const n = ++seq;
   const r = await api("/employees", { method: "POST", cookie: admin, body: { email: `act${n}@example.com`, employeeCode: `ACT-${n}`, fullName: `Activity ${n}`, timezone: TZ } });
   await api("/auth/setup-password", { method: "POST", body: { token: r.body.setup.token, password: PASSWORD } });
   const login = await api("/auth/login", { method: "POST", body: { email: `act${n}@example.com`, password: PASSWORD, client: "desktop" } });
   const e = { id: r.body.employee.id as string, bearer: login.body.accessToken as string, device: randomUUID() };
   await api("/devices/register", { method: "POST", bearer: e.bearer, body: { installationId: e.device, deviceName: "Mac", platform: "macos" } });
-  // Acknowledged a day ago: uploads are checked against when the notice was acknowledged.
-  if (consent) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, DEFAULT_NOTICE_VERSION, iso(Date.now() - 24 * H)] });
+  // Acknowledged a day ago by default: uploads are checked against when the notice was acknowledged.
+  if (consent) await db.execute({ sql: "INSERT INTO monitoring_consents (id, employee_id, notice_version, acknowledged_at) VALUES (?, ?, ?, ?)", args: [randomUUID(), e.id, DEFAULT_NOTICE_VERSION, iso(acknowledgedAt)] });
   return e;
 }
 type Emp = Awaited<ReturnType<typeof employee>>;
@@ -291,8 +291,10 @@ describe("active time of the current shift (GET /activity/me activeTime)", () =>
     api("/activity/sync", { method: "POST", bearer: e.bearer, device: e.device, body: { sentAt: iso(Date.now()), platform: "macos", intervals: [], current: { state: "ACTIVE", since: iso(since) } } });
 
   test("#11 a shift across local midnight counts as one shift (ended today: still today's card)", async () => {
-    const e = await employee();
     const m0 = todayMidnight();
+    // Acknowledged before the shift's first interval (m0 - 1 h) at any time of day. The default (now - 24 h) is
+    // later than m0 - 1 h from 23:00 local, which made this test fail between 17:30 and 18:30 UTC.
+    const e = await employee({ acknowledgedAt: m0 - 2 * H });
     const out = m0 + Math.floor((Date.now() - m0) / 2); // today, before now
     await attendance(e, [["CLOCK_IN", m0 - H], ["CLOCK_OUT", out]]);
     assert.deepEqual(statuses(await upload(e, [interval({ start: m0 - H, end: m0 - 1 }), interval({ start: m0 - 1, end: out })])), ["ACCEPTED", "ACCEPTED"]);
