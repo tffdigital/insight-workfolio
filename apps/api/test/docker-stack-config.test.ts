@@ -225,8 +225,28 @@ test("backup retention: 30 daily, 12 weekly, 6 monthly; the newest is always kep
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.split("\n").filter(Boolean).sort();
   };
-  assert.deepEqual(plan("20261221", [...names, "production-20200101T000000Z.db.gz.gpg", `${names[0]}.manifest`, "notes.txt"]),
+  // The pre-adoption baseline (staging-bootstrap-…) is never pruned.
+  assert.deepEqual(plan("20261221", [...names, "staging-bootstrap-20200101T000000Z.db.gz.gpg", "production-20200101T000000Z.db.gz.gpg", `${names[0]}.manifest`, "notes.txt"]),
     ["staging-20260601T031500Z.db.gz.gpg", "staging-20261002T031500Z.db.gz.gpg", "staging-20261121T031500Z.db.gz.gpg"]);
   assert.deepEqual(plan("20301231", ["staging-20200101T000000Z.db.gz.gpg"]), [], "a single, very old backup is still the newest");
   assert.deepEqual(plan("20261221", []), []);
+});
+
+test("bootstrap-backup (OD-7): explicit opt-in, staging only, refused before Docker is touched, never run by the timer", () => {
+  const script = fileURLToPath(new URL("deploy/docker/volume-backup.sh", root));
+  const staging = { WORKFOLIO_ENVIRONMENT: "staging", WORKFOLIO_DATA_VOLUME: "insight-workfolio-data" };
+  const cases: [Record<string, string>, RegExp][] = [
+    [{ WORKFOLIO_ENVIRONMENT: "production", WORKFOLIO_DATA_VOLUME: "insight-workfolio-prod-data", WORKFOLIO_BOOTSTRAP_VOLUME: "insight-workfolio-prod-data" }, /only for the staging volume/],
+    [staging, /explicit opt-in/],
+    [{ ...staging, WORKFOLIO_BOOTSTRAP_VOLUME: "insight-workfolio-prod-data" }, /explicit opt-in/],
+    [{ WORKFOLIO_ENVIRONMENT: "staging", WORKFOLIO_DATA_VOLUME: "insight-workfolio-Prod-data", WORKFOLIO_BOOTSTRAP_VOLUME: "insight-workfolio-Prod-data" }, /named like production/],
+  ];
+  for (const [env, why] of cases) {
+    const r = spawnSync("bash", [script, "bootstrap-backup"], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, why);
+  }
+  const unit = read("deploy/systemd/workfolio-docker-backup@.service");
+  assert.match(unit, /^ExecStart=\/usr\/local\/sbin\/workfolio-volume-backup backup$/m);
+  assert.doesNotMatch(unit, /bootstrap/);
 });

@@ -10,6 +10,9 @@
 #   volume-backup.sh restore <file>    verify, then replace the volume's database; refuses while any container uses
 #                                      the volume. The old database is kept in the volume's backups/pre-restore-<time>/
 #   volume-backup.sh prune-plan        stdin: backup file names → stdout: those retention would delete (no change)
+#   volume-backup.sh bootstrap-backup  ONCE, by hand, staging only: the encrypted baseline of the staging volume BEFORE
+#                                      its adoption (OD-7, runbook §6.0 S3), the only mode that reads a volume without
+#                                      an ENVIRONMENT marker. Changes nothing in the volume. See bootstrap() below.
 #
 # Settings (environment; deploy/env/docker-backup.env.example):
 #   WORKFOLIO_ENVIRONMENT        required; the volume's ENVIRONMENT marker must equal it (environment identity)
@@ -19,6 +22,7 @@
 #   BACKUP_DIR                   default /var/backups/workfolio-docker/<environment> (never production's folder)
 #   BACKUP_IMAGE                 default: the image of container insight-workfolio-<environment>-api
 #   BACKUP_KEEP_DAILY_DAYS=30 BACKUP_KEEP_WEEKLY_WEEKS=12 BACKUP_KEEP_MONTHLY_MONTHS=6
+#   WORKFOLIO_BOOTSTRAP_VOLUME   bootstrap-backup only: the explicit opt-in, the volume's name typed again
 #   BACKUP_UPLOAD_CMD            empty = no off-server copy. Off-server storage is an owner decision (OD-5): leave it
 #                                empty until that is approved. Run as `bash -c "$BACKUP_UPLOAD_CMD" upload <file>`.
 # Exit code != 0 on any failure; nothing partial is kept.
@@ -74,7 +78,9 @@ setup() {
   [[ $IMG =~ ^ghcr\.io/tffdigital/insight-workfolio-api[:@] ]] || die "no api image: set BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api:sha-<commit> (container insight-workfolio-$ENV-api not found)"
   mkdir -p "$DIR"; chmod 700 "$DIR"
   exec 9> "$DIR/.lock"; flock -n 9 || die "another backup or restore of $ENV is running"
-  work=$(mktemp -d "$DIR/.work-XXXXXX"); trap 'rm -rf "$work"' EXIT
+  # A run killed without its EXIT trap (SIGKILL, power loss) leaves a plaintext copy in .work-*: removed here, under the lock.
+  rm -rf "$DIR"/.work-*
+  work=$(mktemp -d "$DIR/.work-XXXXXX"); trap 'rm -rf "$work"' EXIT; trap 'exit 1' INT TERM HUP
   export GNUPGHOME="$work/gnupg"; mkdir -m 700 "$GNUPGHOME"
 }
 gpg_() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-file "$PASS" "$@"; }
@@ -89,18 +95,19 @@ const fail = (m) => { console.error(`NOT USABLE: ${m}`); process.exit(1); };
 try {
   const c = await one("PRAGMA integrity_check"); if (c !== "ok") fail(`integrity_check: ${c}`);
   if ((await db.execute("PRAGMA foreign_key_check")).rows.length) fail("foreign_key_check found broken references");
-  console.log(`migration=${await one("SELECT max(id) FROM schema_migrations")} users=${await one("SELECT count(*) FROM users")}`);
+  const m = await one("SELECT max(id) FROM schema_migrations"); if (m == null) fail("no applied migration: not a Workfolio database");
+  console.log(`migration=${m} users=${await one("SELECT count(*) FROM users")}`);
 } catch (e) { fail(e.message); }'
 MARKER_SH='m=$(cat /var/lib/workfolio/ENVIRONMENT 2>/dev/null); [ "$m" = "$WANT" ] || { echo "the volume is marked '"'"'$m'"'"', not $WANT (environment identity)" >&2; exit 1; }'
 
-backup() {
-  setup
-  local ts name meta sum
-  ts=$(date -u +%Y%m%dT%H%M%SZ); name="$ENV-$ts.db.gz.gpg"
+# take <file name> <shell check run in the container first> <manifest suffix>: a consistent copy while the api runs
+# (VACUUM INTO reads through the WAL and writes only the container's /tmp), checked, streamed out, gzip + gpg, decrypted
+# again and compared. Sets name. The plaintext copy lives only in $work (0700, removed on exit).
+take() {
+  local sum; name=$1
   [ ! -e "$DIR/$name" ] || die "$name already exists"
   log "backing up volume $VOL ($ENV) with $IMG"
-  # A consistent copy while the api runs (VACUUM INTO reads through the WAL), checked, then streamed out.
-  box -v "$VOL:/var/lib/workfolio" -e WANT="$ENV" -e CHECK_JS="$CHECK_JS" -- "$MARKER_SH"'
+  box -v "$VOL:/var/lib/workfolio" -e WANT="$ENV" -e CHECK_JS="$CHECK_JS" -- "$2"'
     [ -f /var/lib/workfolio/db/workfolio.db ] || { echo "the volume has no db/workfolio.db" >&2; exit 1; }
     node --input-type=module -e "import { createDatabase } from \"@workfolio/database\";
       await createDatabase({ url: \"file:/var/lib/workfolio/db/workfolio.db\" }).execute(\"VACUUM INTO '"'"'/tmp/b.db'"'"'\")" >&2 &&
@@ -109,12 +116,18 @@ backup() {
   meta=$(grep -o '^migration=.*' "$work/log") || die "no check result: $(cat "$work/log")"
   sum=$(sha256sum < "$work/plain.db" | cut -d' ' -f1)
   gzip -9 -c "$work/plain.db" | gpg_ --symmetric --cipher-algo AES256 --output "$work/$name"
+  rm -f "$work/plain.db"
   # What is kept must decrypt back to exactly what was checked.
   [ "$(gpg_ --decrypt "$work/$name" | gunzip | sha256sum | cut -d' ' -f1)" = "$sum" ] || die "the encrypted file does not decrypt to the checked copy"
-  printf 'sha256=%s environment=%s volume=%s %s image=%s\n' "$sum" "$ENV" "$VOL" "$meta" "$IMG" > "$work/$name.manifest"
+  printf 'sha256=%s environment=%s volume=%s %s image=%s%s\n' "$sum" "$ENV" "$VOL" "$meta" "$IMG" "$3" > "$work/$name.manifest"
   chmod 600 "$work/$name" "$work/$name.manifest"
   mv "$work/$name.manifest" "$DIR/"; mv "$work/$name" "$DIR/"
   log "BACKUP OK $DIR/$name ($(du -h "$DIR/$name" | cut -f1), $meta, sha256 $sum)"
+}
+
+backup() {
+  setup
+  take "$ENV-$(date -u +%Y%m%dT%H%M%SZ).db.gz.gpg" "$MARKER_SH" ""
   if [ -n "${BACKUP_UPLOAD_CMD:-}" ]; then
     log "off-server copy: $BACKUP_UPLOAD_CMD"
     bash -c "$BACKUP_UPLOAD_CMD" upload "$DIR/$name" || die "off-server copy failed (the local backup is kept)"
@@ -168,10 +181,75 @@ JS' < "$work/plain.db" || die "restore of $file into $VOL"
   log "Now deploy the same project in Docker Manager (it runs migrate first). Do not docker start the old api."
 }
 
+# bootstrap-backup: the one encrypted baseline of the staging volume before `preflight.sh adopt-volume staging`
+# (OD-7; runbook §6.0 S3). Run by hand only: the timer runs `backup`, which keeps refusing an unmarked volume.
+# The settings alone are not trusted: Docker itself must show that this is staging's volume, used by staging's api.
+# It refuses unless ALL of these hold:
+#   - WORKFOLIO_ENVIRONMENT=staging, and WORKFOLIO_BOOTSTRAP_VOLUME repeats WORKFOLIO_DATA_VOLUME (explicit opt-in);
+#   - neither the volume, its Compose project nor its container is named like production (prod);
+#   - the volume exists and is not Compose-owned (no labels: staging's was made by hand);
+#   - exactly ONE running container uses it, the api service of the one Compose project that uses it, mounting it at
+#     /var/lib/workfolio, with no bind mount of the host's /var/lib/workfolio (production's systemd database);
+#   - that api runs ghcr.io/tffdigital/insight-workfolio-api:sha-<40 hex>, and the image's baked BUILD_COMMIT is that commit;
+#     the backup runs with exactly that image (BACKUP_IMAGE may only repeat it);
+#   - that api's own settings are not production's: WORKFOLIO_ENVIRONMENT unset or staging, no
+#     WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true, not production's OneDrive or Graph folder (only these names are read);
+#   - the volume has db/workfolio.db with applied migrations, and NO ENVIRONMENT marker (a marked volume: use backup);
+#   - no baseline exists yet (it is taken once; move an old one aside deliberately to take another).
+# The volume is not adopted or written: the copy goes to the container's /tmp, and the marker is checked absent again
+# afterwards. The manifest records the pre-adoption state. Off-server upload is not done here (OD-5).
+# Recovery: verify works as for any backup. restore needs the marker, so it only runs after adopt-volume staging.
+UNMARKED_SH='[ ! -e /var/lib/workfolio/ENVIRONMENT ] || { echo "the volume is already marked '"'"'$(cat /var/lib/workfolio/ENVIRONMENT)'"'"': use backup, not bootstrap-backup" >&2; exit 1; }'
+low() { tr '[:upper:]' '[:lower:]' | tr -d ' '; }
+bootstrap() {
+  local run proj cname cimg svc c mounts envs we
+  [ "$ENV" = staging ] || die "bootstrap-backup is only for the staging volume before its adoption, not WORKFOLIO_ENVIRONMENT=$ENV"
+  VOL=${WORKFOLIO_DATA_VOLUME:-}
+  [ -n "$VOL" ] && [ "${WORKFOLIO_BOOTSTRAP_VOLUME:-}" = "$VOL" ] \
+    || die "bootstrap-backup needs the explicit opt-in WORKFOLIO_BOOTSTRAP_VOLUME=<volume>, equal to WORKFOLIO_DATA_VOLUME"
+  [[ $(low <<< "$VOL") != *prod* ]] || die "volume $VOL is named like production's"
+  need docker
+  [ "$(docker volume inspect -f '{{len .Labels}}' "$VOL" 2>/dev/null)" = 0 ] || die "volume $VOL does not exist or is Compose-owned (it has labels): not the hand-made staging volume"
+  run=$(docker ps -q --no-trunc --filter "volume=$VOL")
+  [ "$(wc -w <<< "$run")" = 1 ] || die "exactly one running container must use $VOL (the staging api); found $(wc -w <<< "$run")"
+  proj=$(docker ps -a --filter "volume=$VOL" --format '{{.Label "com.docker.compose.project"}}' | sort -u)
+  [ -n "$proj" ] && [ "$(wc -l <<< "$proj")" = 1 ] && [[ $(low <<< "$proj") != *prod* ]] \
+    || die "every container on $VOL must belong to one Compose project not named like production; found: ${proj//$'\n'/ }"
+  read -r cname cimg svc <<< "$(docker inspect -f '{{.Name}} {{.Config.Image}} {{index .Config.Labels "com.docker.compose.service"}}' "$run")"
+  cname=${cname#/}
+  [ "$svc" = api ] || die "the container using $VOL ($cname) is not a Compose api service"
+  [[ $(low <<< "$cname") != *prod* ]] || die "the container using $VOL ($cname) is named like production's"
+  [[ $cimg =~ ^ghcr\.io/tffdigital/insight-workfolio-api:sha-([0-9a-f]{40})$ ]] || die "$cname runs $cimg, not ghcr.io/tffdigital/insight-workfolio-api:sha-<40-hex commit>"
+  c=${BASH_REMATCH[1]}
+  [ -z "${BACKUP_IMAGE:-}" ] || [ "$BACKUP_IMAGE" = "$cimg" ] || die "BACKUP_IMAGE must be the running api's image $cimg"
+  mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Source}} {{.Destination}}{{"\n"}}{{end}}' "$run")
+  awk -v v="$VOL" '$1 == "volume" && $2 == v && $4 == "/var/lib/workfolio" { f = 1 } END { exit !f }' <<< "$mounts" \
+    || die "$cname does not mount $VOL at /var/lib/workfolio"
+  ! awk '$1 == "bind" && ($3 == "/var/lib/workfolio" || index($3, "/var/lib/workfolio/") == 1) { f = 1 } END { exit !f }' <<< "$mounts" \
+    || die "$cname bind-mounts the host's /var/lib/workfolio (production's database)"
+  # Only these non-secret names are kept; nothing else of the container's environment is stored or printed.
+  envs=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$run" \
+    | grep -E '^(WORKFOLIO_ENVIRONMENT|WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE|ONEDRIVE_ROOT_FOLDER|GRAPH_FOLDER|SCREENSHOT_STORAGE)=' || true)
+  ev() { sed -n "s/^$1=//p" <<< "$envs" | tail -1; }
+  we=$(ev WORKFOLIO_ENVIRONMENT)
+  [ -z "$we" ] || [ "$we" = staging ] || die "$cname runs with WORKFOLIO_ENVIRONMENT=$we"
+  [ "$(ev WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)" != true ] || die "$cname is allowed production's OneDrive folder"
+  [ "$(ev ONEDRIVE_ROOT_FOLDER | low)" != insightworkfolio ] || die "$cname uses production's OneDrive folder"
+  [ "$(ev SCREENSHOT_STORAGE)" != graph ] || [ "$(ev GRAPH_FOLDER | low)" != workfolioscreenshots ] || die "$cname uses production's Graph folder"
+  BACKUP_IMAGE=$cimg; setup
+  [ "$(box -- 'cat /app/apps/api/BUILD_COMMIT' 2>/dev/null)" = "$c" ] || die "the image $cimg was not built from commit $c (build identity)"
+  ! compgen -G "$DIR/$ENV-bootstrap-*.db.gz.gpg" > /dev/null || die "a baseline already exists: $(cd "$DIR" && echo "$ENV"-bootstrap-*.db.gz.gpg). It is taken once."
+  local ts; ts=$(date -u +%Y%m%dT%H%M%SZ)
+  take "$ENV-bootstrap-$ts.db.gz.gpg" "$UNMARKED_SH" " mode=bootstrap pre_adoption=true marker=none container=$cname project=$proj image_commit=$c"
+  box -v "$VOL:/var/lib/workfolio:ro" -- '[ ! -e /var/lib/workfolio/ENVIRONMENT ]' || die "the volume got an ENVIRONMENT marker during the backup"
+  log "PRE-ADOPTION BASELINE: $VOL is unchanged and still unmarked. Next: verify, record the sha256, then adopt (runbook §6.0 S5)."
+}
+
 case ${1:-} in
   backup) backup ;;
   verify) verify "${2:-}" ;;
   restore) restore "${2:-}" ;;
   prune-plan) prune_plan ;;
-  *) echo "usage: volume-backup.sh backup | verify <file> | restore <file> | prune-plan" >&2; exit 2 ;;
+  bootstrap-backup) bootstrap ;;
+  *) echo "usage: volume-backup.sh backup | verify <file> | restore <file> | prune-plan | bootstrap-backup" >&2; exit 2 ;;
 esac

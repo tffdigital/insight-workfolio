@@ -4,7 +4,7 @@
 - **Baseline:** `main` at `bee6046`.
 - **Readiness:** **60 %** (66/110) at D0. The method is in `DOCKER-COMPOSE-AUDIT.md` §1. The score is not re-measured until host work (D5–D8) produces evidence.
 - **Rule:** every task needs its own owner approval.
-- **Status, 2026-12-21 (final documentation remediation):** the D1–D4 **repository** implementation is committed on branch `docs/docker-compose-d0` (PR #21, implementation commit `dd1b138`, plus this documentation-only correction commit), GitHub CI is green, and the PR is **awaiting approval and merge**. Nothing is deployed. VPS, Hostinger, image publishing, deploys, migrations, Caddy and production are NOT approved.
+- **Status, 2026-12-21 (OD-7 and K-2 remediation):** the D1–D4 **repository** implementation is on branch `docs/docker-compose-d0` (PR #21: implementation `dd1b138`, documentation corrections `4fb3b20`, then the OD-7/K-2 remediation commit). OD-7 is resolved in the repository by `volume-backup.sh bootstrap-backup`. K-2 (flaky damaged-backup test) is fixed. The PR is **awaiting approval and merge; do not merge without explicit approval**. Nothing is deployed. VPS, Hostinger, image publishing, deploys, migrations, volume adoption, backups on real volumes, Caddy and production are NOT approved.
 
 ## 1. Phase tracker
 
@@ -14,14 +14,22 @@
 | **D1** | Docker architecture implementation: one parameterised compose file, per-environment names, volumes and tags, Blue/Green quarantined | **REPO DONE, CI-validated** | `compose.yaml`, `DOCKER-ARCHITECTURE.md`; PR #21 |
 | **D2** | Environment and deployment reliability: in-image preflight, volume marker, SSH pre-check, CPU limits | **REPO DONE, CI-validated** | `apps/api/docker/preflight.sh`, `deploy/docker/predeploy-check.sh`; ci-check §5 |
 | **D3** | CI/CD and GHCR: per-environment dashboard publishing, CI coverage of every deploy script, read-only GHCR token requirement | **REPO DONE, CI-validated** | `.github/workflows/docker-images.yml`, `ci.yml`, guide §4–§5 |
-| **D4** | Database and backup: encrypted backup, verify, restore, retention, systemd timer | **REPO DONE, CI-validated**. Install, first backup and off-server target are host/owner steps. | `deploy/docker/volume-backup.sh`, `deploy/systemd/workfolio-docker-backup@.*`; ci-check §5d |
+| **D4** | Database and backup: encrypted backup, verify, restore, retention, systemd timer; one-time pre-adoption baseline `bootstrap-backup` (OD-7) | **REPO DONE, CI-validated**. Install, first backup and off-server target are host/owner steps. | `deploy/docker/volume-backup.sh`, `deploy/systemd/workfolio-docker-backup@.*`; ci-check §5d, §5e |
 | PR #21 | Review, approval, merge into `main` | **PENDING** (review required; mergeable) | — |
-| **D5** | Host preparation: R-0 inventory, positive volume identification, backup prerequisites, encrypted baseline (runbook §6.0 S1–S3) | NOT STARTED. **S3 blocked by OD-7.** | — |
-| **D6** | Publish `<NEW>` for staging, adopt the volume, mandatory pre-check (S4–S6) | NOT STARTED | — |
-| **D7** | The one approved staging deployment (S7), plus the mandatory follow-up deploy if it migrated | NOT STARTED | — |
-| **D8** | Post-deployment verification (S8), backup timer (H-2), Caddy/HTTPS (A-4), first staging admin (A-5): staging verified | NOT STARTED | — |
+| **D5** | Inventory, prerequisites and encrypted baseline backup (runbook §6.0 **S1–S3**; A-0, A-3, P-c…P-h) | NOT STARTED. Repository side ready (OD-7 resolved in PR #21). Blocked on: PR #21 merge, approval to SSH, S2/S3 approvals. | — |
+| **D6** | Image publishing, volume adoption and the mandatory pre-check (**S4–S6**) | NOT STARTED | — |
+| **D7** | The approved staging deployment (**S7**; A-2; A-1 if ready), plus the mandatory follow-up deploy if it migrated (§6.3) | NOT STARTED | — |
+| **D8** | Post-deployment verification (S8), backup timer (H-2), Caddy/HTTPS (A-4), first staging admin (A-5) and final handover (score re-measured) | NOT STARTED | — |
 
-D5–D8 are the host phases of this tracker. They are named here for the first time. An earlier plan (Admin partial features) assumed D5 = Stage A, D6 = Stage B, D7 = Stage C, D8 = staging verified. **The owner has not confirmed either mapping.**
+**D5–D8 is the canonical host-phase structure** (owner, 2026-12-21). It replaces the earlier assumption of the Admin partial-features plan (D5 = Stage A, D6 = Stage B, D7 = Stage C, D8 = staging verified). Each phase starts only when the previous one is signed off, and each [STATE] step inside it keeps its own approval.
+
+| Phase | Tasks it contains | Depends on |
+|---|---|---|
+| D5 | H-1 S1 (= A-0, R-0 inventory and positive volume identification), S2 (prerequisites P-c…P-h, script and passphrase install), S3 (= A-3, `bootstrap-backup` + verify) | PR #21 merged (P-a, P-b); owner approval to SSH; OD-5 accepted or deferred for the baseline (P-h) |
+| D6 | H-1 S4 (publish `<NEW>`), S5 (`adopt-volume staging`), S6 (pre-check, exit 0 or 3) | D5 signed off (baseline sha256 in this tracker); publish approval; OD-4 (soft) |
+| D7 | H-1 S7 (= A-2), complete variable set (P-i); A-1 credential rotation if OD-1 is ready, else a later pre-checked deploy | D6 signed off; deploy approval |
+| D8 | H-1 S8; H-2 timer (local-only until OD-5); A-4 Caddy; A-5 staging admin; handover: re-score, close K-/U- items that the host answers | D7 signed off; separate approvals for timer, Caddy, admin |
+| after D8 | Admin Panel partial-features plan (waves W1–W4); H-3/I-10 monitoring; Stage D (production on Docker) | **D8 signed off by the owner**; each wave approved separately |
 
 ### 1.1 CI evidence for PR #21 at `dd1b138`
 
@@ -32,7 +40,7 @@ D5–D8 are the host phases of this tracker. They are named here for the first t
 | Security `50751889443` / `50751929705` | push / pull_request | **success** (gitleaks, pnpm audit, cargo audit, actionlint) |
 | Browser suites (manual) | both | skipped by design (manual job) |
 
-The local validation of the implementation is in the change log (§6). CI for the documentation-correction commit is recorded in the PR.
+The local validation of the implementation is in the change log (§6). CI for the documentation-correction commit (`4fb3b20`) was green after one rerun (K-2). CI for the OD-7/K-2 commit is recorded in the PR.
 
 ## 2. Implementation sequence (proposed)
 
@@ -51,7 +59,7 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | A-0 | Run the host inventory (runbook R-0) | host [RO] | — | Output pasted here | none (read-only) |
 | A-1 | OD-1: a dedicated staging M365 account and Entra app. **Rotate** `JWT_SECRET`, `ONEDRIVE_TOKEN_KEY` and `ONEDRIVE_CLIENT_SECRET` (F-06, F-07). New values go in a deployment's complete variable set (H-1 S7 if ready by then, otherwise a later pre-checked deployment), never saved on their own. | owner + host | A-0 | Secret lengths printed (never the values). migrate passes. | "approve staging OneDrive credential change" + "approve Entra staging app change" |
 | A-2 | D3: `WORKFOLIO_MIGRATE_COMMIT` is left out of the variable set of H-1's one deployment (runbook §6.0 S7). Saving variables deploys, so it is never removed on its own. | host | H-1 S6 | migrate log shows `pending: 0`. health 200, commit `<NEW>`. | part of "approve H-1 deployment" |
-| A-3 | First staging backup = H-1 S3: encrypted with `volume-backup.sh`, verified, sha256 recorded (F-10). Off-VPS copy only after OD-5. | host | A-0, OD-7 | `BACKUP OK`, `VERIFIED`, schema as expected | "approve staging baseline backup" |
+| A-3 | First staging backup = H-1 S3 (D5): the one-time encrypted pre-adoption baseline, `volume-backup.sh bootstrap-backup`, verified, manifest and sha256 recorded (F-10). Off-VPS copy only after OD-5. | host | A-0, PR #21 merged (OD-7 resolved) | `BACKUP OK …staging-bootstrap-…`, `PRE-ADOPTION BASELINE`, `VERIFIED`, schema as expected | "approve staging baseline backup" |
 | A-4 | Caddy `.tech` sites, using the corrected blocks (architecture §10): back up, validate, restart in a quiet hour (F-08) | host | A-3 | HTTPS health and login return 200. Production health returns 200. | "approve Caddy staging change" |
 | A-5 | First staging admin (`-p insight-workfolio`) | host | A-4 | Setup link received. Login works over HTTPS. | "approve staging admin" |
 
@@ -67,6 +75,8 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | I-5 ✅ repo | **Scheduled Docker-volume backup** (implemented as `deploy/docker/volume-backup.sh`, `deploy/env/docker-backup.env.example`; retention 30/12/6): a script that wraps the guide's blocks, adds gpg and an upload hook, and has a systemd timer (F-12) | `deploy/docker/volume-backup.sh`, `deploy/systemd/workfolio-docker-backup@.service` and `.timer`, `deploy/env/docker-backup.env.example` (all new) | repo | — | shellcheck. A CI run against a throwaway volume restores and verifies. |
 | I-6 ◐ repo | **Resource limits from evidence** (provisional CPU limits added: api 1.0, dashboard 0.5, migrate 0.5; the evidence review is still open): CPU limits; revisit the memory limits (F-14) | `compose.yaml`, guide §1 | repo | A-0 (+1 week of stats) | check-compose limit assertions updated |
 | I-7 ✅ repo | **Quarantine Blue/Green** (moved to `deploy/docker/legacy/`, fails closed; local subnet 172.31.248.0/24): delete `deploy/docker/compose.yml`, `blue.env` and `green.env`, or move them to `legacy/` with no default data directory. Give `local.env` its own subnet (F-17, F-18). | those files, `deploy/docker/README.md`, guide §1 | repo | — | `grep -rn 'compose.yml\b' docs deploy` gives no live references. Local stack starts. |
+| I-11 ✅ repo | **OD-7: one-time pre-adoption baseline** `volume-backup.sh bootstrap-backup`: staging only, explicit opt-in (`WORKFOLIO_BOOTSTRAP_VOLUME`), identifies the volume and its single running api from Docker (project, service, mount, image + BUILD_COMMIT, the api's own non-production settings), refuses production-like names, labelled volumes, a host bind of `/var/lib/workfolio`, a marked volume, a missing database and a second baseline; writes nothing to the volume; manifest records the pre-adoption state; never pruned; not reachable from the timer. Shared code path with `backup` (`take()`); stale plaintext work folders are removed under the lock; a backup with no applied migration is refused. | `deploy/docker/volume-backup.sh`, `deploy/env/docker-backup.env.example`, `deploy/docker/ci-check.sh` §5e, `apps/api/test/docker-stack-config.test.ts`, runbook §6.0/§7/§7b, guide §14 | repo | I-5 | ci-check §5e (34 checks); 4 static refusal tests; retention test |
+| I-12 ✅ repo | **K-2: deterministic damaged-backup test.** Byte 200 is XOR-flipped (`^0xff`) instead of overwritten with `x`, so the copy always differs. The test asserts that the copy verifies before damage, differs in exactly one byte, always fails verify, and that the original is unchanged and still verifies. No retry, no weaker assertion. | `deploy/docker/ci-check.sh` §5d | repo | — | ci-check §5d |
 | I-8 ⏸ | Optional: digest pinning (F-11), not done | `compose.yaml`, template | repo | I-2 | check-compose |
 | I-9 ⏸ | Optional: an exclusive lock file per volume in the API (the single-writer guard is now container names + marker + pre-check) (one writer, API-13). **This is an app change and needs separate approval.** | `apps/api/src/…` | repo | — | A unit test: a second API refuses |
 | I-10 ⏸ | **Monitoring** (not in the D1–D4 scope): staging URLs and a TLS-expiry check in the monitor (F-20, P3-22) | `deploy/scripts/monitor.sh`, `deploy/env/monitor.env.example` | repo | A-4 | Selftest |
@@ -75,7 +85,7 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 
 | # | Task | Depends on |
 |---|---|---|
-| H-1 | Runbook §6.0, in this order: S1 inventory and positive volume identification; S2 backup prerequisites and the approved backup image; S3 encrypted baseline backup and verify; S4 publish `<NEW>` for staging (separate approval); S5 `adopt-volume staging` with the **published** `api:sha-<NEW>`; S6 mandatory pre-check; S7 one approved deployment (URL, all variables including `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME`, `WORKFOLIO_BUILD_COMMIT`, without `WORKFOLIO_MIGRATE_COMMIT`); S8 verification. | PR #21 merged, OD-7, H-1 prerequisites (§3.1) |
+| H-1 | Runbook §6.0, in this order: S1 inventory and positive volume identification; S2 backup prerequisites and the approved backup image; S3 encrypted baseline backup and verify; S4 publish `<NEW>` for staging (separate approval); S5 `adopt-volume staging` with the **published** `api:sha-<NEW>`; S6 mandatory pre-check; S7 one approved deployment (URL, all variables including `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME`, `WORKFOLIO_BUILD_COMMIT`, without `WORKFOLIO_MIGRATE_COMMIT`); S8 verification. | PR #21 merged (includes OD-7), H-1 prerequisites (§3.1). Spans D5–D8 (§1). |
 | H-2 | Install the Docker backup timer for `insight-workfolio-data` | I-5, OD-5 |
 | H-3 | Install the monitor change | I-10 |
 
@@ -100,15 +110,15 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | OD-4 | GHCR access: a dedicated classic `read:packages` PAT (requirement in guide §5). The packages stay private (owner, 2026-12-21). | H-1 (soft), P-3 |
 | OD-5 | Off-VPS backup target. Retention is set: 30 daily, 12 weekly, 6 monthly. | off-server copy only (H-2 can run local-only) |
 | OD-6 | ~~Option A or B~~ **A implemented** (one parameterised compose file) under the D1 approval | — |
-| OD-7 | **New.** How to take staging's encrypted baseline before adoption. `volume-backup.sh` refuses an unmarked volume, and adoption must come after the backup. (a) **Recommended:** a separately approved repository change adding a one-time unmarked-volume backup mode, CI-tested. (b) Another encrypted procedure the owner writes and approves. Reordering (adopt first) is not allowed. | H-1 S3, therefore all of H-1 |
-| D5–D8 | Confirm the phase mapping in §1 | planning only |
+| OD-7 | ~~How to take staging's encrypted baseline before adoption~~ **Resolved (a), 2026-12-21:** the owner approved a repository-only remediation on PR #21's branch. Implemented as I-11 (`bootstrap-backup`). Running it on the VPS is H-1 S3 (D5) and needs its own approval. Reordering (adopt first) stays not allowed. | — (H-1 S3 now waits only for the PR #21 merge and its approval) |
+| D5–D8 | ~~Confirm the phase mapping~~ **Confirmed (owner, 2026-12-21)**: §1 | — |
 
 ### 3.1 H-1 prerequisites (none met yet)
 
 | # | Prerequisite | Who | Status |
 |---|---|---|---|
 | P-a | PR #21 approved and merged; `<NEW>` = the merge commit on `main`, with green CI | owner | pending |
-| P-b | OD-7 resolved (and, for option (a), its PR merged) | owner | open |
+| P-b | OD-7 resolved (option (a) is in PR #21, so it is met when P-a is met) | owner | **resolved in the repository**; waits for P-a |
 | P-c | R-0 inventory and positive volume identification pasted here | host [RO], approval to SSH | not run |
 | P-d | `gpg`, `gzip`, `sha256sum`, `flock`, `jq` present on the VPS | host [RO] | **unverified** |
 | P-e | Passphrase file `/etc/workfolio/docker-backup-staging.pass` created, with a copy in the owner's password manager | owner | not done |
@@ -131,7 +141,8 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 
 | ID | Item | Evidence | Effect |
 |---|---|---|---|
-| K-1 | **Intermittent browser check in the docker-stack CI job.** PR run `50751929800` attempt 1 failed with `timed out waiting for setup success` on `/setup-password`. The rerun passed with no change, and the push run on the same commit passed first time. | GitHub Actions logs | A red docker-stack job needs one rerun before it is treated as a real failure. Not fixed here (no test changes in this PR). |
+| K-1 | **UNRESOLVED. Intermittent browser check in the docker-stack CI job.** PR run `50751929800` attempt 1 failed with `timed out waiting for setup success` on `/setup-password`. The rerun passed with no change, and the push run on the same commit passed first time. Cause not investigated. | GitHub Actions logs | A red docker-stack job whose only failure is this browser check needs one rerun before it is treated as a real failure. Any other failure is real. `browser-check.mjs` is deliberately not changed in PR #21 (owner scope, 2026-12-21). Needs its own investigation. |
+| K-2 | **FIXED (I-12).** The damaged-backup test wrote `x` at byte 200; when that byte already was `x` (about 1 in 256), the "damaged" copy was identical, verify passed and CI failed. Seen on the `4fb3b20` push run, green on rerun. | GitHub Actions logs; ci-check §5d | Now deterministic: XOR flip, four assertions. |
 | U-1 | VPS timers: which `workfolio-*` timers exist and run (production backup 02:30 UTC and monitor as documented in `deploy/systemd/`; no Docker backup timer yet) | not inspected | R-0 lists them (`systemctl list-timers`) |
 | U-2 | OAuth and PAT integrations: staging OneDrive connection and Entra redirect (P3-07, OD-1); the GHCR pull token on the VPS (F-15, OD-4) | not inspected | `/ready` stays 503 until OneDrive is connected. Pulls may fail if the token expired. |
 | U-3 | Hostinger "Compose from URL" with the commit-pinned `github.com/…/blob/<sha>/compose.yaml` form | Hostinger docs only; never deployed with this repository's URL | Guide §6 gives the `raw.githubusercontent.com` fallback. Confirmed only by S7. |
@@ -146,3 +157,4 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | 2026-12-21 | **D1–D4 repository implementation** (approved for the repository only): I-1, I-1b, I-2, I-3, I-4, I-5, I-7 done; I-6 partial; I-8, I-9, I-10 open. compose.yaml is 7,341 bytes (limit 8,192). Validation, all local: check-compose 68 PASS; ci-check.sh end to end on Docker Desktop, 203 PASS / 0 FAIL (section 5d was run separately in a Linux helper container, 12 PASS, because macOS lacks flock/gpg); API tests 793/793; public_api_url 12/12; actionlint and shellcheck clean. GitHub CI has not run (nothing pushed). No server contact, no commit. |
 | 2026-12-21 | Implementation committed as `dd1b138` and pushed to PR #21. GitHub CI green (push run first time; PR run green on rerun, K-1). |
 | 2026-12-21 | **Documentation-only corrections** after the final read-only audit: one deployment order (runbook §6.0 S1–S8; publish before adoption); every Docker Manager save is a deploy; encrypted `volume-backup.sh` is the only backup procedure (guide §14 plaintext blocks kept only as CI fixtures); pre-check mandatory for staging; removing `WORKFOLIO_MIGRATE_COMMIT` after a migration mandatory; stale "uncommitted", CI-status, dashboard-tag, retention and subnet statements fixed; new OD-7 (baseline backup of the unmarked volume), §3.1 H-1 prerequisites, §5 known issues. No code, script, workflow or test changed. |
+| 2026-12-21 | **OD-7 and K-2 remediation** (owner-approved, repository only, on PR #21's branch): I-11 `bootstrap-backup` and I-12 deterministic damage test; runbook §6.0 S2/S3 + new §7b recovery, guide §14, architecture, environment matrix (new separation rule), env example; D5–D8 made canonical with dependencies, Admin plan gated on D8 sign-off; K-1 recorded as unresolved. Local validation: shellcheck clean; API docker-stack-config tests 14/14 (4 new refusal checks + bootstrap retention case); check-compose PASS; public_api_url 12/12; ci-check §5e run for real in a Linux helper container against a locally built api image, 34 PASS / 0 FAIL; XOR flip checked for all 256 byte values, and gpg refused 301/301 one-byte flips. The full ci-check (§5d with K-2) runs on GitHub CI only. No server contact. |

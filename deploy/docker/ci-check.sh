@@ -44,7 +44,8 @@ cleanup() {
   # Never down -v here: the second project names the same volume as the main one.
   docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /dev/null 2>&1 || true
   WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external docker compose -p workfolio-ci-external -f compose.yaml down > /dev/null 2>&1 || true
-  docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external > /dev/null 2>&1 || true
+  docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second > /dev/null 2>&1 || true
+  docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external insight-workfolio-ci-bootstrap insight-workfolio-ci-labelled > /dev/null 2>&1 || true
   rm -f .env .env.ci
   exit "$rc"
 }
@@ -411,9 +412,17 @@ pk=$(gpg --batch --list-packets "$f" 2>&1 || true) # no passphrase: it lists the
 grep -q 'symkey enc packet' <<< "$pk" && ! grep -q 'SQLite format' "$f" && ok "the backup is gpg symmetric-encrypted" || bad "not encrypted"
 grep -q "environment=ci volume=$V" "$f.manifest" && ok "the manifest records the environment and volume" || bad "manifest: $(cat "$f.manifest")"
 vb verify "$f"; [ "$rc" = 0 ] && grep -q "^VERIFIED $f: migration=$last users=$users" <<< "$out" && ok "verify: decrypts, checksum and integrity" || bad "verify: rc=$rc $out"
-cp "$f" "$bk/ci-20000101T000000Z.db.gz.gpg"; cp "$f.manifest" "$bk/ci-20000101T000000Z.db.gz.gpg.manifest"
-printf 'x' | dd of="$bk/ci-20000101T000000Z.db.gz.gpg" bs=1 seek=200 conv=notrunc 2>/dev/null
-vb verify "$bk/ci-20000101T000000Z.db.gz.gpg"; [ "$rc" != 0 ] && ok "a damaged backup fails verify" || bad "damaged verify: $out"
+dmg="$bk/ci-20000101T000000Z.db.gz.gpg" orig=$(sha256sum < "$f")
+cp "$f" "$dmg"; cp "$f.manifest" "$dmg.manifest"
+vb verify "$dmg"; [ "$rc" = 0 ] && ok "the copy verifies before it is damaged" || bad "copy verify: rc=$rc $out"
+# Damage: XOR-flip byte 200 (inside the encrypted data), so the copy always differs (K-2: writing a fixed 'x' did not).
+[ "$(stat -c %s "$dmg")" -gt 1000 ] || bad "backup too small to damage at byte 200"
+byte=$(od -An -tu1 -j200 -N1 "$dmg" | tr -d ' ')
+printf '%b' "\\0$(printf %03o $((byte ^ 255)))" | dd of="$dmg" bs=1 seek=200 conv=notrunc 2>/dev/null
+! cmp -s "$f" "$dmg" && [ "$(cmp -l "$f" "$dmg" | wc -l)" = 1 ] && ok "the damaged copy differs from the original in exactly one byte" || bad "damage did not change the copy"
+vb verify "$dmg"; [ "$rc" != 0 ] && ok "a damaged backup fails verify" || bad "damaged verify: $out"
+eq "the original backup is unchanged" "$(sha256sum < "$f")" "$orig"
+vb verify "$f"; [ "$rc" = 0 ] && ok "the original still verifies" || bad "original verify: rc=$rc $out"
 VB_ENV=staging VB_IMG=$IMG vb backup; [ "$rc" != 0 ] && grep -q "marked 'ci', not staging" <<< "$out" && ok "backup refuses a volume marked for another environment" || bad "env identity: rc=$rc $out"
 vb restore "$f"; [ "$rc" != 0 ] && grep -q 'containers still use' <<< "$out" && ok "restore refuses while the stack runs" || bad "restore running: rc=$rc $out"
 sql "$live" "INSERT INTO users (id, email, role) VALUES ('00000000-0000-4000-8000-000000000002', 'after-volume-backup@example.com', 'EMPLOYEE')" > /dev/null
@@ -424,6 +433,83 @@ wait_healthy api
 eq "the user added after the backup is gone" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
 vb backup; [ "$rc" = 0 ] && grep -q 'retention: removed ci-20000101T000000Z.db.gz.gpg' <<< "$out" && [ ! -e "$bk/ci-20000101T000000Z.db.gz.gpg.manifest" ] \
   && ok "retention removes an expired backup and its manifest" || bad "retention: rc=$rc $out"
+
+echo "== 5e. bootstrap-backup (OD-7): the one encrypted baseline of an UNMARKED staging volume before its adoption"
+S=insight-workfolio-ci-bootstrap FAKE=insight-workfolio-ci-bs-api-1 bs="$work/bs"
+docker volume create "$S" > /dev/null
+# Staging's volume today: a database with applied migrations and no ENVIRONMENT marker (a copy of this run's database).
+docker run --rm --network none -v "$V:/src" -v "$S:/var/lib/workfolio" --entrypoint node "$IMG" --input-type=module -e \
+  "import { createDatabase } from '@workfolio/database'; await createDatabase({ url: 'file:/src/db/workfolio.db' }).execute(\"VACUUM INTO '/var/lib/workfolio/db/workfolio.db'\")"
+sv() { docker run --rm --network none -v "$S:/var/lib/workfolio" --entrypoint /bin/sh "$IMG" -c "$1" 2>&1; }
+eq "the bootstrap volume: database, no marker" "$(sv 'ls /var/lib/workfolio/db/workfolio.db; [ -e /var/lib/workfolio/ENVIRONMENT ] || echo unmarked' | tr '\n' ' ')" "/var/lib/workfolio/db/workfolio.db unmarked "
+before=$(sv 'ls -A /var/lib/workfolio')
+# fake <docker run options…>: staging's api as Docker shows it (one Compose api container on the volume). It only sleeps.
+fake() { docker rm -f "$FAKE" > /dev/null 2>&1 || true
+  docker run -d --name "$FAKE" --network none --label com.docker.compose.project="${PROJ:-insight-workfolio-ci-bs}" \
+    --label com.docker.compose.service="${SVC:-api}" -v "$S:/var/lib/workfolio" -e SCREENSHOT_STORAGE=onedrive "$@" --entrypoint sleep "$IMG" 3600 > /dev/null; }
+staging=(-e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging)
+bsb() { rc=0; out=$(WORKFOLIO_ENVIRONMENT=${BS_ENV:-staging} WORKFOLIO_DATA_VOLUME=${BS_VOL:-$S} WORKFOLIO_BOOTSTRAP_VOLUME=${BS_OPT-${BS_VOL:-$S}} \
+  BACKUP_IMAGE=${BS_IMG-$IMG} BACKUP_DIR=$bs BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
+refused() { [ "$rc" = 1 ] && grep -q "$2" <<< "$out" && ok "bootstrap refuses $1" || bad "bootstrap $1: rc=$rc $out"; }
+
+echo "-- refusals (nothing is written anywhere)"
+bsb bootstrap-backup; refused "a volume no running container uses" 'exactly one running container must use .* found 0'
+fake "${staging[@]}"
+BS_OPT='' bsb bootstrap-backup; refused "without the explicit opt-in" 'needs the explicit opt-in'
+BS_OPT=insight-workfolio-data bsb bootstrap-backup; refused "an opt-in naming another volume" 'needs the explicit opt-in'
+BS_ENV=production bsb bootstrap-backup; refused "WORKFOLIO_ENVIRONMENT=production" 'only for the staging volume'
+BS_ENV=ci bsb bootstrap-backup; refused "any environment but staging" 'only for the staging volume'
+docker volume create --label owner=compose insight-workfolio-ci-labelled > /dev/null
+BS_VOL=insight-workfolio-ci-labelled bsb bootstrap-backup; refused "a Compose-owned (labelled) volume" 'is Compose-owned'
+docker volume rm insight-workfolio-ci-labelled > /dev/null
+BS_VOL=insight-workfolio-no-such-volume bsb bootstrap-backup; refused "a volume that does not exist" 'does not exist'
+! docker volume inspect insight-workfolio-no-such-volume > /dev/null 2>&1 || bad "bootstrap created a volume"
+BS_IMG=ghcr.io/tffdigital/insight-workfolio-api:sha-$other bsb bootstrap-backup; refused "a BACKUP_IMAGE other than the running api's" 'BACKUP_IMAGE must be the running api'
+docker run -d --name insight-workfolio-ci-bs-second --network none -v "$S:/v" --entrypoint sleep "$IMG" 3600 > /dev/null
+bsb bootstrap-backup; refused "a volume two running containers use" 'found 2'
+docker rm -f insight-workfolio-ci-bs-second > /dev/null
+SVC=dashboard fake "${staging[@]}"; bsb bootstrap-backup; refused "a container that is not the api service" 'is not a Compose api service'
+PROJ=insight-workfolio-prod fake "${staging[@]}"; bsb bootstrap-backup; refused "a production-named Compose project" 'not named like production'
+fake -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio; bsb bootstrap-backup; refused "an api on production's OneDrive folder" "production's OneDrive folder"
+fake "${staging[@]}" -e WORKFOLIO_ENVIRONMENT=production; bsb bootstrap-backup; refused "an api whose own environment is production" 'runs with WORKFOLIO_ENVIRONMENT=production'
+fake "${staging[@]}" -e WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true; bsb bootstrap-backup; refused "an api allowed production's OneDrive" "allowed production's OneDrive"
+fake -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging -e SCREENSHOT_STORAGE=graph -e "GRAPH_FOLDER=Workfolio Screenshots"; bsb bootstrap-backup; refused "an api on production's Graph folder" "production's Graph folder"
+grep -q 'JWT\|SECRET\|TOKEN' <<< "$out" && bad "bootstrap printed other settings" || true
+fake "${staging[@]}"
+bsb backup; [ "$rc" != 0 ] && grep -q "marked '', not staging" <<< "$out" && ok "the scheduled backup mode still refuses the unmarked volume" || bad "backup on unmarked: rc=$rc $out"
+eq "no backup was written by any refusal" "$(find "$bs" -maxdepth 1 -type f ! -name .lock | wc -l)" 0
+
+echo "-- the baseline (BACKUP_IMAGE unset: the image comes from the running api)"
+BS_IMG='' bsb bootstrap-backup; [ "$rc" = 0 ] && grep -q "^BACKUP OK $bs/staging-bootstrap-.*migration=$last users=$users" <<< "$out" && grep -q '^PRE-ADOPTION BASELINE' <<< "$out" \
+  && ok "bootstrap-backup of the unmarked volume while its api runs" || bad "bootstrap: rc=$rc $out"
+g=$(ls "$bs"/staging-bootstrap-*.db.gz.gpg)
+eq "only encrypted output and its manifest, mode 600, no plaintext work files" "$(find "$bs" -mindepth 1 ! -name .lock -printf '%m %f\n' | sed 's/staging-bootstrap-[0-9TZ]*/X/' | sort | tr '\n' ' ')" "600 X.db.gz.gpg 600 X.db.gz.gpg.manifest "
+pk=$(gpg --batch --list-packets "$g" 2>&1 || true)
+grep -q 'symkey enc packet' <<< "$pk" && ! grep -q 'SQLite format' "$g" && ok "the baseline is gpg symmetric-encrypted" || bad "baseline not encrypted"
+m=$(cat "$g.manifest")
+for want in "environment=staging volume=$S migration=$last users=$users image=$IMG" "mode=bootstrap pre_adoption=true marker=none container=$FAKE project=insight-workfolio-ci-bs image_commit=$commit"; do
+  grep -qF "$want" <<< "$m" || bad "manifest lacks '$want': $m"
+done; ok "the manifest records the pre-adoption state"
+eq "the volume is unchanged: same files, still no marker" "$(sv 'ls -A /var/lib/workfolio')" "$before"
+eq "... and the same users" "$(V=$S sql "$live" 'SELECT count(*) FROM users')" "$users"
+bsb bootstrap-backup; refused "a second baseline" 'a baseline already exists'
+bsb verify "$g"; [ "$rc" = 0 ] && grep -q "^VERIFIED $g: migration=$last users=$users" <<< "$out" && ok "verify the baseline" || bad "baseline verify: rc=$rc $out"
+
+echo "-- recovery from the pre-adoption baseline"
+docker rm -f "$FAKE" > /dev/null
+bsb restore "$g"; [ "$rc" != 0 ] && grep -q "marked '', not staging" <<< "$out" && ok "restore never writes to the unmarked volume" || bad "restore unmarked: rc=$rc $out"
+grep -qx 'MARKED this volume as staging' <<< "$(sv '/app/apps/api/docker/preflight.sh adopt-volume staging')" && ok "adopt-volume staging (runbook S5)" || bad "adopt"
+V=$S sql "$live" "INSERT INTO users (id, email, role) VALUES ('00000000-0000-4000-8000-000000000003', 'after-baseline@example.com', 'EMPLOYEE')" > /dev/null
+bsb restore "$g"; [ "$rc" = 0 ] && grep -q '^RESTORED into staging' <<< "$out" && ok "restore the baseline into the adopted volume" || bad "baseline restore: rc=$rc $out"
+eq "users after the restore: the baseline's" "$(V=$S sql "$live" 'SELECT count(*) FROM users')" "$users"
+BS_ENV=ci bsb restore "$g"; [ "$rc" != 0 ] && grep -q 'not from ci' <<< "$out" && ok "the baseline restores only into staging" || bad "baseline env: rc=$rc $out"
+
+echo "-- once the volume is marked: bootstrap refuses, the normal backup takes over"
+mv "$g" "$g.manifest" "$work/"
+fake "${staging[@]}"
+bsb bootstrap-backup; refused "a marked volume" "already marked 'staging': use backup"
+BS_IMG=$IMG bsb backup; [ "$rc" = 0 ] && grep -q "^BACKUP OK $bs/staging-2" <<< "$out" && ok "backup of the adopted volume" || bad "backup after adoption: rc=$rc $out"
+docker rm -f "$FAKE" > /dev/null; docker volume rm "$S" > /dev/null
 rm -rf "$work"; unset V IMG B
 
 echo "== 5c. the external volume survives down -v, and an image without a build identity is refused"

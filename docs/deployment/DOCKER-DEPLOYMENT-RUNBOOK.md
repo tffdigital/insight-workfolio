@@ -166,7 +166,7 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 |---|---|---|---|
 | **S1** | Host inventory (R-0), including the **positive identification of the staging volume** | [RO] | All five identification checks hold. Output pasted into the tracker. |
 | **S2** | Backup prerequisites and the approved backup image (below) | [RO], then [STATE] for the install | Every prerequisite is met, and the backup image is the one the running staging api uses (R-0 check 3). |
-| **S3** | Encrypted baseline backup, then verify it (§7) | [STATE] | `BACKUP OK …`, then `VERIFIED …` with the expected last migration and user count. sha256 recorded in the tracker. **Currently blocked: OD-7 (below).** |
+| **S3** | Encrypted **pre-adoption** baseline with `bootstrap-backup`, then verify it (below, and §7b) | [STATE: one encrypted file + manifest on the host; the volume is not changed] | `BACKUP OK …staging-bootstrap-<ts>.db.gz.gpg`, `PRE-ADOPTION BASELINE`, then `VERIFIED …` with the expected last migration and user count. sha256 recorded in the tracker. Needs PR #21 merged (OD-7 is resolved in it). |
 | **S4** | Publish the images of `<NEW>` for staging (§1), with separate approval | [STATE, GitHub] | The verify job is green. `api:sha-<NEW>` and `dashboard:sha-<NEW>-staging` exist. |
 | **S5** | Adopt the staging volume with the **published** `api:sha-<NEW>` (below) | [STATE: adds one read-only file] | `MARKED this volume as staging` (or `already marked staging`) |
 | **S6** | The mandatory pre-check (§6.2) with the complete new variable set | [STATE: pulls images, one temporary container] | Exit 0. Exit 3: back up again (§7), then §6.3. Exit 1: stop. |
@@ -178,23 +178,35 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 - `gpg`, `gzip`, `sha256sum`, `flock` and `jq` exist on the host (R-0). Installing a missing package is [STATE] and needs approval. **Unverified.**
 - The gpg passphrase file `/etc/workfolio/docker-backup-staging.pass` (root 0600, outside the volume, never production's) and its copy in the owner's password manager. Creating it is [STATE], and the owner does it. Without the copy, no backup can be read.
 - `/var/backups/workfolio-docker/staging/` has room for one backup (`df -h /var/backups`).
-- **Approved backup image:** the image of the running staging api, `ghcr.io/tffdigital/insight-workfolio-api:sha-<C>` (R-0 check 3; staging today: `bee6046…`). It is already on the host, so S3 needs nothing published. Set it explicitly as `BACKUP_IMAGE`: the script's default looks for the container `insight-workfolio-staging-api`, which exists only after S7.
+- **Approved backup image:** the image of the running staging api, `ghcr.io/tffdigital/insight-workfolio-api:sha-<C>` (R-0 check 3; staging today: `bee6046…`). It is already on the host, so S3 needs nothing published. `bootstrap-backup` takes it from the running api itself and refuses any other `BACKUP_IMAGE`. After S5 the normal `backup` needs `BACKUP_IMAGE=$IMG` until the container `insight-workfolio-staging-api` exists (S7).
 - **Off-VPS copy: not available.** The target is owner decision OD-5. Until then the baseline exists only on the VPS. That risk is accepted or rejected by the owner at S3. Do not copy it anywhere ad hoc.
 
-**OD-7, blocking S3.** `volume-backup.sh` checks the volume's `ENVIRONMENT` marker before it reads anything. The staging volume has no marker until S5, and S5 must not run before a backup exists. So `volume-backup.sh backup` **refuses the staging volume at S3** (`the volume is marked '', not staging`). The guide's plaintext blocks are not an allowed substitute. The owner decides one of:
-- (a) **Recommended.** A small, separately approved repository change: a one-time mode of `volume-backup.sh` for a volume that has a database and no marker, CI-tested like the rest. It needs a new PR, CI, a merge, and S2 again with the new commit.
-- (b) Another encrypted procedure that the owner writes and approves. Nothing in this repository provides one today.
+**OD-7 (resolved in the repository, PR #21).** The scheduled `backup` mode checks the volume's `ENVIRONMENT` marker before it reads anything, so it refuses the unmarked staging volume (`the volume is marked '', not staging`), and S5 must not run before a baseline exists. Option (a) was chosen and is implemented: a one-time, opt-in mode `volume-backup.sh bootstrap-backup`, CI-tested (`ci-check.sh` §5e). The guide's plaintext blocks remain not allowed. Changing the order (adopting before the backup) remains **not** an option.
 
-Changing the order (adopting before the backup) is **not** an option: S5 is a state change, and the baseline must come before it.
+What `bootstrap-backup` checks before it reads anything. It trusts Docker, not only the settings, and refuses unless all hold:
+- `WORKFOLIO_ENVIRONMENT=staging`, and the opt-in `WORKFOLIO_BOOTSTRAP_VOLUME` repeats `WORKFOLIO_DATA_VOLUME`. The timer never runs this mode, and the opt-in variable is never put in the timer's settings file.
+- Neither the volume, nor the Compose project using it, nor its container is named like production (`prod`). The volume exists and has no labels (staging's was made by hand, R-0).
+- **Exactly one running container** uses the volume. It is the `api` service of the **one** Compose project that uses the volume (stopped containers included). It mounts the volume at `/var/lib/workfolio`, with no bind mount of the host's `/var/lib/workfolio` (production).
+- It runs `ghcr.io/tffdigital/insight-workfolio-api:sha-<40 hex>`, and that image's baked `BUILD_COMMIT` is the same commit. The backup runs with exactly that image.
+- That api's own settings are not production's: `WORKFOLIO_ENVIRONMENT` unset or `staging`, no `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`, not production's OneDrive or Graph folder. Only these five names are read; no other value is stored or printed.
+- The volume has `db/workfolio.db` with applied migrations and **no** marker (a marked volume: use `backup`), and no baseline exists yet in the backup folder. It is taken once.
 
-**S3: encrypted baseline backup** [STATE], once OD-7 is resolved. Use the settings of S2:
+It makes the same consistent copy as `backup` (`VACUUM INTO`, which reads through the WAL while the api runs and writes only the container's `/tmp`). Then it checks the copy (`integrity_check`, `foreign_key_check`), encrypts it (gpg AES-256, mandatory) and decrypts it again to compare the sha256. The files are 0600 in a 0700 folder. No plaintext is kept: the work folder is removed on exit, and on the next run if a run was killed. Afterwards it checks that the volume still has no marker. The manifest records the pre-adoption state: `mode=bootstrap pre_adoption=true marker=none container=<name> project=<project> image_commit=<C>`, next to the usual sha256, environment, volume, last migration, user count and image. Retention never deletes a `staging-bootstrap-*` file. There is no off-server copy (OD-5).
+
+**S3: encrypted baseline backup** [STATE]. With PR #21's `volume-backup.sh` installed (S2):
 
 ```bash
-export WORKFOLIO_ENVIRONMENT=staging WORKFOLIO_DATA_VOLUME=$V BACKUP_IMAGE=$IMG \
+export WORKFOLIO_ENVIRONMENT=staging WORKFOLIO_DATA_VOLUME=$V WORKFOLIO_BOOTSTRAP_VOLUME=$V \
   BACKUP_GPG_PASSPHRASE_FILE=/etc/workfolio/docker-backup-staging.pass
-workfolio-volume-backup backup                                                    # BACKUP OK /var/backups/workfolio-docker/staging/staging-<ts>.db.gz.gpg (…, sha256 …)
-workfolio-volume-backup verify /var/backups/workfolio-docker/staging/staging-<ts>.db.gz.gpg   # [RO] VERIFIED …: migration=<last> users=<n>, sha256 …
+workfolio-volume-backup bootstrap-backup     # BACKUP OK /var/backups/workfolio-docker/staging/staging-bootstrap-<ts>.db.gz.gpg (…, sha256 …)
+                                             # PRE-ADOPTION BASELINE: insight-workfolio-data is unchanged and still unmarked. …
+unset WORKFOLIO_BOOTSTRAP_VOLUME
+export BACKUP_IMAGE=$IMG                     # verify/restore need an image until insight-workfolio-staging-api exists
+workfolio-volume-backup verify /var/backups/workfolio-docker/staging/staging-bootstrap-<ts>.db.gz.gpg   # [RO] VERIFIED …: migration=<last> users=<n>, sha256 …
+cat /var/backups/workfolio-docker/staging/staging-bootstrap-<ts>.db.gz.gpg.manifest                     # [RO] paste into the tracker
 ```
+
+If it refuses, stop and paste its `FAILED:` line into the tracker. Do not work around a refusal. Recovery from this baseline is §7b.
 
 **S5: adopt the volume** [STATE: adds one read-only file]. Only with the image published at S4. `bee6046` and older images do not contain `adopt-volume`:
 
@@ -256,7 +268,7 @@ shred -u /root/predeploy.env
 
 ## 7. Backup and restore (encrypted only)
 
-The only operator procedure is `deploy/docker/volume-backup.sh`. Every backup is gpg-encrypted (AES-256), checked, and decrypted again before it is kept. Every database step runs in a one-off api container without network. It refuses a volume whose `ENVIRONMENT` marker differs from `WORKFOLIO_ENVIRONMENT`, **including an unmarked volume** (see OD-7 in §6.0). CI tests backup while the api runs, the gpg round trip, a damaged file, a wrong environment, a restore while running, a restore with the stack stopped, and retention.
+The only operator procedure is `deploy/docker/volume-backup.sh`. Every backup is gpg-encrypted (AES-256), checked, and decrypted again before it is kept. Every database step runs in a one-off api container without network. Its `backup`, `verify` and `restore` modes refuse a volume whose `ENVIRONMENT` marker differs from `WORKFOLIO_ENVIRONMENT`, **including an unmarked volume**. The only exception is the one-time `bootstrap-backup` of staging before adoption (§6.0 S3). CI tests backup while the api runs, the gpg round trip, a damaged file (one byte XOR-flipped: always different, always refused, original unchanged), a wrong environment, a restore while running, a restore with the stack stopped, retention, and every `bootstrap-backup` refusal and its recovery (§7b).
 
 **Not an operator procedure.** The guide's §14 blocks (`ci:backup`, `ci:copy-out` and the rest) write an **unencrypted** database into the volume or the current directory. They remain in the guide because CI runs them as test fixtures. Do not run them on the VPS.
 
@@ -279,6 +291,17 @@ export BACKUP_IMAGE=$IMG     # needed until the container insight-workfolio-stag
 | Restore, step 4 | Deploy in Docker Manager (same commit, or with migration approval, or the previous commit). Pre-check first (§6.2). | [STATE] |
 
 Back up by hand before every migration and every restore, also once the timer below is installed.
+
+## 7b. Recovery from the pre-adoption baseline (`staging-bootstrap-*`)
+
+`restore` writes only into a volume marked for its environment, so it **never** writes into the unmarked volume. This is CI-tested. The baseline's manifest says `environment=staging`, so after adoption it restores like any staging backup. CI runs exactly this sequence (`ci-check.sh` §5e).
+
+| Situation | Steps | Tag |
+|---|---|---|
+| Any time | `workfolio-volume-backup verify <baseline>` must print `VERIFIED` and the manifest's sha256. Compare the sha256 with the one recorded in the tracker at S3. | [RO] |
+| Before S5, data damaged | Do **not** restore into the unmarked volume. Stop and get owner approval. Adopt first (S5 needs the image published at S4), then follow the row below. | — |
+| After S5 (marked `staging`) | §7 restore steps 2–4 with the baseline file: stop everything on the volume, `workfolio-volume-backup restore <baseline>`, then deploy (pre-check first). The replaced database moves to `backups/pre-restore-<ts>/` in the volume. | [STATE] |
+| Bootstrap refuses because a baseline exists | Expected: it is taken once. A new one needs owner approval, and the old file and its manifest moved aside by hand (never deleted). | [STATE] |
 
 ## 7a. Scheduled backup (timer, tracker H-2)
 

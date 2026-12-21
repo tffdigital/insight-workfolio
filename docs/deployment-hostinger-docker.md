@@ -468,7 +468,7 @@ export BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api:sha-<commit of the 
 
 **Retention:** every backup of the last 30 days, the oldest of each of the last 12 weeks, the oldest of each of the last 6 months, and always the newest. Backups are kept only in `/var/backups/workfolio-docker/<environment>/` (root 0700), never in the volume. The schedule is `deploy/systemd/workfolio-docker-backup@.timer` (instance = environment, 03:15 UTC) with the settings of `deploy/env/docker-backup.env.example`. **Installing the timer is a host change that needs approval** (tracker H-2). The nightly systemd backup covers **production only**.
 
-**Staging's volume has no marker yet**, so the script refuses it until the volume is adopted (§8), and adoption must come after a baseline backup. Owner decision OD-7 (runbook §6.0) resolves this. Until then, staging has no approved backup procedure.
+**Staging's volume has no marker yet**, so `backup` refuses it until the volume is adopted (§8), and adoption must come after a baseline backup. That baseline is taken **once** with `workfolio-volume-backup bootstrap-backup` (OD-7, runbook §6.0 S3). It is staging only, needs the opt-in `WORKFOLIO_BOOTSTRAP_VOLUME`, and identifies the volume and its running api from Docker before it reads anything. Recovery from it: runbook §7b.
 
 ### CI fixtures: plaintext, never on the VPS
 
