@@ -132,7 +132,8 @@ esac
         cwd: fileURLToPath(root), encoding: "utf8",
         env: {
           PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_SHA: SHA, REPO: "o/r", DOCKER_STACK_JOB: "stack",
-          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.tech",
+          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", INPUT_ENVIRONMENT: "",
+          DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.tech", DOCKER_PUBLIC_API_URL_PRODUCTION: "",
           FAKE_COMPARE: "ahead", FAKE_JOB: "success", FAKE_REVIEWERS: "1", ...env,
         },
       });
@@ -141,8 +142,14 @@ esac
     const tag = { EVENT: "push", REF: "refs/tags/v1.2.3", REF_NAME: "v1.2.3" };
     const manual = resolve({});
     assert.ok(manual.ok, manual.out);
-    assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.tech\n`);
-    assert.match(resolve({ ...tag, FAKE_COMPARE: "identical" }).result, /version=1\.2\.3\n/);
+    assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.tech\nenvironment=staging\nimages=["api","dashboard"]\n`);
+    const tagged = resolve({ ...tag, FAKE_COMPARE: "identical", INPUT_ENVIRONMENT: "production" });
+    assert.match(tagged.result, /version=1\.2\.3\n/);
+    assert.match(tagged.result, /environment=staging\n/, "a tag always builds staging (no inputs on push)");
+    // Production: its own origin, dashboard only (the api image is shared and published by staging first).
+    const prod = resolve({ INPUT_ENVIRONMENT: "production", DOCKER_PUBLIC_API_URL_PRODUCTION: "https://WORKFOLIO-API.example-prod.com/" });
+    assert.ok(prod.ok, prod.out);
+    assert.equal(prod.result, `sha=${SHA}\nversion=\napi_url=https://workfolio-api.example-prod.com\nenvironment=production\nimages=["dashboard"]\n`);
     for (const [why, env, message] of [
       ["a tag without the variable", { ...tag, DOCKER_PUBLIC_API_URL: "" }, /DOCKER_PUBLIC_API_URL is not set/],
       ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /run this workflow from main/],
@@ -154,6 +161,10 @@ esac
       ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
       ["the production hostname", { DOCKER_PUBLIC_API_URL: "https://srv2130302.hstgr.cloud" }, /refused/],
       ["plain http", { DOCKER_PUBLIC_API_URL: "http://workfolio.tffdigital.tech" }, /refused/],
+      ["production without its variable (no default)", { INPUT_ENVIRONMENT: "production" }, /DOCKER_PUBLIC_API_URL_PRODUCTION is not set/],
+      ["production with staging's origin", { INPUT_ENVIRONMENT: "production", DOCKER_PUBLIC_API_URL_PRODUCTION: "https://Workfolio.tffdigital.tech:443" }, /is staging's API origin/],
+      ["production pointed at the systemd API", { INPUT_ENVIRONMENT: "production", DOCKER_PUBLIC_API_URL_PRODUCTION: "https://189.72.144.117" }, /refused/],
+      ["an unknown environment", { INPUT_ENVIRONMENT: "prod" }, /staging or production/],
     ] as const) {
       const r = resolve(env);
       assert.equal(r.ok, false, why);
@@ -180,4 +191,42 @@ test("publishing waits for the approval, and the required Docker check can never
   assert.ok(stack.startsWith(`    name: ${name}\n`));
   assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
   assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
+});
+
+test("one compose file per environment: required environment and volume, per-environment dashboard tag, in-image gate", () => {
+  for (const name of ["WORKFOLIO_ENVIRONMENT", "WORKFOLIO_DATA_VOLUME"]) assert.match(compose, new RegExp(`\\$\\{${name}:\\?`), `${name} has no default`);
+  assert.match(compose, /insight-workfolio-dashboard:sha-\$\{WORKFOLIO_BUILD_COMMIT:\?[^}]+\}-\$\{WORKFOLIO_ENVIRONMENT:\?[^}]+\}/);
+  assert.match(compose, /entrypoint: \["\/app\/apps\/api\/docker\/preflight\.sh"\]/);
+  assert.doesNotMatch(compose, /name: insight-workfolio-data$/m, "the staging volume is no longer hard-coded");
+  assert.match(read("apps/api/Dockerfile"), /^COPY --chmod=0555 apps\/api\/docker\/preflight\.sh apps\/api\/docker\/preflight\.sh$/m);
+  // The staging volume keeps its name (it exists and holds data); production gets its own.
+  assert.match(template, /^WORKFOLIO_DATA_VOLUME=insight-workfolio-data$/m);
+  assert.match(template, /^ {4}WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data$/m);
+  // The project names the guide uses are the deployed ones (D0 F-01).
+  assert.doesNotMatch(guide, /insight-workfolio-staging(?!-(api|migrate)\b)\b/, "staging's project is insight-workfolio");
+});
+
+test("the Blue/Green file is quarantined: no default may name production's data or settings", () => {
+  assert.equal(existsSync(new URL("deploy/docker/compose.yml", root)), false);
+  const legacy = read("deploy/docker/legacy/compose.yml");
+  assert.match(legacy, /^# QUARANTINED/m);
+  assert.doesNotMatch(legacy, /:-\/(var\/lib|etc)\/workfolio/);
+  for (const name of ["WORKFOLIO_DATA_DIR", "API_ENV_FILE"]) assert.match(legacy, new RegExp(`\\$\\{${name}:\\?`));
+});
+
+test("backup retention: 30 daily, 12 weekly, 6 monthly; the newest is always kept; other files are never touched", () => {
+  const names = [
+    "20261221", "20261220", "20261122", "20261121", "20261116", "20261115", "20261002", "20261001", "20260930", "20260701", "20260601",
+  ].map((d) => `staging-${d}T031500Z.db.gz.gpg`);
+  const plan = (today: string, files: string[], env = "staging") => {
+    const r = spawnSync("bash", [fileURLToPath(new URL("deploy/docker/volume-backup.sh", root)), "prune-plan"], {
+      input: files.join("\n") + "\n", encoding: "utf8", env: { PATH: process.env.PATH, WORKFOLIO_ENVIRONMENT: env, BACKUP_TODAY: today },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split("\n").filter(Boolean).sort();
+  };
+  assert.deepEqual(plan("20261221", [...names, "production-20200101T000000Z.db.gz.gpg", `${names[0]}.manifest`, "notes.txt"]),
+    ["staging-20260601T031500Z.db.gz.gpg", "staging-20261002T031500Z.db.gz.gpg", "staging-20261121T031500Z.db.gz.gpg"]);
+  assert.deepEqual(plan("20301231", ["staging-20200101T000000Z.db.gz.gpg"]), [], "a single, very old backup is still the newest");
+  assert.deepEqual(plan("20261221", []), []);
 });

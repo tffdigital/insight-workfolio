@@ -1,8 +1,8 @@
-# Insight Workfolio STAGING on Hostinger Docker Manager ("Compose from URL"). Guide: docs/deployment-hostinger-docker.md
-# Hostinger rules: no build:, at most 8192 bytes (CI enforces). Settings: project environment variables, from
-# docs/deployment/hostinger-environment-template.txt. Only the variables named here reach the containers.
-# Both images are pinned to ONE commit and refuse to run if their baked commit differs. One api per database.
-# Migrations run only when WORKFOLIO_MIGRATE_COMMIT equals WORKFOLIO_BUILD_COMMIT. Otherwise a check runs.
+# Insight Workfolio on Hostinger Docker Manager ("Compose from URL"), one file for every environment.
+# Guide: docs/deployment-hostinger-docker.md. Hostinger: no build:, at most 8192 bytes (CI enforces). Settings come
+# from the project's environment variables (docs/deployment/hostinger-environment-template.txt); only the ones
+# named here reach the containers. WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME have no default: the volume's
+# ENVIRONMENT marker must match, or migrate refuses. Images are pinned to ONE commit. One api per volume.
 
 x-hardening: &hardening
   read_only: true
@@ -18,7 +18,8 @@ x-api-env: &api-env
   NODE_ENV: production
   HOST: 0.0.0.0
   PORT: "4000"
-  # Fixed paths in the volume: no setting can name production's files.
+  # CONTAINER paths in the volume; no setting can move them. On the host the volume is
+  # /var/lib/docker/volumes/<volume>/_data. Host /var/lib/workfolio is systemd PRODUCTION: never use it here.
   DATABASE_URL: file:/var/lib/workfolio/db/workfolio.db
   ONEDRIVE_TOKEN_FILE: /var/lib/workfolio/secrets/onedrive.json
   GOOGLE_DRIVE_TOKEN_FILE: /var/lib/workfolio/secrets/google-drive.json
@@ -82,43 +83,27 @@ services:
   migrate:
     <<: *hardening
     image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    # A fixed name per environment: a second project for the same environment cannot start (single writer).
+    container_name: insight-workfolio-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT (staging or production)}-migrate
     restart: "no"
     environment:
       <<: *api-env
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
+      WORKFOLIO_ENVIRONMENT: ${WORKFOLIO_ENVIRONMENT}
+      WORKFOLIO_DATA_VOLUME: ${WORKFOLIO_DATA_VOLUME}
       WORKFOLIO_MIGRATE_COMMIT: ${WORKFOLIO_MIGRATE_COMMIT:-}
       WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        fail() { echo "REFUSED: $$*" >&2; exit 1; }
-        c=$$WORKFOLIO_DEPLOY_COMMIT
-        printf %s "$$c" | grep -Eqx '[0-9a-f]{40}' || fail "WORKFOLIO_BUILD_COMMIT='$$c' is not a full 40-hex commit."
-        image=$$(cat /app/apps/api/BUILD_COMMIT 2>/dev/null)
-        [ "$$image" = "$$c" ] || fail "the api image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$c."
-        left=$$(env -0 | grep -zi CHANGE_ME | cut -zd= -f1 | tr '\0' ' ')
-        [ -z "$$left" ] || fail "still the template placeholder CHANGE_ME: $$left"
-        norm() { printf %s "$$1" | tr '[:upper:]' '[:lower:]' | tr -d ' '; }
-        if [ "$$WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE" != true ]; then
-          [ "$$(norm "$$ONEDRIVE_ROOT_FOLDER")" != insightworkfolio ] || fail "ONEDRIVE_ROOT_FOLDER=$$ONEDRIVE_ROOT_FOLDER is the production folder. Use another name."
-          [ "$$SCREENSHOT_STORAGE" != graph ] || [ "$$(norm "$$GRAPH_FOLDER")" != workfolioscreenshots ] || fail "GRAPH_FOLDER=$$GRAPH_FOLDER is the production folder. Use another name."
-        fi
-        echo "preflight: image commit $$c, storage isolated"
-        if [ "$$WORKFOLIO_MIGRATE_COMMIT" = "$$c" ]; then
-          echo "WORKFOLIO_MIGRATE_COMMIT matches: applying pending migrations"
-          exec node dist/cli/migrate.js
-        fi
-        [ -z "$$WORKFOLIO_MIGRATE_COMMIT" ] || echo "WORKFOLIO_MIGRATE_COMMIT names another commit: ignored"
-        node dist/cli/migrate.js --check && exit 0
-        rc=$$?; [ $$rc = 3 ] && echo "REFUSED: back up, then deploy once with WORKFOLIO_MIGRATE_COMMIT=$$c (guide, section 11)." >&2
-        exit $$rc
+    # Identity, placeholders, storage isolation, volume marker, then migrate or check (apps/api/docker/preflight.sh).
+    entrypoint: ["/app/apps/api/docker/preflight.sh"]
     volumes: [workfolio-data:/var/lib/workfolio]
     tmpfs: ["/tmp:size=64m,mode=1777"]
     mem_limit: 512m
+    cpus: 0.5
 
   api:
     <<: *hardening
     image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    container_name: insight-workfolio-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT (staging or production)}-api
     restart: unless-stopped
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -134,12 +119,13 @@ services:
       start_period: 60s
       retries: 3
     mem_limit: 2g
+    cpus: 1.0
     stop_grace_period: 30s
 
   dashboard:
     <<: *hardening
-    # The API origin was baked in by CI (DOCKER_PUBLIC_API_URL).
-    image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    # The API origin is baked in, so each environment has its own image (docker-images.yml).
+    image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT}
     restart: unless-stopped
     depends_on:
       api: { condition: service_healthy }
@@ -166,13 +152,14 @@ services:
       start_period: 30s
       retries: 3
     mem_limit: 1536m
+    cpus: 0.5
     stop_grace_period: 20s
 
 volumes:
   workfolio-data:
-    # Created once by hand. down -v and a project replace keep it. Never prune it (section 8).
+    # Created once by hand (guide, section 8); down -v keeps it. Never prune it. staging: insight-workfolio-data.
     external: true
-    name: insight-workfolio-data
+    name: ${WORKFOLIO_DATA_VOLUME:?set WORKFOLIO_DATA_VOLUME to this environment's volume}
 
 networks:
   app:

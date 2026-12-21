@@ -1,0 +1,26 @@
+# Encrypted backup of one Docker data volume (deploy/docker/volume-backup.sh), started by
+# workfolio-docker-backup@<environment>.timer. Instance = environment (staging, production).
+# Settings: /etc/workfolio/docker-backup-<environment>.env (deploy/env/docker-backup.env.example), root 0600.
+# Install (host change, needs approval): copy deploy/docker/volume-backup.sh to /usr/local/sbin/workfolio-volume-backup
+# (root 0755) and these two units to /etc/systemd/system, then: systemctl enable --now workfolio-docker-backup@staging.timer
+[Unit]
+Description=Insight Workfolio Docker volume backup (%i)
+Documentation=file:///usr/local/sbin/workfolio-volume-backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# Root: it needs the Docker socket. Every database access runs in a one-off container without network.
+EnvironmentFile=/etc/workfolio/docker-backup-%i.env
+Environment=WORKFOLIO_ENVIRONMENT=%i
+ExecStart=/usr/local/sbin/workfolio-volume-backup backup
+UMask=0077
+SyslogIdentifier=workfolio-docker-backup
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/workfolio-docker
+PrivateTmp=yes

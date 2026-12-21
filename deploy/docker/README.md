@@ -1,14 +1,23 @@
 # Docker files
 
+One `compose.yaml` (repo root) serves every environment. `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME` choose the environment and have no default. Guide: `docs/deployment-hostinger-docker.md`. Plan and status: `docs/deployment/DOCKER-IMPLEMENTATION-TRACKER.md`.
+
 | File | Purpose |
 |---|---|
-| `../../compose.yaml` (repo root) | **Hostinger Docker Manager staging stack** (GHCR images only). Guide: `docs/deployment-hostinger-docker.md` |
+| `../../compose.yaml` (repo root) | **Hostinger Docker Manager stack** (GHCR images only). Staging = project `insight-workfolio`, volume `insight-workfolio-data`. Production on Docker (future) = `insight-workfolio-prod`, `insight-workfolio-prod-data` |
+| `../../apps/api/docker/preflight.sh` | The deploy gate that `migrate` runs, baked into the api image: build identity, placeholders, storage isolation, **volume environment marker**, then migrations or a check. `adopt-volume <env>` marks an existing volume once |
+| `predeploy-check.sh` | **Run over SSH before every deploy.** Runs the new image's gate in a one-off container, without migration approval and without touching the running api |
+| `volume-backup.sh` | Encrypted backup of one volume (gpg AES-256), plus `verify`, `restore` and retention (30 daily, 12 weekly, 6 monthly). Units: `../systemd/workfolio-docker-backup@.service` / `.timer`. Settings: `../env/docker-backup.env.example` |
 | `compose.build.yaml` | Overlay: build the root stack's images from this checkout (local and CI) |
-| `compose.local.yaml` + `local.env` | Overlay: local development (own volume, ports 4200/3200, development mode, migrations on start) |
-| `compose.ci.yaml` | Overlay: CI only (throwaway volume, TLS proxy standing in for host Caddy) |
+| `compose.local.yaml` + `local.env` | Overlay: local development (environment `local`, own volume, ports 4200/3200, subnet 172.31.248.0/24, development mode, migrations on start) |
+| `compose.ci.yaml` | Overlay: CI only (environment `ci`, throwaway volume, TLS proxy standing in for host Caddy) |
 | `check-compose.sh` | Static checks of the root `compose.yaml` (read-only, runs anywhere) |
 | `ci-check.sh` | End-to-end stack test on a disposable CI runner |
-| `compose.yml` + `blue.env` / `green.env` | Separate future plan: host Blue/Green with bind mounts (below) |
+| `public_api_url.py` (+ test) | Guard for the API origin baked into the dashboard image |
+| `tag-absent.sh`, `check-dashboard-image.sh` | Publishing guards used by `.github/workflows/docker-images.yml` |
+| `legacy/` | **Quarantined** host Blue/Green files (D0 F-17). Not used. They refuse to render without an explicit data directory, because their old default was production's `/var/lib/workfolio` |
+
+Container paths are not host paths. `/var/lib/workfolio` inside a container is the Docker volume. On the VPS, the host's own `/var/lib/workfolio` is the **systemd production** database.
 
 Local development with Docker:
 
@@ -18,62 +27,14 @@ docker compose -p workfolio-local --env-file deploy/docker/local.env \
   -f compose.yaml -f deploy/docker/compose.build.yaml -f deploy/docker/compose.local.yaml up -d --build
 # dashboard http://localhost:3200, API http://localhost:4200; first admin:
 docker compose -p workfolio-local exec api node dist/cli/create-admin.js --email you@example.com --super-admin
-docker compose -p workfolio-local down        # keeps the local volume; add -v to delete it
+docker compose -p workfolio-local down        # keeps the local volume; add -v to delete it (local only)
 ```
 
-## Host Blue/Green plan (not used by Docker Manager)
-
-Images are built from the repo root and are free of secrets.
+Images are built from the repo root and contain no secrets:
 
 ```bash
 docker build -f apps/api/Dockerfile --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-api:$(git rev-parse --short=12 HEAD) .
 docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-dashboard:$(git rev-parse --short=12 HEAD) .
 ```
 
-## Colours
-
-`compose.yml` with `blue.env` or `green.env` describes one colour.
-
-| | API | Dashboard | Network |
-|---|---|---|---|
-| blue | 127.0.0.1:4000 | 127.0.0.1:3000 | 172.31.250.0/24 |
-| green | 127.0.0.1:4001 | 127.0.0.1:3001 | 172.31.251.0/24 |
-
-Every port binds to loopback only. Caddy on the host is the public entry.
-
-**Never run two API containers against one database (API-13).** The API sits behind the `api` profile so a plain `up` never starts it. The dashboard is stateless, so both colours may run at once.
-
-## Per-host variables (never committed)
-
-- `WORKFOLIO_UID`, `WORKFOLIO_GID`: the host `workfolio` user, which owns `/var/lib/workfolio`.
-- `API_IMAGE`, `DASHBOARD_IMAGE`: pinned by SHA tag, never `:latest`.
-- `API_ENV_FILE`: defaults to `/etc/workfolio/api.env`.
-- `WORKFOLIO_DATA_DIR`: defaults to `/var/lib/workfolio`.
-- `LOG_DRIVER`: defaults to `journald`. Use `json-file` on a laptop.
-
-## Local test (laptop, copy of the dev database)
-
-Write a throwaway production-shaped env file outside the repo with:
-- `NODE_ENV=production`
-- an absolute `file:` `DATABASE_URL`
-- a random `JWT_SECRET`
-- https `CORS_ORIGINS` / `DASHBOARD_URL`
-- dummy OneDrive values (`/ready` then reports storage down, by design)
-
-Copy the database with SQLite's online backup API from a **read-only** connection. A read-write connection checkpoints the source WAL when it closes.
-
-The data directory must be under `$HOME`: Colima only shares that with the VM.
-
-```bash
-mkdir -p ~/wf-docker-test/db && sqlite3 -readonly apps/api/data/dev.db ".backup $HOME/wf-docker-test/db/workfolio.db"
-export WORKFOLIO_UID=$(id -u) WORKFOLIO_GID=$(id -g) LOG_DRIVER=json-file \
-  WORKFOLIO_DATA_DIR=$HOME/wf-docker-test API_ENV_FILE=$HOME/wf-docker-test/prodlike.api.env \
-  API_IMAGE=workfolio-api:local DASHBOARD_IMAGE=workfolio-dashboard:local
-docker compose -f deploy/docker/compose.yml --env-file deploy/docker/green.env --profile api up -d
-```
-
-Migrations are one-off runs and never happen at boot:
-
-```bash
-docker compose ... run --rm api node dist/cli/migrate.js
-```
+**Never run two API containers against one database (API-13).** The root stack enforces one per environment through fixed container names, and one environment per volume through the marker.

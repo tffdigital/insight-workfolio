@@ -1,5 +1,6 @@
 Insight Workfolio STAGING: environment for Hostinger Docker Manager (root compose.yaml)
 =====================================================================================
+(Production on Docker uses the same file with the values under "Production on Docker" at the end.)
 Guide: docs/deployment-hostinger-docker.md, section 7. PLACEHOLDERS ONLY: never commit real values.
 
 How to use
@@ -16,9 +17,14 @@ How to use
     ONEDRIVE_TOKEN_KEY:  openssl rand -base64 32
 - WORKFOLIO_BUILD_COMMIT: the full 40-character commit whose images docker-images.yml published. The run summary
   prints it together with the compose URL. Change only this line to deploy another commit.
+- WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME have no default. They choose the dashboard image
+  (sha-<commit>-<environment>) and the data volume, and the volume's ENVIRONMENT marker must match
+  (guide, section 8). Never change them in an existing project.
 
 ------------------------------------------------ 8< ------------------------------------------------
 WORKFOLIO_BUILD_COMMIT=CHANGE_ME
+WORKFOLIO_ENVIRONMENT=staging
+WORKFOLIO_DATA_VOLUME=insight-workfolio-data
 JWT_SECRET=CHANGE_ME
 CORS_ORIGINS=https://workfolio-app.tffdigital.tech
 DASHBOARD_URL=https://workfolio-app.tffdigital.tech
@@ -89,10 +95,24 @@ Add only when needed (one line each; the value shown is the default that applies
 - The API's backup-upload command (encrypted files only; KEEP_DAYS absent = never delete):
     ONEDRIVE_BACKUP_FOLDER=db-backups
     ONEDRIVE_BACKUP_KEEP_DAYS=<days>
-- Production cutover only, with separate written approval (guide, section 15):
+- Production cutover only, with separate written approval (guide, section 15). migrate refuses it unless
+  WORKFOLIO_ENVIRONMENT=production:
     WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=false
+
+Production on Docker (future, separate written approval; project insight-workfolio-prod, guide section 15)
+- Replace these lines of the paste block, and add the port and network lines:
+    WORKFOLIO_ENVIRONMENT=production
+    WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data
+    API_HOST_PORT=4200
+    DASHBOARD_HOST_PORT=3200
+    DOCKER_NETWORK_SUBNET=172.31.253.0/24
+    DOCKER_NETWORK_GATEWAY=172.31.253.1
+- CORS_ORIGINS, DASHBOARD_URL and the redirect URIs use the production hostnames (owner decision OD-3), and
+  every secret is production's own, never staging's.
 
 compose.yaml fixes these paths, and no setting can change them: the database
 (file:/var/lib/workfolio/db/workfolio.db), the token files (/var/lib/workfolio/secrets/) and the timelapse cache.
-All of them are in the insight-workfolio-data volume. Any variable that compose.yaml does not name never reaches
+All of them are in the volume WORKFOLIO_DATA_VOLUME names (staging: insight-workfolio-data). These are paths
+INSIDE the container: on the host the volume is /var/lib/docker/volumes/<volume>/_data, and the host's own
+/var/lib/workfolio is the systemd production data. Any variable that compose.yaml does not name never reaches
 the containers.

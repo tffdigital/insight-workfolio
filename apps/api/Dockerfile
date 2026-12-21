@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Insight Workfolio API (NestJS). Build from the repo root:
 #   docker build -f apps/api/Dockerfile --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-api:<sha> .
-# No secrets at build time: every secret comes from the env file at run time (deploy/docker/compose.yml).
+# No secrets at build time: every secret comes from the environment at run time (root compose.yaml).
 # Single instance only (API-13): run exactly one API container per database.
 
 # Pinned by multi-arch index digest (node 24.23.0, bookworm-slim, 2026-12-01). Bump deliberately, never implicitly.
@@ -57,9 +57,11 @@ COPY --from=build /repo/packages/shared/package.json packages/shared/
 COPY --from=build /repo/packages/shared/dist packages/shared/dist
 COPY --from=build /repo/apps/api/package.json apps/api/
 COPY --from=build /repo/apps/api/dist apps/api/dist
+# The compose.yaml deploy gate (service migrate): root-owned, read-only, executable.
+COPY --chmod=0555 apps/api/docker/preflight.sh apps/api/docker/preflight.sh
 
 # Build identity: the full 40-hex commit, required. Written to a root-owned read-only file (never an ENV, so no
-# runtime variable can change it). GET /api/v1/health reports this file; compose.yaml's migrate service refuses
+# runtime variable can change it). GET /api/v1/health reports this file; docker/preflight.sh (compose.yaml migrate) refuses
 # to run when it differs from the WORKFOLIO_BUILD_COMMIT being deployed.
 ARG WORKFOLIO_BUILD_COMMIT
 RUN printf '%s' "$WORKFOLIO_BUILD_COMMIT" | grep -Eqx '[0-9a-f]{40}' \
@@ -71,11 +73,9 @@ ENV NODE_ENV=production \
     FFMPEG_PATH=/usr/bin/ffmpeg
 WORKDIR /app/apps/api
 # Mount point owned by the app user, so a fresh named volume (root compose.yaml, Hostinger) is writable.
-# A bind mount (deploy/docker/compose.yml) replaces it and keeps the host's ownership.
 RUN mkdir -p /var/lib/workfolio/db /var/lib/workfolio/secrets /var/lib/workfolio/tmp/timelapses \
  && chown -R node:node /var/lib/workfolio
-# Image files are root-owned and read-only to the app. Compose runs it as the host workfolio UID:GID so the
-# bind-mounted /var/lib/workfolio (SQLite, token file, timelapse scratch) keeps its ownership.
+# Image files are root-owned and read-only to the app.
 USER node
 EXPOSE 4000
 # Liveness only: /ready also probes external storage, which must not mark the container unhealthy.

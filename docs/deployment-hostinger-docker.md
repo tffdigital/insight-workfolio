@@ -12,21 +12,25 @@ Every command below is marked **[read-only]** or **[changes state]**. Commands m
                      └─ workfolio.tffdigital.tech     ─▶ 127.0.0.1:4100 ─▶ api        (NestJS + FFmpeg)
                                                                   ▲ depends_on: service_completed_successfully
                                                                   migrate (one-shot preflight / migrations)
- Docker volume insight-workfolio-data (external) ─▶ /var/lib/workfolio in migrate + api
- GHCR: ghcr.io/tffdigital/insight-workfolio-{api,dashboard}:sha-<40-hex commit>
+ Docker volume $WORKFOLIO_DATA_VOLUME (external; staging: insight-workfolio-data) ─▶ /var/lib/workfolio in migrate + api
+ GHCR: ghcr.io/tffdigital/insight-workfolio-api:sha-<40-hex commit>
+       ghcr.io/tffdigital/insight-workfolio-dashboard:sha-<40-hex commit>-<environment>   (API origin baked in)
 ```
 
 | Service | Does | Restart | Health | Host port |
 |---|---|---|---|---|
-| `migrate` | Runs once per deploy, then exits. In order: it checks the build identity, refuses leftover `CHANGE_ME` values, checks storage isolation and validates the full API configuration. Then it either applies migrations, if the deploy approves them, or checks that none are pending. | `no` | its exit code | none |
+| `migrate` | Runs once per deploy, then exits. Its script is baked into the api image (`apps/api/docker/preflight.sh`). In order: it checks the build identity, refuses leftover `CHANGE_ME` values, checks storage isolation, checks the volume's environment marker (§8) and validates the full API configuration. Then it either applies migrations, if the deploy approves them, or checks that none are pending. | `no` | its exit code | none |
 | `api` | API, starts only after `migrate` exits 0 | `unless-stopped` | `GET /api/v1/health` every 15 s (start period 60 s, 3 retries) | `127.0.0.1:4100` |
 | `dashboard` | Web app, starts only once `api` is healthy | `unless-stopped` | `GET /login` every 15 s (start period 30 s, 3 retries) | `127.0.0.1:3100` |
 
 How the stack is kept separate from production and locked down:
 - **Ports.** It binds only to loopback, on ports 4100 and 3100. Nothing listens on 80, 443, 3000 or 4000, and Traefik is not used.
 - **Storage.** It has its own external volume, its own OneDrive folder and its own secrets.
-- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has a memory limit (`migrate` 512 MB, `api` 2 GB, `dashboard` 1.5 GB) and a PID limit (256), and logs go to json-file with rotation (5 × 10 MB).
-- **One API per database.** Never run this API and the systemd API against the same database file.
+- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has a memory limit (`migrate` 512 MB, `api` 2 GB, `dashboard` 1.5 GB), a CPU limit (`api` 1.0, `dashboard` 0.5, `migrate` 0.5; provisional until a week of `docker stats` evidence) and a PID limit (256), and logs go to json-file with rotation (5 × 10 MB).
+- **One API per database.** Never run this API and the systemd API against the same database file. `api` and `migrate` have fixed names per environment (`insight-workfolio-<environment>-api`), so a second project for the same environment cannot create them, and `migrate` refuses a volume marked for another environment (§8).
+- **One file, every environment.** `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME` have no default (§7). Staging is project `insight-workfolio` on volume `insight-workfolio-data`. Production on Docker, when it is approved, is project `insight-workfolio-prod` on `insight-workfolio-prod-data`, ports 4200 and 3200.
+
+> **Container paths are not host paths.** `/var/lib/workfolio/…` in this guide is the path **inside** the containers. On the host, the staging volume is `/var/lib/docker/volumes/insight-workfolio-data/_data`. **The host's own `/var/lib/workfolio` is the systemd production database.** Never run a host command (`sqlite3`, `cp`, `rm`, a backup) on a container path copied from this guide. Use the one-off containers of §14 or `deploy/docker/volume-backup.sh`.
 
 The configuration lives in four files:
 
@@ -36,13 +40,13 @@ The configuration lives in four files:
 | **B. Local development** | `compose.yaml` plus `deploy/docker/compose.build.yaml`, `compose.local.yaml` and `local.env` | developers |
 | **C. CI** | `compose.yaml` plus `deploy/docker/compose.build.yaml` and `compose.ci.yaml`, run by `ci-check.sh` and `check-compose.sh` | `.github/workflows/ci.yml`, job `docker-stack` |
 
-B and C are overlays on the same `compose.yaml`, so the service definitions exist only once. `deploy/docker/compose.yml` is a different, future plan (host Blue/Green with bind mounts) and is not used here.
+B and C are overlays on the same `compose.yaml`, so the service definitions exist only once. The old host Blue/Green file is quarantined in `deploy/docker/legacy/compose.yml`: it is not used, and it refuses to render without an explicit data directory.
 
 ## 2. Prerequisites
 
 - **Docker Manager installed** on the VPS: hPanel → VPS → Docker Manager. Hostinger's API reference says Docker Manager is "only available for VPS instances using Docker OS templates". **Never reinstall the VPS with a Docker template to get it: that erases production.** If hPanel offers only the template, stop and ask Hostinger.
 - Docker Compose **2.24 or newer** on the VPS. Check with `docker compose version` [read-only].
-- Free memory for the containers (limits: api 2 GB, dashboard 1.5 GB, and migrate 512 MB while it runs). Check with `free -m` [read-only].
+- Free memory for the containers (limits: api 2 GB, dashboard 1.5 GB, and migrate 512 MB while it runs) and CPU (api 1.0, dashboard 0.5). Check with `free -m` and `nproc` [read-only].
 - Ports 4100 and 3100 free on loopback. Check with `ss -ltnp | grep -E ':(4100|3100)\b'` [read-only]. It should print nothing.
 - A green CI run on the commit you deploy, including the job "Docker images build and compose stack runs".
 - An Entra app registration for staging, or staging's redirect URI added to an existing one (§10).
@@ -51,7 +55,8 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 | Name | Kind | Value | Needed |
 |---|---|---|---|
-| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.tech` | Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
+| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.tech` | Staging. Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
+| `DOCKER_PUBLIC_API_URL_PRODUCTION` | Actions **variable** | The production Docker API origin (owner decision OD-3) | Production only. No default: unset, a production run publishes nothing. It must differ from staging's origin. |
 
 The variable is baked into the dashboard image at build time. `deploy/docker/public_api_url.py` refuses these values:
 - anything but `https://` plus a DNS name;
@@ -66,7 +71,9 @@ Changing the origin means building new images. No other variable or secret is ne
 
 `.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag (only admins can create one). **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), only `main` and `v*` tags may use it, administrators cannot bypass it, and it holds no secrets. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
 
-1. Actions → Docker images → Run workflow. In `sha`, enter the full commit. `version` is optional.
+1. Actions → Docker images → Run workflow. In `sha`, enter the full commit. Choose `environment` (`staging`, the default, or `production`). `version` is optional. A `v*` tag always builds for staging.
+   - **staging** builds both images. The dashboard is tagged `sha-<commit>-staging`.
+   - **production** builds **only the dashboard**, tagged `sha-<commit>-production`, with `DOCKER_PUBLIC_API_URL_PRODUCTION` baked in. The api image is the same for every environment, so publish staging for the commit first. Job verify fails if `sha-<commit>` of the api does not exist.
 2. Job **resolve** checks these things:
    - the SHA is 40 hex characters and exists in the repository;
    - CI passed on it, including the docker-stack job;
@@ -77,14 +84,14 @@ Changing the origin means building new images. No other variable or secret is ne
 4. Job **image** runs once per image (api, dashboard):
    1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
    2. The dashboard is built once without pushing, and its bundle is checked: it must contain the approved origin and no production address.
-   3. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>`. No image is ever tagged `latest`.
+   3. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
 5. Job **verify** checks the published images:
    - it pulls both images back by digest;
    - each must have exactly one `linux/amd64` manifest;
    - its `org.opencontainers.image.revision` label must equal the commit;
    - the read-only `BUILD_COMMIT` file baked into it must equal the commit.
 
-   It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=` line to use.
+   It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=`, `WORKFOLIO_ENVIRONMENT=` and `WORKFOLIO_DATA_VOLUME=` lines to use.
 
 **Older images.** The tag `v0.1.0` (commit `bf238a9`, 2026-12-03) published images from an earlier version of this workflow. Its dashboard was built for the production API. **This stack refuses them**, because they carry no `BUILD_COMMIT` file. Do not use them for staging.
 
@@ -92,10 +99,14 @@ Both images come from one resolved SHA, so they always match. `compose.yaml` enf
 
 ## 5. GHCR authentication
 
-The packages `insight-workfolio-api` and `insight-workfolio-dashboard` are **private**. Choose one option (owner decision):
-- **Registry credential in Docker Manager** (recommended). Create a GitHub **classic** personal access token with **`read:packages` only** (GitHub Packages does not accept fine-grained tokens), from an account that can read the packages. Add it in hPanel → Docker Manager → registry credentials, with server `ghcr.io`. Hostinger does not document this screen, so confirm it exists. If it does not, use the next option.
-- **On the VPS** [changes state]: `echo "$TOKEN" | docker login ghcr.io -u <github-user> --password-stdin`. This stores the credential in `/root/.docker/config.json`.
-- **Make both packages public.** The images contain no secrets, and the dashboard's API origin is public anyway.
+The packages `insight-workfolio-api` and `insight-workfolio-dashboard` are **private, and stay private** (owner instruction, 2026-12-21). The VPS therefore needs a **dedicated, read-only GHCR token**. Requirements (owner decision OD-4; nothing in this repository creates or stores one):
+- A GitHub **classic** personal access token with **`read:packages` only**: no `repo`, no `write:packages`, no `delete:packages`. GitHub Packages does not accept fine-grained tokens.
+- It belongs to a **dedicated** account (a machine user, or a member with read access to these two packages only), not to an administrator. Then a leak exposes reading two images and nothing else.
+- It has an **expiry** (90 days or less), with a calendar reminder to rotate it. Rotation means a new token, then log in again, then revoke the old one.
+- It lives in **one place only**: the VPS registry credential. Never in this repository, a GitHub secret, an environment template, a chat or a log.
+- Where it goes, in order of preference:
+  - **Registry credential in Docker Manager**: hPanel → Docker Manager → registry credentials, server `ghcr.io`. Hostinger does not document this screen, so confirm it exists.
+  - **On the VPS** [changes state]: `docker login ghcr.io -u <machine-user> --password-stdin`, which reads the token from stdin, so it is not in the shell history. This stores it in `/root/.docker/config.json`. That file holds **one** credential per registry for every root-run Compose project, zoho-workflow included (D0 F-15). Read who uses `ghcr.io` there before replacing it [read-only]: `jq '.auths | keys' /root/.docker/config.json`.
 
 To check [read-only]: `docker manifest inspect ghcr.io/tffdigital/insight-workfolio-api:sha-<commit> > /dev/null && echo ok`.
 
@@ -103,7 +114,7 @@ To check [read-only]: `docker manifest inspect ghcr.io/tffdigital/insight-workfo
 
 | Field | Value |
 |---|---|
-| Project name | `insight-workfolio-staging`. Keep it forever: the commands below use it, and a new project with an existing name **replaces** that project. |
+| Project name | Staging: **`insight-workfolio`** (the deployed project). Production on Docker: `insight-workfolio-prod`. Keep it forever: the commands below use it, and a new project with an existing name **replaces** that project. A second project for the same environment cannot start (fixed container names), and `deploy/docker/predeploy-check.sh` refuses a project name that does not own the volume. |
 | Source | **Compose from URL** |
 | URL | `https://github.com/tffdigital/insight-workfolio/blob/<40-hex commit>/compose.yaml`. The verify job prints it. This is the form Hostinger's own GitHub Action sends. If hPanel refuses it, use `https://raw.githubusercontent.com/tffdigital/insight-workfolio/<40-hex commit>/compose.yaml`. |
 | Environment variables | §7 |
@@ -123,6 +134,8 @@ Hostinger documents neither its Compose version nor how it stores variables, so 
 
 Copy the block between the `8<` markers in **`docs/deployment/hostinger-environment-template.txt`** into the project's environment variables, then replace every `CHANGE_ME`. `CHANGE_ME` anywhere in a value, in any letter case, stops the deploy, and `migrate` names the variable. CI fails if the template, `compose.yaml` and the API's own settings (`apps/api/src/config/env.ts`) ever disagree.
 
+**Environment and volume.** `WORKFOLIO_ENVIRONMENT` (`staging` or `production`) and `WORKFOLIO_DATA_VOLUME` (staging: `insight-workfolio-data`) are required and have no default. They choose the dashboard image (`sha-<commit>-<environment>`), the container names and the data volume, and `migrate` checks the volume's marker against `WORKFOLIO_ENVIRONMENT` (§8). Set them once when the project is created and never change them.
+
 **The contract.** Only the variables listed here reach the containers: every setting the API supports, except those fixed or left out on purpose (below). A variable `compose.yaml` does not name is ignored.
 
 **Characters to avoid in values: `$`, `,`, `#`, quotes and spaces** (folder names may contain spaces). Nothing reports the damage, and Hostinger does not document how it stores the values:
@@ -138,7 +151,7 @@ No quoting is right for all three. The generated secrets (`base64url`, `base64`)
 After the first deploy, compare the stored length of each secret you pasted with the original [read-only, prints a number, never the value]:
 
 ```bash
-docker compose -p insight-workfolio-staging exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_SECRET" | wc -c'
+docker compose -p insight-workfolio exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_SECRET" | wc -c'
 ```
 
 | Variable | Class | Purpose / rule |
@@ -201,6 +214,8 @@ docker volume create insight-workfolio-data
 docker volume inspect insight-workfolio-data --format '{{.Mountpoint}}'   # [read-only] /var/lib/docker/volumes/insight-workfolio-data/_data
 ```
 
+Production on Docker uses its own volume, `insight-workfolio-prod-data`, created the same way only at cutover (§15).
+
 Until the volume exists, deploys fail with `external volume "insight-workfolio-data" not found`. Compose never creates or deletes an external volume, so `down -v` keeps it (CI checks this). Hostinger's API describes deleting a project as removing its "volumes", without mentioning external ones, so keep a backup off the VPS (§14) and do not delete the project.
 
 | Path in the volume (`/var/lib/workfolio/…`) | Contents | Lifecycle |
@@ -209,6 +224,16 @@ Until the volume exists, deploys fail with `external volume "insight-workfolio-d
 | `secrets/onedrive.json`, `secrets/google-drive.json` | Encrypted OAuth connection (refresh token) | Persistent. Recreate by reconnecting. |
 | `tmp/timelapses/` | Generated timelapse videos | Cache, expires after 24 h, regenerable |
 | `backups/` | Your manual backups (§14) | Copy off the VPS, then prune |
+| `ENVIRONMENT` | The volume's environment marker (`staging`), read-only | Written once. Never edit it. |
+
+**Environment marker.** `migrate` refuses to touch a volume whose `ENVIRONMENT` file names another environment. So a wrong `WORKFOLIO_DATA_VOLUME` can never point production's settings at staging's data, or the other way round. The rules:
+- **A new, empty volume** is marked by the first approved deploy (`new volume: marked as staging` in `migrate`'s log).
+- **A volume with a database but no marker** (staging's volume, created before the marker existed) is refused until it is marked **once** [changes state: adds one file]. Run this before the first deploy of a commit that has the marker:
+  ```bash
+  docker run --rm --network none -v insight-workfolio-data:/var/lib/workfolio \
+    --entrypoint /app/apps/api/docker/preflight.sh ghcr.io/tffdigital/insight-workfolio-api:sha-<new commit> adopt-volume staging
+  ```
+  It prints `MARKED this volume as staging`. It refuses to change a marker that already exists.
 
 Screenshots are stored in OneDrive or Graph, never on the VPS. The dashboard keeps no state, and its Next.js cache is in tmpfs. Nothing important is written to a container's own filesystem, which is read-only.
 
@@ -331,7 +356,7 @@ The exact sequence:
 4. **Remove `WORKFOLIO_MIGRATE_COMMIT`.** This is recommended but not required, because the approval works only for that commit.
 5. **Verify** [read-only]:
    ```bash
-   P=insight-workfolio-staging
+   P=insight-workfolio
    docker compose -p $P ps -a        # api and dashboard "healthy"; migrate "exited (0)"
    docker compose -p $P logs --no-log-prefix migrate
    curl -s http://127.0.0.1:4100/api/v1/health    # 200; "commit" = <sha>
@@ -358,21 +383,33 @@ The exact sequence:
 
 1. Merge to `main` and wait for CI to pass. Then, with approval, publish images for the new commit (§4).
 2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, run the `git diff` on `packages/database/src/migrations.ts` from §9. Going from a commit before PR #14 to a later one, it prints `0039_break_cause`.
-3. **No new migrations.** In Docker Manager:
+3. **Run the pre-check over SSH before every deploy** (required for production). `deploy/docker/predeploy-check.sh` runs the new image's own gate in a one-off container, with migration approval removed, while the current `api` keeps serving. It never stops, recreates or migrates anything. Put the project's variables, exactly as you will deploy them, in a root-only file outside any repository, and delete the file afterwards:
+   ```bash
+   umask 077; vi /root/predeploy.env           # the project's KEY=value lines, with the new WORKFOLIO_BUILD_COMMIT
+   curl -fsSLo /root/compose.yaml https://raw.githubusercontent.com/tffdigital/insight-workfolio/<new sha>/compose.yaml
+   bash predeploy-check.sh insight-workfolio /root/predeploy.env /root/compose.yaml; echo "exit $?"
+   shred -u /root/predeploy.env
+   ```
+   - Exit 0 (`PRE-CHECK PASSED`): deploy as in the next step.
+   - Exit 3: migrations are pending. Follow the "new migrations" steps below.
+   - Exit 1 (`DO NOT DEPLOY: …`): fix what it names. Nothing was changed, and staging is still up.
+
+   It pulls the images, so the deploy itself is shorter. It also refuses a wrong project name, a volume marked for another environment, and a dashboard image that was not published for this environment.
+4. **No new migrations.** In Docker Manager:
    - change the URL to the new commit;
    - change `WORKFOLIO_BUILD_COMMIT` to the new commit;
    - redeploy.
-4. **New migrations:**
+5. **New migrations:**
    1. Back up and verify (§14). This works whether or not `api` is running.
-   2. Make the same changes as in step 3, and also set `WORKFOLIO_MIGRATE_COMMIT=<new sha>`.
+   2. Make the same changes as in step 4, and also set `WORKFOLIO_MIGRATE_COMMIT=<new sha>`.
    3. Deploy, then check `migrate`'s log for `APPLIED …`.
    4. Remove `WORKFOLIO_MIGRATE_COMMIT`.
 
    If you forget the approval, the deploy stops at `migrate` and says so. `api` is then gone, but the backup in §14 does not need it: back up, then deploy with the approval.
-5. Verify as in §11, step 5. `health.commit` must be the new commit.
+6. Verify as in §11, step 5. `health.commit` must be the new commit.
 
 **Notes:**
-- **Any failed preflight takes staging down until the next good deploy.** This covers a forgotten approval, a bad variable and a leftover `CHANGE_ME`. By the time the new `migrate` fails, Compose has already removed the old `api` (measured; CI asserts it). Data is not affected. Fix the cause, or redeploy the previous commit. Plan for this before a production cutover (§15).
+- **Any failed preflight in a real deploy takes staging down until the next good deploy.** This covers a forgotten approval, a bad variable and a leftover `CHANGE_ME`. By the time the new `migrate` fails, Compose has already removed the old `api` (measured; CI asserts it). Data is not affected. Fix the cause, or redeploy the previous commit. **The pre-check (step 3) finds these refusals first, without stopping anything** (CI asserts that the live api survives a refused pre-check). That is why it is required for production (§15).
 - Docker Manager's *Update* action pulls the same tags again. With commit-pinned tags it changes nothing, so always deploy by changing the commit.
 - Never deploy two commits at once against the same volume: there is one API per database.
 
@@ -381,7 +418,7 @@ The exact sequence:
 All [read-only]:
 
 ```bash
-P=insight-workfolio-staging
+P=insight-workfolio
 docker compose -p $P ps -a                                   # state + health of each service
 docker compose -p $P logs --no-log-prefix migrate            # preflight / migration result
 docker compose -p $P logs --tail 200 -f api                  # API (JSON lines; no secret values)
@@ -397,6 +434,9 @@ docker volume inspect insight-workfolio-data
 | `migrate` exit 1, `REFUSED: WORKFOLIO_BUILD_COMMIT=… is not a full 40-hex commit` | Use the full lower-case SHA, not a branch, tag or short SHA. |
 | `REFUSED: the api image was built from 'X', not WORKFOLIO_BUILD_COMMIT=Y` | The tag holds a different build. Republish, and never retag by hand. |
 | `REFUSED: still the template placeholder CHANGE_ME: …` | Fill in the variables it names. |
+| `REFUSED: volume … belongs to environment 'X', not WORKFOLIO_ENVIRONMENT=Y` | `WORKFOLIO_DATA_VOLUME` names another environment's volume, or `WORKFOLIO_ENVIRONMENT` is wrong. Fix the variable. Never edit the marker. |
+| `REFUSED: volume … has a database but no environment marker` | Mark it once (§8), after checking it really is this environment's volume. |
+| `REFUSED: WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true is only for WORKFOLIO_ENVIRONMENT=production` | Remove the switch. It is for the production cutover only (§15). |
 | `Invalid environment configuration: <VAR>: …` | Fix the variable it names. |
 | `REFUSED: ONEDRIVE_ROOT_FOLDER=… is the production folder` | Use a staging folder name. |
 | `api` unhealthy | Read `docker compose logs api`, and the `State.Health` probes shown above. |
@@ -492,7 +532,7 @@ docker volume inspect "$V" > /dev/null && docker run --rm -i --network none -v "
 ```
 <!-- /ci -->
 
-The nightly systemd backup covers **production only**. A scheduled backup of this volume is a separate host change that needs approval.
+The nightly systemd backup covers **production only**. For the Docker volumes, `deploy/docker/volume-backup.sh` does the same steps on a schedule: an encrypted (gpg AES-256) backup that is checked and decrypted again before it is kept, plus `verify`, `restore` and retention (30 daily, 12 weekly, 6 monthly). Every database step runs in a one-off api container, and it refuses a volume whose marker names another environment. It runs from `deploy/systemd/workfolio-docker-backup@.timer` (instance = environment, 03:15 UTC) with the settings of `deploy/env/docker-backup.env.example`. **Installing the timer is a host change that needs approval.** No backup leaves the VPS until the owner chooses the off-server storage (OD-5).
 
 ### Restore
 
@@ -546,7 +586,9 @@ JS
 
 ## 15. Production cutover (future, separate approval)
 
-Not part of this change. Outline only, in a quiet window:
+Not part of this change. It needs separate written approval. Production on Docker is a **separate project** (`insight-workfolio-prod`) using the same `compose.yaml`, with `WORKFOLIO_ENVIRONMENT=production`, `WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data`, ports 4200 and 3200 and subnet `172.31.253.0/24` (template, "Production on Docker"). Its dashboard image is `sha-<commit>-production` (§4). The new volume is empty, so the first approved deploy marks it `production`. The pre-check (§12, step 3) is mandatory before every production deploy, and the backup timer (§14) runs with instance `production`.
+
+Outline only, in a quiet window:
 1. Back up the systemd database (`deploy/scripts/backup-db.sh`), then stop the systemd API. From then on there is one writer.
 2. Decrypt and unpack that backup to a plain `.db` file, copy it into the volume and restore it (§14). Copy the OneDrive token file into `secrets/` and use the same `ONEDRIVE_TOKEN_KEY`.
 3. Copy production's policy settings (§7, attendance and monitoring policy), so that overtime is calculated as before.
@@ -583,5 +625,7 @@ Never delete the project and run a prune before redeploying.
 | `dependency failed to start: container … api … is unhealthy` | The API started but its health check failed. See §13. |
 | `Bind for 127.0.0.1:4100 failed: port is already allocated` | Another process holds the port. Set `API_HOST_PORT` / `DASHBOARD_HOST_PORT` and change Caddy to match. |
 | `Pool overlaps with other one on this address space` | Another Docker network uses `172.31.252.0/24`. Set `DOCKER_NETWORK_SUBNET` / `DOCKER_NETWORK_GATEWAY`. |
-| `env_file … unknown field` / `depends_on condition` not supported | Docker Manager's Compose is older than 2.24. Ask Hostinger, or deploy over SSH with `docker compose -p insight-workfolio-staging -f compose.yaml up -d`, using the same file and variables. |
+| `env_file … unknown field` / `depends_on condition` not supported | Docker Manager's Compose is older than 2.24. Ask Hostinger, or deploy over SSH with `docker compose -p insight-workfolio -f compose.yaml up -d`, using the same file and variables. |
+| `Conflict. The container name "/insight-workfolio-staging-api" is already in use` | Another project already runs this environment. You are deploying under the wrong project name (§6). Do not remove the other container. |
+| `manifest unknown` for `…-dashboard:sha-<commit>-production` | The production dashboard was not published. Run docker-images.yml with `environment: production` (§4). |
 | Variables seem ignored | Check what Compose received [read-only]: run `docker compose -p $P exec api printenv JWT_SECRET \| wc -c` (it prints a length, never the value), then look at the project directory Docker Manager created on the VPS (Hostinger's API reference names `/docker/<project>/`). |

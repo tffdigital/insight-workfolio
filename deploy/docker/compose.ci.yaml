@@ -1,10 +1,9 @@
 # CI only (deploy/docker/ci-check.sh), on top of compose.yaml + compose.build.yaml. Never on the VPS.
-# - A throwaway volume (not external): the script creates it and down -v removes it.
+# - A throwaway volume (not external, named by WORKFOLIO_DATA_VOLUME in the script's .env): down -v removes it.
 # - The api gets a conflicting WORKFOLIO_BUILD_COMMIT (an override attempt: /health must still report the image's).
 # - proxy stands in for host Caddy: TLS with a throwaway CA, one https name per service, as on the VPS.
 volumes:
   workfolio-data:
-    name: insight-workfolio-ci-check
     external: false
 services:
   api:

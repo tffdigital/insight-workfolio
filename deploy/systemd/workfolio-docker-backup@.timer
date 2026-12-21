@@ -1,0 +1,12 @@
+# Nightly at 03:15 UTC, 45 minutes after production's workfolio-backup.timer (02:30), so the two never overlap.
+# A missed run (reboot) catches up.
+[Unit]
+Description=Nightly Insight Workfolio Docker volume backup (%i)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

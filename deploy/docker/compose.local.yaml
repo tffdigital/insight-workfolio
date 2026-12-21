@@ -18,5 +18,5 @@ services:
     environment: *dev-env
 volumes:
   workfolio-data:
-    name: ${WORKFOLIO_LOCAL_VOLUME:-insight-workfolio-local}
+    # Named by WORKFOLIO_DATA_VOLUME in local.env (insight-workfolio-local).
     external: false
