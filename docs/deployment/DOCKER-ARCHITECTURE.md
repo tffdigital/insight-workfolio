@@ -1,6 +1,6 @@
 # Docker architecture (Phase D1) and deployment reliability (Phase D2)
 
-**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It is uncommitted on branch `docs/docker-compose-d0`, and nothing is deployed. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
+**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It is committed on branch `docs/docker-compose-d0` (PR #21, `dd1b138` plus documentation corrections), GitHub CI is green, and it is **not merged and not deployed**. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
 
 ### Implementation notes (2026-12-21)
 
@@ -10,7 +10,10 @@
 | §2 marker written by the first migration | As proposed. Plus `preflight.sh adopt-volume <env>`, which marks an existing volume once and never changes a marker. | The staging volume predates the marker. Marking it is an explicit, approved step (tracker H-1). |
 | API-13 "one writer": optional lock in the API (I-9) | Fixed `container_name` per environment for `api` and `migrate`. A second project for the same environment fails at create time, before its migrate can run (CI-tested). `predeploy-check.sh` refuses a project name that does not own the volume. | No application change. I-9 (an in-process lock) still needs separate approval. |
 | §7 CPU limits only after a week of evidence | Provisional limits now: api 1.0, dashboard 0.5, migrate 0.5. | Requested in D2. The host is shared with production. Revisit with `docker stats` evidence (I-6). |
-| §8 retention 7 days in the volume | Encrypted backups on the host in `/var/backups/workfolio-docker/<env>`, retention 30 daily, 12 weekly, 6 monthly. Nothing is kept in the volume. | The owner's proposed retention. A backup inside the volume dies with the volume. |
+| §8 retention 7 days in the volume | Encrypted backups on the host in `/var/backups/workfolio-docker/<env>`, retention 30 daily, 12 weekly, 6 monthly (and always the newest). Nothing is kept in the volume. | The owner's proposed retention. A backup inside the volume dies with the volume. |
+| §8 method: the guide's blocks | `deploy/docker/volume-backup.sh` (encrypted only). The guide's plaintext blocks remain as CI fixtures and are not an operator procedure. It refuses an unmarked volume, so staging's first backup waits for OD-7. | No plaintext database copy on the host. |
+| §4 staging dashboard tag `sha-<c>` | `sha-<c>-staging` (see the first row) | |
+| §5 local subnet 172.31.249.0/24 | Local 172.31.248.0/24; CI 172.31.249.0/24 (and 172.31.247.0/24 for its second stack) | CI already used 249. |
 | §8 "same BACKUP_UPLOAD_CMD hook" | The hook exists, is **off**, and is documented as not approved (OD-5). | No upload until the owner decides. |
 | F-13 SSH pre-check (runbook §6.2) | `deploy/docker/predeploy-check.sh`, CI-tested against a live stack | Replaces a hand-typed command that depended on Docker Manager's unknown env storage. |
 | I-8 digest pinning | Not done (optional). | `BUILD_COMMIT` already proves the commit. compose.yaml has 851 bytes of headroom. |
@@ -88,7 +91,7 @@ Option A, concretely:
 | Image | Per environment? | Tag |
 |---|---|---|
 | api | **No.** All config is read at run time. | `sha-<commit>` (unchanged) |
-| dashboard | **Yes.** `NEXT_PUBLIC_API_URL` is baked in. | staging: `sha-<commit>` (unchanged, backward compatible). production: **`sha-<commit>-production`** |
+| dashboard | **Yes.** `NEXT_PUBLIC_API_URL` is baked in. | Implemented: **`sha-<commit>-<environment>`** for every environment (`-staging`, `-production`). Proposed originally: staging unchanged `sha-<commit>`. Images of `bee6046` and older keep `sha-<commit>`. |
 
 The change is in `docker-images.yml`:
 - add an `environment` input (`staging` by default, or `production`);
@@ -102,7 +105,7 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 
 ### 5. Networking
 
-- Each environment gets its own bridge network: staging 172.31.252.0/24 (in use), production 172.31.253.0/24 (proposed), local 172.31.249.0/24 (proposed, F-18). Read zoho-workflow's and n8n's subnets first (runbook R-0).
+- Each environment gets its own bridge network: staging 172.31.252.0/24 (compose default), production 172.31.253.0/24 (proposed), local 172.31.248.0/24 (implemented, F-18), CI 172.31.249.0/24 and 172.31.247.0/24. Read zoho-workflow's and n8n's subnets first (runbook R-0).
 - `TRUST_PROXY` = that network's gateway only. The API trusts `X-Forwarded-For` only from Caddy's path.
 - Ports bind to **127.0.0.1 only**. Staging uses 4100 and 3100. Production on Docker uses 4200 and 3200 (proposed) while systemd still holds 4000 and 3000, so cutover is a Caddy switch and not a port race.
 - The dashboard talks to the API only through the browser, at the public origin. Neither service needs the other's hostname.
@@ -131,7 +134,7 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 | Schedule | `workfolio-docker-backup.timer`, nightly, offset from production's backup timer. One instance per volume (`@insight-workfolio-data`). |
 | Encryption | gpg symmetric with a passphrase file owned by root, stored **outside** the volume. Same pattern as production's `BACKUP_GPG_PASSPHRASE_FILE`. |
 | Off-VPS | The same `BACKUP_UPLOAD_CMD` hook as production. The destination must **not** be production's OneDrive account (F-07). |
-| Retention | In the volume: 7 days. Off-VPS: owner decision (OD-5). |
+| Retention | Proposed: in the volume, 7 days. **Implemented:** on the host, outside the volume, 30 daily / 12 weekly / 6 monthly. Off-VPS: owner decision (OD-5). |
 | Restore | Unchanged: the guide's §14 steps 1–5 (stop the volume's users, restore through a one-off container, then deploy). |
 
 ### 9. Monitoring

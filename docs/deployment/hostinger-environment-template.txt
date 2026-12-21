@@ -6,6 +6,9 @@ Guide: docs/deployment-hostinger-docker.md, section 7. PLACEHOLDERS ONLY: never 
 How to use
 - Copy the lines between the two "8<" markers into the project's "Environment variables" box, one KEY=value
   per line, then replace every CHANGE_ME. CHANGE_ME anywhere in a value stops the deploy (migrate names the variable).
+- SAVING THE VARIABLES DEPLOYS THE PROJECT. There is no "save now, deploy later". Prepare the complete set, run the
+  mandatory pre-check against exactly that set (guide, section 12, step 3), then change the URL, the variables and
+  the commit together in one approved save.
 - Leave out a line rather than leaving its value empty. Empty values are refused or ignored.
 - Hostinger accepts at most 8192 characters for all variables together.
 - No value may contain $ , # ' " or a space (GRAPH_FOLDER and ONEDRIVE_ROOT_FOLDER may contain spaces). Compose or
@@ -41,8 +44,9 @@ ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging
 Add only when needed (one line each; the value shown is the default that applies when the line is absent)
 - Migration approval, for ONE deploy, after a backup (guide, sections 11 and 12):
     WORKFOLIO_MIGRATE_COMMIT=<the same 40-hex commit as WORKFOLIO_BUILD_COMMIT>
-  Remove it after that deploy. It applies migrations only for that commit, so a forgotten line can never migrate
-  a later deploy.
+  Removing it afterwards is MANDATORY: pre-check the set without it, then remove it in an approved follow-up
+  save, which redeploys the same commit (migrate must print pending: 0). It applies migrations only for that
+  commit, but a stale approval line is never left in place.
 - Ports and network (change only on a clash):
     API_HOST_PORT=4100
     DASHBOARD_HOST_PORT=3100

@@ -1,6 +1,6 @@
 # Docker environment matrix (Phase D4)
 
-Date: 2026-12-21. Baseline: `main` at `bee6046`. **Updated after the D1–D4 repository implementation (same day, uncommitted):** rows marked *(repo: done)* are implemented and tested in the repository, but not yet deployed.
+Date: 2026-12-21. Baseline: `main` at `bee6046`. **Updated after the D1–D4 repository implementation** (PR #21, branch `docs/docker-compose-d0`, commit `dd1b138` plus the documentation corrections; GitHub CI green; not merged): rows marked *(repo: done)* are implemented and CI-tested in the repository, but not merged or deployed.
 
 Each column is a separate trust domain. **No database, volume, credential, OAuth token, JWT secret, encryption key, OneDrive account or Entra app is shared between columns.**
 
@@ -18,18 +18,18 @@ Status labels:
 | Compose files | `compose.yaml` + `deploy/docker/compose.build.yaml` + `compose.local.yaml` | `compose.yaml` only (commit-pinned URL) | the **same** `compose.yaml` (repo: done) | none (`deploy/systemd/*.service`) |
 | Compose project | `workfolio-local` | **`insight-workfolio`** (the guide now says so too; repo: done) | `insight-workfolio-prod` (OD-2 recommendation) | n/a |
 | Images | Built locally, named `ghcr.io/…:sha-<HEAD>`, `…dashboard:sha-<HEAD>-local` (never pushed) | GHCR `api:sha-<c>`, `dashboard:sha-<c>-staging` (repo: done; `bee6046` and earlier were published as `dashboard:sha-<c>`) | GHCR `api:sha-<c>`, `dashboard:sha-<c>-production` (repo: done) | Built on the VPS by `deploy.sh` |
-| Env source | `deploy/docker/local.env` (placeholders, committed) | Hostinger project variables (paste block from `docs/deployment/hostinger-environment-template.txt`) | Hostinger project variables, separate project | `/etc/workfolio/api.env`, `dashboard.env` (root-only) |
+| Env source | `deploy/docker/local.env` (placeholders, committed) | Hostinger project variables (paste block from `docs/deployment/hostinger-environment-template.txt`). **Saving them deploys.** | Hostinger project variables, separate project | `/etc/workfolio/api.env`, `dashboard.env` (root-only) |
 | `NODE_ENV` | development | production | production | production |
 | `WORKFOLIO_ENVIRONMENT` (required, no default; repo: done) | `local` | `staging` | `production` | n/a |
 | `WORKFOLIO_DATA_VOLUME` (required, no default; repo: done) | `insight-workfolio-local` (not external, disposable) | **`insight-workfolio-data`** (external, preserve) | `insight-workfolio-prod-data` (external, created at cutover) | Host directory `/var/lib/workfolio` |
-| Volume marker `/var/lib/workfolio/ENVIRONMENT` (repo: done) | written on first start | **must be written once** (`adopt-volume staging`) before the first deploy of the new commit | written by the first approved deploy | n/a |
+| Volume marker `/var/lib/workfolio/ENVIRONMENT` (repo: done) | written on first start | **must be written once** (`adopt-volume staging`, with the **published** image of the new commit) after the encrypted baseline backup and before the pre-check (runbook §6.0) | written by the first approved deploy | n/a |
 | Fixed container names (repo: done) | `insight-workfolio-local-api` / `-migrate` | `insight-workfolio-staging-api` / `-migrate` | `insight-workfolio-production-api` / `-migrate` | n/a |
 | DB file (inside the container) | `/var/lib/workfolio/db/workfolio.db` | same path, **inside the volume** | same path, inside its own volume | — |
 | DB file (on the host) | Docker VM | `/var/lib/docker/volumes/insight-workfolio-data/_data/db/workfolio.db` | `/var/lib/docker/volumes/insight-workfolio-prod-data/_data/db/workfolio.db` | **`/var/lib/workfolio/db/workfolio.db`** |
-| Migrations | Automatic on every start (`compose.local.yaml`) | Only with `WORKFOLIO_MIGRATE_COMMIT=<c>`, once, after a backup. Pre-check `deploy/docker/predeploy-check.sh` recommended. | Same as staging; the pre-check is **mandatory** | `deploy.sh <ref> --migrate` |
+| Migrations | Automatic on every start (`compose.local.yaml`) | Only with `WORKFOLIO_MIGRATE_COMMIT=<c>`, once, after an encrypted backup. Pre-check `deploy/docker/predeploy-check.sh` **mandatory before every deploy**. A follow-up deploy without `WORKFOLIO_MIGRATE_COMMIT` is **mandatory** after a migration. | Same as staging | `deploy.sh <ref> --migrate` |
 | API port (loopback) | 4200 | 4100 | 4200 (proposed) | 4000 |
 | Dashboard port (loopback) | 3200 | 3100 | 3200 (proposed) | 3000 |
-| Docker subnet | **172.31.248.0/24** (repo: done, F-18; CI uses 249, the quarantined Blue/Green files 250/251) | 172.31.252.0/24 | 172.31.253.0/24 (template; check for clashes first, runbook R-0) | n/a |
+| Docker subnet | **172.31.248.0/24** (repo: done, F-18). CI: 172.31.249.0/24, plus 172.31.247.0/24 for its second, temporary stack. Quarantined Blue/Green files: 250 and 251. | 172.31.252.0/24 (compose default; the live staging network is unverified until R-0) | 172.31.253.0/24 (template; check for clashes first, runbook R-0) | n/a |
 | CPU limits (repo: done, provisional) | as staging | api 1.0, dashboard 0.5, migrate 0.5 | same; revisit with `docker stats` evidence (I-6) | none |
 | Public API origin | `http://localhost:4200` | `https://workfolio.tffdigital.tech` (DNS set up, **no Caddy site yet**) | Owner decision (OD-3) | `https://189.72.144.117` (IP) |
 | Public dashboard origin | `http://localhost:3200` | `https://workfolio-app.tffdigital.tech` | Owner decision (OD-3) | `https://189.72.144.117` |
@@ -41,7 +41,7 @@ Status labels:
 | `ONEDRIVE_TOKEN_KEY` | n/a | Staging only. **Rotate (F-06).** | Production's value. It must match the token file copied at cutover. | api.env |
 | Mail | none | `none` (default) | As production | As configured |
 | TLS | none (http on localhost) | Host Caddy, Let's Encrypt (pending, F-08) | Host Caddy | Host Caddy, IP certificate |
-| Backups | none | Manual today (F-10). `volume-backup.sh` + `workfolio-docker-backup@staging.timer` (repo: done; **install needs approval**): gpg AES-256, 30 daily / 12 weekly / 6 monthly, in `/var/backups/workfolio-docker/staging` | `workfolio-docker-backup@production.timer`, installed **before** cutover | `workfolio-backup.timer` |
+| Backups | none | **None today** (F-10). Only `volume-backup.sh` (encrypted) is allowed; it refuses the unmarked staging volume until OD-7 is resolved. Timer `workfolio-docker-backup@staging.timer` (repo: done; **install needs approval**): gpg AES-256, 30 daily / 12 weekly / 6 monthly, in `/var/backups/workfolio-docker/staging`, never in the volume | `workfolio-docker-backup@production.timer`, installed **before** cutover | `workfolio-backup.timer` |
 | Backup destination off the VPS | n/a | **None until OD-5.** Never production's OneDrive | Owner decision (OD-5) | Production's existing target |
 | GHCR pull credential | none (local build) | root's `docker login` today (shared with zoho-workflow, F-15). Requirement documented (guide §5): a dedicated classic PAT, `read:packages` only, with an expiry | The same dedicated token (OD-4). Packages stay private | n/a |
 | Monitoring | none | Proposed: add to the monitor (I-10) | Monitor plus TLS expiry | `workfolio-monitor.timer` |

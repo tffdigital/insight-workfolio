@@ -1,5 +1,7 @@
 # Docker Compose audit (Phase D0, read-only)
 
+> **Historical record.** This is the D0 audit as written on 2026-12-21, before the D1–D4 implementation. Its findings, score and "nothing changed yet" statements describe `bee6046` and are kept unchanged as evidence. For the current status of each finding, see [`DOCKER-IMPLEMENTATION-TRACKER.md`](DOCKER-IMPLEMENTATION-TRACKER.md).
+
 - **Date:** 2026-12-21
 - **Target:** `main` at `bee6046069e7e26418a7c0f54d4d6ed6b018e463`. Staging runs this commit (`sha-bee6046…`).
 - **Method:**
