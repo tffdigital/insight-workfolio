@@ -8,6 +8,8 @@ Date: 2026-12-21. These commands match branch `docs/docker-compose-d0` (PR #21, 
 - Backups use only the encrypted `deploy/docker/volume-backup.sh` (§7). The guide's plaintext blocks are CI fixtures, not an operator procedure.
 - Saving a Docker Manager project's variables or URL **is** a deploy (§0).
 
+**Updated 2026-12-22 (D4 completion, tracker I-14 to I-17):** S1 also reads the volume's driver, options and mountpoint; the `bootstrap-backup` checks and refusal meanings (§6.0 S3); the interrupted-restore warning (§7); the corrected undo of a restore (§8).
+
 The detailed reference is still `docs/deployment-hostinger-docker.md` (the "guide"). This runbook:
 - corrects its project name (F-01);
 - adds the host inventory (R-0) and the pre-check before an update (§6.2);
@@ -54,25 +56,30 @@ systemctl is-enabled docker; systemctl is-active docker  # reboot survival (D2)
 ls -la /docker/                                          # Docker Manager project dirs: expect insight-workfolio, zoho-workflow
 docker compose ls                                        # projects and their config files
 docker volume inspect $V --format '{{.Name}} {{.Labels}} {{.CreatedAt}}'   # labels must stay map[] (not compose-owned)
+docker volume inspect $V --format '{{.Driver}} {{.Scope}} {{json .Options}} {{.Mountpoint}}'   # local local null (or {}) <Docker root>/volumes/insight-workfolio-data/_data
+docker info --format '{{.DockerRootDir}}'                # the Docker root in the line above (default /var/lib/docker)
 docker network ls --format '{{.Name}}' | xargs -n1 docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'  # subnet clashes
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'                   # RAM evidence for I-6
 free -m; df -h / /var/lib/docker
 ss -ltnp | grep -E ':(3000|3100|3200|4000|4100|4200)\b'
 docker image ls ghcr.io/tffdigital/insight-workfolio-api --format '{{.Tag}} {{.CreatedSince}}'      # rollback candidates on disk
 systemctl list-timers --all | grep -E 'workfolio|backup'                                           # which timers really exist (unverified so far)
-command -v gpg gzip sha256sum flock jq                                                             # volume-backup.sh and predeploy-check.sh need all five
+command -v gpg gzip sha256sum flock jq realpath                                                    # volume-backup.sh and predeploy-check.sh need all six
 ```
 
-**Positive identification of the staging volume** [RO]. All five must hold before any step of §6.0 changes anything. If one differs, stop.
+**Positive identification of the staging volume** [RO]. All six must hold before any step of §6.0 changes anything. If one differs, stop.
 
 ```bash
 A=$(docker ps -q --filter "volume=$V" --filter label=com.docker.compose.service=api)                # the running staging api
 docker ps -a --filter "volume=$V" --format '{{.Names}} {{.Label "com.docker.compose.project"}}'    # 1. only project insight-workfolio uses $V
-docker inspect -f '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{"\n"}}{{end}}' $A                # 2. $V -> /var/lib/workfolio; no host path
+docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Source}} -> {{.Destination}}{{"\n"}}{{end}}' $A   # 2. volume $V -> /var/lib/workfolio; no "bind" line
 docker inspect -f '{{.Config.Image}}' $A                                                            # 3. api:sha-<C>: the backup image (§6.0 S2)
 curl -s http://127.0.0.1:4100/api/v1/health                                                         # 4. .commit = $C (the commit in 3)
 docker run --rm --network none -v $V:/v:ro --entrypoint ls "$(docker inspect -f '{{.Config.Image}}' $A)" -l /v /v/db   # 5. db/workfolio.db present; ENVIRONMENT absent
+docker volume inspect -f '{{.Driver}} {{.Scope}} {{json .Options}} {{.Mountpoint}}' $V               # 6. local, local, null or {}, <Docker root>/volumes/$V/_data
 ```
+
+Check 6 matters because a volume's name proves nothing: the `local` driver can put a named volume on any host folder, production's included. `docker volume create insight-workfolio-data`, as documented, gives a plain volume that passes. The live volume has **not** been inspected yet. If its options are not `null` or `{}`, stop: S3 will refuse it.
 
 ---
 
@@ -164,7 +171,7 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 
 | Step | What | Tag | Passes when |
 |---|---|---|---|
-| **S1** | Host inventory (R-0), including the **positive identification of the staging volume** | [RO] | All five identification checks hold. Output pasted into the tracker. |
+| **S1** | Host inventory (R-0), including the **positive identification of the staging volume** | [RO] | All six identification checks hold. Output pasted into the tracker. |
 | **S2** | Backup prerequisites and the approved backup image (below) | [RO], then [STATE] for the install | Every prerequisite is met, and the backup image is the one the running staging api uses (R-0 check 3). |
 | **S3** | Encrypted **pre-adoption** baseline with `bootstrap-backup`, then verify it (below, and §7b) | [STATE: one encrypted file + manifest on the host; the volume is not changed] | `BACKUP OK …staging-bootstrap-<ts>.db.gz.gpg`, `PRE-ADOPTION BASELINE`, then `VERIFIED …` with the expected last migration and user count. sha256 recorded in the tracker. Needs PR #21 merged (OD-7 is resolved in it). |
 | **S4** | Publish the images of `<NEW>` for staging (§1), with separate approval | [STATE, GitHub] | The verify job is green. `api:sha-<NEW>` and `dashboard:sha-<NEW>-staging` exist. |
@@ -175,8 +182,8 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 
 **S2: backup prerequisites** [RO, unless marked]:
 - PR #21 is merged. `volume-backup.sh` and `predeploy-check.sh` are copied from `<NEW>` (`raw.githubusercontent.com/tffdigital/insight-workfolio/<NEW>/deploy/docker/…`). Installing `volume-backup.sh` as root 0755 is [STATE].
-- `gpg`, `gzip`, `sha256sum`, `flock` and `jq` exist on the host (R-0). Installing a missing package is [STATE] and needs approval. **Unverified.**
-- The gpg passphrase file `/etc/workfolio/docker-backup-staging.pass` (root 0600, outside the volume, never production's) and its copy in the owner's password manager. Creating it is [STATE], and the owner does it. Without the copy, no backup can be read.
+- `gpg`, `gzip`, `sha256sum`, `flock`, `jq` and GNU `realpath` (coreutils; `bootstrap-backup` needs it) exist on the host (R-0). Installing a missing package is [STATE] and needs approval. **Unverified.**
+- The gpg passphrase file `/etc/workfolio/docker-backup-staging.pass` (root 0600, outside the volume, never production's) and its copy in the owner's password manager. Creating it is [STATE], and the owner does it. Without the copy, no backup can be read. The passphrase is the file's **first line**, so the file must not start with a blank line (gpg then refuses, and no backup is made).
 - `/var/backups/workfolio-docker/staging/` has room for one backup (`df -h /var/backups`).
 - **Approved backup image:** the image of the running staging api, `ghcr.io/tffdigital/insight-workfolio-api:sha-<C>` (R-0 check 3; staging today: `bee6046…`). It is already on the host, so S3 needs nothing published. `bootstrap-backup` takes it from the running api itself and refuses any other `BACKUP_IMAGE`. After S5 the normal `backup` needs `BACKUP_IMAGE=$IMG` until the container `insight-workfolio-staging-api` exists (S7).
 - **Off-VPS copy: not available.** The target is owner decision OD-5. Until then the baseline exists only on the VPS. That risk is accepted or rejected by the owner at S3. Do not copy it anywhere ad hoc.
@@ -186,9 +193,11 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 What `bootstrap-backup` checks before it reads anything. It trusts Docker, not only the settings, and refuses unless all hold:
 - `WORKFOLIO_ENVIRONMENT=staging`, and the opt-in `WORKFOLIO_BOOTSTRAP_VOLUME` repeats `WORKFOLIO_DATA_VOLUME`. The timer never runs this mode, and the opt-in variable is never put in the timer's settings file.
 - Neither the volume, nor the Compose project using it, nor its container is named like production (`prod`). The volume exists and has no labels (staging's was made by hand, R-0).
-- **Exactly one running container** uses the volume. It is the `api` service of the **one** Compose project that uses the volume (stopped containers included). It mounts the volume at `/var/lib/workfolio`, with no bind mount of the host's `/var/lib/workfolio` (production) or a folder in it, at any container path. Mount information that cannot be read safely is refused (K-3).
+- **Exactly one running container** uses the volume. It is the `api` service of the **one** Compose project that uses the volume (stopped containers included). It mounts the volume at `/var/lib/workfolio`.
+- **No bind mount exposes production** (K-4). The host path of every bind mount of that api, at any container path, must not be the host's `/var/lib/workfolio`, contain it (`/`, `/var`, `/var/lib`) or be inside it. The path is compared as written and with symlinks resolved, and the same folder mounted under another name is recognised. Names that only look alike (`/var/lib/workfolio-other`) are accepted. Mount information that cannot be read safely (K-3) and mount types other than `volume`, `bind` and `tmpfs` are refused.
+- **Every volume of that api is plain Docker storage** (K-5): driver `local`, no driver options, scope `local`, stored in `<Docker root>/volumes/<name>/_data`.
 - It runs `ghcr.io/tffdigital/insight-workfolio-api:sha-<40 hex>`, and that image's baked `BUILD_COMMIT` is the same commit. The backup runs with exactly that image.
-- That api's own settings are not production's: `WORKFOLIO_ENVIRONMENT` unset or `staging`, no `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`, not production's OneDrive or Graph folder. Only these five names are read; no other value is stored or printed.
+- That api's own settings are not production's: `WORKFOLIO_ENVIRONMENT` unset or `staging`, no `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`, not production's OneDrive or Graph folder. Only these five names are read; no other value is stored or printed. If the settings cannot be read, it refuses.
 - The volume has `db/workfolio.db` with applied migrations and **no** marker (a marked volume: use `backup`), and no baseline exists yet in the backup folder. It is taken once.
 
 It makes the same consistent copy as `backup` (`VACUUM INTO`, which reads through the WAL while the api runs and writes only the container's `/tmp`). Then it checks the copy (`integrity_check`, `foreign_key_check`), encrypts it (gpg AES-256, mandatory) and decrypts it again to compare the sha256. The files are 0600 in a 0700 folder. No plaintext is kept: the work folder is removed on exit, and on the next run if a run was killed. Afterwards it checks that the volume still has no marker. The manifest records the pre-adoption state: `mode=bootstrap pre_adoption=true marker=none container=<name> project=<project> image_commit=<C>`, next to the usual sha256, environment, volume, last migration, user count and image. Retention never deletes a `staging-bootstrap-*` file. There is no off-server copy (OD-5).
@@ -206,7 +215,17 @@ workfolio-volume-backup verify /var/backups/workfolio-docker/staging/staging-boo
 cat /var/backups/workfolio-docker/staging/staging-bootstrap-<ts>.db.gz.gpg.manifest                     # [RO] paste into the tracker
 ```
 
-If it refuses, stop and paste its `FAILED:` line into the tracker. Do not work around a refusal. Recovery from this baseline is §7b.
+If it refuses, stop and paste its `FAILED:` line into the tracker. Do not work around a refusal. Recovery from this baseline is §7b. A refusal by the checks below happens before the backup folder is opened and changes nothing:
+
+| `FAILED:` line | Meaning | Look at [RO] |
+|---|---|---|
+| `… bind-mounts the host's <path>, which exposes /var/lib/workfolio (production's database)` | The api mounts a host folder that is, contains or is inside production's | R-0 check 2 |
+| `volume <name> uses driver '<driver>', not a plain local volume` | Its data is not in Docker's local storage | R-0 check 6 |
+| `volume <name> has driver options (it may be backed by a host path), not a plain local volume` | It was created with `-o …`. The data may be in a host folder. | R-0 check 6 (`Options`) |
+| `volume <name> is stored at <path>, not in Docker's own volume folder` | The mountpoint is not `<Docker root>/volumes/<name>/_data`, or that `volumes` folder is a symlink | R-0 check 6, `docker info`, `ls -ld <Docker root>/volumes` |
+| `volume <name> has metadata that cannot be read safely` | `docker volume inspect` or `docker info` failed, or gave an unexpected answer | Run both by hand |
+| `… has mount information that cannot be read safely`, `cannot read the mounts of …` | A path holds `\|` or a newline, the mount type is unknown, or `docker inspect` failed | R-0 check 2 |
+| `cannot read the settings of …` | `docker inspect` failed. Production's settings could not be ruled out. | Do not print `.Config.Env` (§0). Check that the container still runs. |
 
 **S5: adopt the volume** [STATE: adds one read-only file]. Only with the image published at S4. `bee6046` and older images do not contain `adopt-volume`:
 
@@ -268,7 +287,9 @@ shred -u /root/predeploy.env
 
 ## 7. Backup and restore (encrypted only)
 
-The only operator procedure is `deploy/docker/volume-backup.sh`. Every backup is gpg-encrypted (AES-256), checked, and decrypted again before it is kept. Every database step runs in a one-off api container without network. Its `backup`, `verify` and `restore` modes refuse a volume whose `ENVIRONMENT` marker differs from `WORKFOLIO_ENVIRONMENT`, **including an unmarked volume**. The only exception is the one-time `bootstrap-backup` of staging before adoption (§6.0 S3). CI tests backup while the api runs, the gpg round trip, a damaged file (one byte XOR-flipped: always different, always refused, original unchanged), a wrong environment, a restore while running, a restore with the stack stopped, retention, and every `bootstrap-backup` refusal and its recovery (§7b).
+The only operator procedure is `deploy/docker/volume-backup.sh`. Every backup is gpg-encrypted (AES-256), checked, and decrypted again before it is kept. Every database step runs in a one-off api container without network. Its `backup` and `restore` modes refuse a volume whose `ENVIRONMENT` marker differs from `WORKFOLIO_ENVIRONMENT`, **including an unmarked volume**. The only exception is the one-time `bootstrap-backup` of staging before adoption (§6.0 S3). CI tests backup while the api runs, the gpg round trip, a damaged file (one byte XOR-flipped: always different, always refused, original unchanged), a wrong environment, a restore while running, a restore with the stack stopped, a restore of a damaged or incomplete copy (the volume stays unchanged), retention, a malformed retention setting, a backup killed halfway, a backup during concurrent writes, and the `bootstrap-backup` refusals and recovery (§7b).
+
+**Where plaintext exists.** The helper containers have no Docker log (`--log-driver none`), because the database passes through their output. On the host, a plaintext copy exists only during a run, in a 0700 `.work-*` folder under the backup folder. After a SIGKILL or power loss it stays there until the next run removes it. In the volume, a restore writes one 0600 file, `db/workfolio.db.restoring`, which becomes the database. It is removed on any failure except a SIGKILL or power loss; the next restore then removes it. The replaced database in `backups/pre-restore-<ts>/` is plaintext too.
 
 **Not an operator procedure.** The guide's §14 blocks (`ci:backup`, `ci:copy-out` and the rest) write an **unencrypted** database into the volume or the current directory. They remain in the guide because CI runs them as test fixtures. Do not run them on the VPS.
 
@@ -287,10 +308,16 @@ export BACKUP_IMAGE=$IMG     # needed until the container insight-workfolio-stag
 | Off the VPS | **Not available until OD-5.** `BACKUP_UPLOAD_CMD` stays unset. Do not copy backups anywhere ad hoc. | — |
 | Restore, step 1 | Verify the file (above). Note its last migration. | [RO] |
 | Restore, step 2 | `docker ps -q --filter "volume=$V" \| xargs -r docker stop`. Then `docker ps --filter "volume=$V"` must list nothing. | [STATE, staging down] |
-| Restore, step 3 | `workfolio-volume-backup restore <file>`. The old DB moves to `backups/pre-restore-<ts>/` inside the volume. | [STATE] |
-| Restore, step 4 | Deploy in Docker Manager (same commit, or with migration approval, or the previous commit). Pre-check first (§6.2). | [STATE] |
+| Restore, step 3 | `workfolio-volume-backup restore <file>`. It must print `RESTORED into staging`. The old DB moves to `backups/pre-restore-<ts>/` inside the volume. **No `RESTORED` line: do not deploy; read the warning below.** | [STATE] |
+| Restore, step 4 | Only after `RESTORED`: deploy in Docker Manager (same commit, or with migration approval, or the previous commit). Pre-check first (§6.2). | [STATE] |
 
 Back up by hand before every migration and every restore, also once the timer below is installed.
+
+> **Warning: an interrupted restore.** Restore moves the old database aside and then puts the new one in place. If it is killed between the two (SIGKILL, power loss, Docker stopped), the volume keeps its marker but has **no database**.
+> - **Run `restore <file>` again, before any deploy.** It works on a volume without a database.
+> - **Never set `WORKFOLIO_MIGRATE_COMMIT` in this state.** `migrate` would create a new, empty database and staging would start on it. Without the approval, the deploy and the pre-check stop with exit 3. Here exit 3 does **not** mean "approve the migration".
+> - The old data is not lost: it is in `backups/pre-restore-<ts>/` in the volume.
+> - To check [RO]: `docker run --rm --network none -v $V:/v:ro --entrypoint ls $IMG -l /v/db` must list `workfolio.db`.
 
 ## 7b. Recovery from the pre-adoption baseline (`staging-bootstrap-*`)
 
@@ -311,10 +338,12 @@ Installing the timer is a host change that needs approval. It runs `backup` for 
 |---|---|---|
 | Install the script | `install -m 0755 -o root -g root volume-backup.sh /usr/local/sbin/workfolio-volume-backup` (from the deployed commit). Already done if S2 of §6.0 ran. | [STATE] |
 | Passphrase | `(umask 077; openssl rand -base64 48 > /etc/workfolio/docker-backup-staging.pass)`, then the owner stores a copy in the password manager. Already done if S2 ran. | [STATE] |
-| Settings | `deploy/env/docker-backup.env.example` → `/etc/workfolio/docker-backup-staging.env` (root 0600) | [STATE] |
+| Settings | `deploy/env/docker-backup.env.example` → `/etc/workfolio/docker-backup-staging.env` (root 0600). Whole numbers only for `BACKUP_KEEP_*`, with no comment on the same line (`30d` or `30 # days` makes every backup refuse). No `WORKFOLIO_ENVIRONMENT` line: it would override the unit's instance name. | [STATE] |
 | Units | `deploy/systemd/workfolio-docker-backup@.service` and `.timer` → `/etc/systemd/system/`, then `systemctl daemon-reload` | [STATE] |
 | First run, by hand | `systemctl start workfolio-docker-backup@staging.service; journalctl -u workfolio-docker-backup@staging -n 20` must show `BACKUP OK` | [STATE] |
 | Enable | `systemctl enable --now workfolio-docker-backup@staging.timer` (03:15 UTC; production's systemd backup timer is documented at 02:30, unverified on the host) | [STATE] |
+
+**A failed nightly backup alerts nobody yet.** The unit has no `OnFailure`, and the monitor does not watch it (tracker K-12, H-3/I-10). Until then, check `systemctl status workfolio-docker-backup@staging.service` and the newest file's date by hand [RO].
 
 **Retention** (one rule, everywhere): every backup of the last 30 days, the oldest of each of the last 12 weeks, the oldest of each of the last 6 months, and always the newest one. Backups live only in `/var/backups/workfolio-docker/<environment>/` (root 0700), never in the volume. Each has a `.manifest` with its sha256, environment, volume, last migration, user count and image.
 
@@ -324,7 +353,20 @@ Installing the timer is a host change that needs approval. It runs `backup` for 
 |---|---|
 | Bad deploy, no migration applied | Pre-check the previous commit (§6.2), then Docker Manager, in one save: the URL and `WORKFOLIO_BUILD_COMMIT` of the previous commit, then Deploy. First confirm the old tag still exists: `docker manifest inspect ghcr.io/tffdigital/insight-workfolio-api:sha-<OLD> >/dev/null && echo ok` [RO]. |
 | Bad deploy after a migration | (1) Restore the encrypted backup taken before the migration (§7, restore steps 1–3). (2) Pre-check, then deploy the previous commit, **without** `WORKFOLIO_MIGRATE_COMMIT`. Do not start the api in between. |
-| Undo a restore | Stop the volume's users (§7, restore step 2), move the three files back from `backups/pre-restore-<ts>/` with a one-off container, then deploy. |
+| Undo a restore | Stop the volume's users (§7, restore step 2), then run the block below, then deploy (pre-check first). |
+
+**Undo a restore: the move** [STATE]. Only with every user of the volume stopped. It first moves the current database **and** its `-wal` and `-shm` files away together, then moves the old three back. A `-wal` left behind from the other database can damage the one moved in. This block is **not CI-tested** on a volume; rehearse it on a scratch volume first.
+
+```bash
+docker run --rm --network none -v $V:/var/lib/workfolio -e R=pre-restore-<ts> --entrypoint /bin/sh $IMG -c '
+  set -eu; cd /var/lib/workfolio; [ -f "backups/$R/workfolio.db" ]
+  away=backups/undone-$(date -u +%Y%m%dT%H%M%SZ); mkdir -m 700 "$away"
+  for x in "" -wal -shm; do [ ! -e "db/workfolio.db$x" ] || mv "db/workfolio.db$x" "$away/"; done
+  for x in "" -wal -shm; do [ ! -e "backups/$R/workfolio.db$x" ] || mv "backups/$R/workfolio.db$x" db/; done
+  echo "UNDONE: backups/$R is the database again; the restored one is in $away"'
+```
+
+No `UNDONE` line: the volume may have no database. Do not deploy. Read `ls -l` of `db/` and `backups/` (R-0 check 5) and finish the move first.
 
 ## 9. Troubleshooting
 
@@ -336,6 +378,9 @@ Guide §13 and §17 cover the error strings. Additions:
 | `Pool overlaps with other one on this address space` | Another project (zoho-workflow, n8n) uses the subnet | R-0 subnet list. Set `DOCKER_NETWORK_SUBNET` and `DOCKER_NETWORK_GATEWAY`. |
 | `pull access denied` after it used to work | root's GHCR token expired or was replaced (shared with zoho-workflow, F-15) | Owner: a dedicated `read:packages` token (OD-4) |
 | API OOM-killed, or production slow during staging work | Memory pressure on the shared 8 GiB host (F-14) | `docker stats --no-stream`, `dmesg -T \| grep -i oom` [RO]. Stop staging (`docker compose -p $P stop`) [STATE] before touching production. |
+| `BACKUP_KEEP_DAILY_DAYS, _WEEKLY_WEEKS and _MONTHLY_MONTHS must be whole numbers …` | A retention setting such as `30d` | Correct the settings file (§7a). Nothing was backed up or deleted: run `backup` again. |
+| `RESTORE FAILED, database not touched: the copy did not arrive complete` | The helper container or the Docker client was cut off | The old database is still in place. Run `restore` again. |
+| Pre-check or deploy exits 3 right after a restore, with every migration pending | The restore was interrupted and the volume has no database | §7 warning. Restore again. Do not approve a migration. |
 | `/ready` 503, `storage: down` | OneDrive not connected, or the token was revoked | Expected until OAuth. After that, reconnect in Settings. |
 | Browser CORS or 401 on refresh | The dashboard image was built for another origin, or `CORS_ORIGINS` is wrong | Check the workflow summary's baked origin. `CORS_ORIGINS` must equal the app origin exactly. |
 

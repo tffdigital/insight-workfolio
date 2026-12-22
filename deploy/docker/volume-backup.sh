@@ -35,6 +35,8 @@ ENV=${WORKFOLIO_ENVIRONMENT:-}
 [[ $ENV =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "set WORKFOLIO_ENVIRONMENT (staging or production)"
 DIR=${BACKUP_DIR:-/var/backups/workfolio-docker/$ENV}
 KEEP_D=${BACKUP_KEEP_DAILY_DAYS:-30} KEEP_W=${BACKUP_KEEP_WEEKLY_WEEKS:-12} KEEP_M=${BACKUP_KEEP_MONTHLY_MONTHS:-6}
+# A malformed value would make every "is it young enough?" test false, and retention would then delete what it must keep.
+keep_ok() { [[ $KEEP_D =~ ^[0-9]{1,4}$ && $KEEP_W =~ ^[0-9]{1,4}$ && $KEEP_M =~ ^[0-9]{1,4}$ ]] || die "BACKUP_KEEP_DAILY_DAYS, _WEEKLY_WEEKS and _MONTHLY_MONTHS must be whole numbers (got '$KEEP_D', '$KEEP_W', '$KEEP_M'): nothing backed up or deleted"; }
 NAME_RE="^$ENV-([0-9]{4})([0-9]{2})([0-9]{2})T[0-9]{6}Z\\.db\\.gz\\.gpg\$"
 
 # Days since 1970-01-01 of a calendar date (H. Hinnant's days_from_civil), in plain bash arithmetic.
@@ -84,9 +86,10 @@ setup() {
   export GNUPGHOME="$work/gnupg"; mkdir -m 700 "$GNUPGHOME"
 }
 gpg_() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-file "$PASS" "$@"; }
-# box <docker run args…> -- <shell command>: the api image, no network, bounded memory, never privileged.
+# box <docker run args…> -- <shell command>: the api image, no network, bounded memory, never privileged. No container
+# log: take() streams the plaintext database through stdout, and Docker would keep it (journald and remote drivers for good).
 box() { local a=(); while [ "$1" != -- ]; do a+=("$1"); shift; done; shift
-  docker run --rm -i --network none --memory 512m --cpus 0.5 --cap-drop ALL --security-opt no-new-privileges:true \
+  docker run --rm -i --log-driver none --network none --memory 512m --cpus 0.5 --cap-drop ALL --security-opt no-new-privileges:true \
     "${a[@]}" --entrypoint /bin/sh "$IMG" -c "$1"; }
 # Database checks of /tmp/b.db inside the container; prints "migration=<id> users=<n>".
 CHECK_JS='import { createDatabase } from "@workfolio/database";
@@ -126,7 +129,7 @@ take() {
 }
 
 backup() {
-  setup
+  keep_ok; setup
   take "$ENV-$(date -u +%Y%m%dT%H%M%SZ).db.gz.gpg" "$MARKER_SH" ""
   if [ -n "${BACKUP_UPLOAD_CMD:-}" ]; then
     log "off-server copy: $BACKUP_UPLOAD_CMD"
@@ -158,15 +161,17 @@ restore() {
   [[ " $manifest " == *" environment=$ENV "* ]] || die "the backup is not from $ENV ($manifest)"
   running=$(docker ps -q --filter "volume=$VOL")
   [ -z "$running" ] || die "containers still use $VOL; stop them first: docker ps -q --filter volume=$VOL | xargs -r docker stop"
-  box -v "$VOL:/var/lib/workfolio" -e WANT="$ENV" -e F="restore-$(date -u +%Y%m%dT%H%M%SZ).db" -- "$MARKER_SH"'
-    mkdir -p /var/lib/workfolio/backups && (set -C; cat > "/var/lib/workfolio/backups/$F") && exec node --input-type=module - <<'"'JS'"'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+  box -v "$VOL:/var/lib/workfolio" -e WANT="$ENV" -e SUM="$(sha256sum < "$work/plain.db" | cut -d' ' -f1)" -- "$MARKER_SH"'
+    # The only plaintext copy in the volume is the one that becomes the database; any failure removes it.
+    t=/var/lib/workfolio/db/workfolio.db.restoring
+    mkdir -p "${t%/*}" && umask 077 && trap "rm -f $t*" EXIT && trap "exit 1" INT TERM HUP || exit 1
+    rm -f "$t"*; cat > "$t"
+    [ "$(sha256sum < "$t" | cut -d" " -f1)" = "$SUM" ] || { echo "RESTORE FAILED, database not touched: the copy did not arrive complete" >&2; exit 1; }
+    node --input-type=module - <<'"'JS'"'
+import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { createDatabase, enableWal } from "@workfolio/database";
-const root = "/var/lib/workfolio", db = `${root}/db/workfolio.db`, from = `${root}/backups/${process.env.F}`, tmp = `${db}.restoring`;
-const fail = (m) => { rmSync(tmp, { force: true }); console.error(`RESTORE FAILED, database not touched: ${m}`); process.exit(1); };
-mkdirSync(`${root}/db`, { recursive: true });
-copyFileSync(from, tmp);
-chmodSync(tmp, 0o600);
+const root = "/var/lib/workfolio", db = `${root}/db/workfolio.db`, tmp = `${db}.restoring`;
+const fail = (m) => { console.error(`RESTORE FAILED, database not touched: ${m}`); process.exit(1); };
 const one = (sql) => createDatabase({ url: `file:${tmp}` }).execute(sql).then((r) => r.rows[0][0], (e) => e.message);
 const check = await one("PRAGMA integrity_check");
 if (check !== "ok") fail(`integrity_check: ${check}`);
@@ -189,8 +194,12 @@ JS' < "$work/plain.db" || die "restore of $file into $VOL"
 #   - neither the volume, its Compose project nor its container is named like production (prod);
 #   - the volume exists and is not Compose-owned (no labels: staging's was made by hand);
 #   - exactly ONE running container uses it, the api service of the one Compose project that uses it, mounting it at
-#     /var/lib/workfolio, with no bind mount of the host's /var/lib/workfolio (production's systemd database) or a folder
-#     in it, wherever the container mounts it; mount information that cannot be read safely is refused;
+#     /var/lib/workfolio;
+#   - no bind mount of that api, at any destination, has a host path that is, contains or is inside the host's
+#     /var/lib/workfolio (production's systemd database), as written or with symlinks resolved. Mount information that
+#     cannot be read safely, or a mount type other than volume, bind or tmpfs, is refused;
+#   - every volume of that api is a plain local one: driver local, no driver options (they can point it at a host path),
+#     scope local, stored in Docker's own folder <DockerRootDir>/volumes/<name>/_data, which must not overlap production's;
 #   - that api runs ghcr.io/tffdigital/insight-workfolio-api:sha-<40 hex>, and the image's baked BUILD_COMMIT is that commit;
 #     the backup runs with exactly that image (BACKUP_IMAGE may only repeat it);
 #   - that api's own settings are not production's: WORKFOLIO_ENVIRONMENT unset or staging, no
@@ -201,15 +210,44 @@ JS' < "$work/plain.db" || die "restore of $file into $VOL"
 # afterwards. The manifest records the pre-adoption state. Off-server upload is not done here (OD-5).
 # Recovery: verify works as for any backup. restore needs the marker, so it only runs after adopt-volume staging.
 UNMARKED_SH='[ ! -e /var/lib/workfolio/ENVIRONMENT ] || { echo "the volume is already marked '"'"'$(cat /var/lib/workfolio/ENVIRONMENT)'"'"': use backup, not bootstrap-backup" >&2; exit 1; }'
+PROD=/var/lib/workfolio # production's systemd database folder, on the host
+# exposes <host path>: true if it is, contains or is inside $PROD: as written, with symlinks resolved, or as the same
+# folder (or its db/) mounted elsewhere on the host (-ef). Also true if it cannot be resolved. Needs GNU realpath.
+exposes() {
+  local p q a
+  for q in "$PROD" "$(realpath -m -- "$PROD" 2>/dev/null)"; do
+    for p in "$(realpath -ms -- "$1" 2>/dev/null)" "$(realpath -m -- "$1" 2>/dev/null)"; do
+      [[ $p == /* && $q == /* ]] || return 0
+      [[ ${p%/}/ != "${q%/}"/* && ${q%/}/ != "${p%/}"/* ]] || return 0
+    done
+  done
+  a=$p; while [ -n "$a" ]; do [ ! "$a" -ef "$PROD" ] && [ ! "$a" -ef "$PROD/db" ] || return 0; a=${a%/*}; done
+  a=$q; while [ ! "${a:-/}" -ef "$p" ]; do [ -n "$a" ] || return 1; a=${a%/*}; done
+}
+# plain_volume <volume> <Source of its mount>: refuses all but a local volume without options in Docker's own folder.
+plain_volume() {
+  local m root driver scope at opts bad="volume $1 has metadata that cannot be read safely"
+  local re='^([^|]+)\|([^|]+)\|([^|]*)\|([^|]*)\|(null|\{.*\})$'
+  m=$(docker volume inspect -f '{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Mountpoint}}|{{json .Options}}' "$1" 2>/dev/null) || die "$bad"
+  root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || die "$bad"
+  [[ $m$root != *$'\n'* && $root == /* && $m =~ $re && ${BASH_REMATCH[1]} == "$1" ]] || die "$bad"
+  driver=${BASH_REMATCH[2]} scope=${BASH_REMATCH[3]} at=${BASH_REMATCH[4]} opts=${BASH_REMATCH[5]}
+  [ "$driver" = local ] || die "volume $1 uses driver '$driver', not a plain local volume"
+  [[ $opts == null || $opts == '{}' ]] || die "volume $1 has driver options (it may be backed by a host path), not a plain local volume"
+  [[ $scope == local && $at == /* ]] || die "$bad"
+  [ "$at" = "${root%/}/volumes/$1/_data" ] && [ "$at" = "$2" ] && ! exposes "$at" \
+    && [ "$(realpath -m -- "$at")" = "$(realpath -m -- "$root")/volumes/$1/_data" ] \
+    || die "volume $1 is stored at $at, not in Docker's own volume folder"
+}
 low() { tr '[:upper:]' '[:lower:]' | tr -d ' '; }
 bootstrap() {
-  local run proj cname cimg svc c mounts envs we
+  local run proj cname cimg svc c mounts envs we type vol src
   [ "$ENV" = staging ] || die "bootstrap-backup is only for the staging volume before its adoption, not WORKFOLIO_ENVIRONMENT=$ENV"
   VOL=${WORKFOLIO_DATA_VOLUME:-}
   [ -n "$VOL" ] && [ "${WORKFOLIO_BOOTSTRAP_VOLUME:-}" = "$VOL" ] \
     || die "bootstrap-backup needs the explicit opt-in WORKFOLIO_BOOTSTRAP_VOLUME=<volume>, equal to WORKFOLIO_DATA_VOLUME"
   [[ $(low <<< "$VOL") != *prod* ]] || die "volume $VOL is named like production's"
-  need docker
+  need docker; need realpath
   [ "$(docker volume inspect -f '{{len .Labels}}' "$VOL" 2>/dev/null)" = 0 ] || die "volume $VOL does not exist or is Compose-owned (it has labels): not the hand-made staging volume"
   run=$(docker ps -q --no-trunc --filter "volume=$VOL")
   [ "$(wc -w <<< "$run")" = 1 ] || die "exactly one running container must use $VOL (the staging api); found $(wc -w <<< "$run")"
@@ -225,16 +263,21 @@ bootstrap() {
   [ -z "${BACKUP_IMAGE:-}" ] || [ "$BACKUP_IMAGE" = "$cimg" ] || die "BACKUP_IMAGE must be the running api's image $cimg"
   # One line per mount, '|'-separated: a bind mount has no name, and an empty field must not shift the ones after it.
   mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' "$run") || die "cannot read the mounts of $cname"
-  # Anything but exactly four fields with the ones its type needs (a path holding '|' or a newline, no mounts) is refused.
-  awk -F'|' 'NF != 4 || $1 == "" || $4 !~ /^\// || ($1 == "bind" && $3 !~ /^\//) || ($1 == "volume" && ($2 == "" || $3 !~ /^\//)) { bad = 1 } END { exit bad }' <<< "$mounts" \
+  # Anything but exactly four fields with the ones its type needs (a path holding '|' or a newline, no mounts) is refused,
+  # and so is an unknown type. A tmpfs has no host path; compose's `tmpfs:` is not listed here at all.
+  awk -F'|' 'NF != 4 || $1 !~ /^(volume|bind|tmpfs)$/ || ($1 == "tmpfs" && $3 != "") || $4 !~ /^\// || ($1 == "bind" && $3 !~ /^\//) || ($1 == "volume" && ($2 == "" || $3 !~ /^\//)) { bad = 1 } END { exit bad }' <<< "$mounts" \
     || die "$cname has mount information that cannot be read safely"
   awk -F'|' -v v="$VOL" '$1 == "volume" && $2 == v && $4 == "/var/lib/workfolio" { f = 1 } END { exit !f }' <<< "$mounts" \
     || die "$cname does not mount $VOL at /var/lib/workfolio"
-  awk -F'|' '$1 == "bind" && ($3 == "/var/lib/workfolio" || index($3, "/var/lib/workfolio/") == 1) { f = 1 } END { exit f }' <<< "$mounts" \
-    || die "$cname bind-mounts the host's /var/lib/workfolio (production's database)"
+  while IFS='|' read -r type vol src _; do
+    case $type in
+      bind) ! exposes "$src" || die "$cname bind-mounts the host's $src, which exposes $PROD (production's database)" ;;
+      volume) plain_volume "$vol" "$src" ;;
+    esac
+  done <<< "$mounts"
   # Only these non-secret names are kept; nothing else of the container's environment is stored or printed.
   envs=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$run" \
-    | grep -E '^(WORKFOLIO_ENVIRONMENT|WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE|ONEDRIVE_ROOT_FOLDER|GRAPH_FOLDER|SCREENSHOT_STORAGE)=' || true)
+    | awk '/^(WORKFOLIO_ENVIRONMENT|WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE|ONEDRIVE_ROOT_FOLDER|GRAPH_FOLDER|SCREENSHOT_STORAGE)=/') || die "cannot read the settings of $cname"
   ev() { sed -n "s/^$1=//p" <<< "$envs" | tail -1; }
   we=$(ev WORKFOLIO_ENVIRONMENT)
   [ -z "$we" ] || [ "$we" = staging ] || die "$cname runs with WORKFOLIO_ENVIRONMENT=$we"
@@ -254,7 +297,7 @@ case ${1:-} in
   backup) backup ;;
   verify) verify "${2:-}" ;;
   restore) restore "${2:-}" ;;
-  prune-plan) prune_plan ;;
+  prune-plan) keep_ok; prune_plan ;;
   bootstrap-backup) bootstrap ;;
   *) echo "usage: volume-backup.sh backup | verify <file> | restore <file> | prune-plan | bootstrap-backup" >&2; exit 2 ;;
 esac

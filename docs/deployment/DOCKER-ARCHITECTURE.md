@@ -1,6 +1,6 @@
 # Docker architecture (Phase D1) and deployment reliability (Phase D2)
 
-**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It is committed on branch `docs/docker-compose-d0` (PR #21, `dd1b138` plus documentation corrections), GitHub CI is green, and it is **not merged and not deployed**. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
+**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It is committed on branch `docs/docker-compose-d0` (PR #21, `dd1b138` plus documentation corrections), GitHub CI is recorded in the PR (tracker §1.1), and it is **not merged and not deployed**. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
 
 ### Implementation notes (2026-12-21)
 
@@ -10,8 +10,10 @@
 | §2 marker written by the first migration | As proposed. Plus `preflight.sh adopt-volume <env>`, which marks an existing volume once and never changes a marker. | The staging volume predates the marker. Marking it is an explicit, approved step (tracker H-1). |
 | API-13 "one writer": optional lock in the API (I-9) | Fixed `container_name` per environment for `api` and `migrate`. A second project for the same environment fails at create time, before its migrate can run (CI-tested). `predeploy-check.sh` refuses a project name that does not own the volume. | No application change. I-9 (an in-process lock) still needs separate approval. |
 | §7 CPU limits only after a week of evidence | Provisional limits now: api 1.0, dashboard 0.5, migrate 0.5. | Requested in D2. The host is shared with production. Revisit with `docker stats` evidence (I-6). |
-| §8 retention 7 days in the volume | Encrypted backups on the host in `/var/backups/workfolio-docker/<env>`, retention 30 daily, 12 weekly, 6 monthly (and always the newest). Nothing is kept in the volume. | The owner's proposed retention. A backup inside the volume dies with the volume. |
-| §8 method: the guide's blocks | `deploy/docker/volume-backup.sh` (encrypted only). The guide's plaintext blocks remain as CI fixtures and are not an operator procedure. It refuses an unmarked volume, except the one-time, opt-in `bootstrap-backup` of staging before adoption (OD-7, resolved in PR #21; runbook §6.0 S3). | No plaintext database copy on the host. |
+| §8 retention 7 days in the volume | Encrypted backups on the host in `/var/backups/workfolio-docker/<env>`, retention 30 daily, 12 weekly, 6 monthly (and always the newest). No backup is kept in the volume; a restore keeps only the database it replaced (`backups/pre-restore-<ts>/`). | The owner's proposed retention. A backup inside the volume dies with the volume. |
+| §8 method: the guide's blocks | `deploy/docker/volume-backup.sh` (encrypted only). The guide's plaintext blocks remain as CI fixtures and are not an operator procedure. It refuses an unmarked volume, except the one-time, opt-in `bootstrap-backup` of staging before adoption (OD-7, resolved in PR #21; runbook §6.0 S3). | No plaintext database copy is **kept** on the host. One exists during a run, in a 0700 work folder. |
+| §8 production isolation of `bootstrap-backup` (2026-12-22, I-14, I-15) | It reads the api's mounts and volumes from Docker. Refused: a bind mount whose host path is, contains or is inside `/var/lib/workfolio` (as written, or with symlinks resolved), and any volume that is not driver `local`, without options, scope `local`, in `<Docker root>/volumes/<name>/_data`. Unknown mount types and unreadable metadata are refused. | A bind of `/var` exposes production as much as a bind of its own folder. A volume's name does not prove where its data is. `backup`, `verify` and `restore` do not repeat these two checks: the `ENVIRONMENT` marker protects `backup` and `restore`, and `verify` mounts no volume. |
+| §8 plaintext handling (2026-12-22, I-16) | Helper containers run with `--log-driver none`. A restore writes one 0600 file that becomes the database, after a sha256 check that it arrived complete. A malformed `BACKUP_KEEP_*` refuses the run. | The database passes through the container's output, which Docker would log. |
 | §4 staging dashboard tag `sha-<c>` | `sha-<c>-staging` (see the first row) | |
 | §5 local subnet 172.31.249.0/24 | Local 172.31.248.0/24; CI 172.31.249.0/24 (and 172.31.247.0/24 for its second stack) | CI already used 249. |
 | §8 "same BACKUP_UPLOAD_CMD hook" | The hook exists, is **off**, and is documented as not approved (OD-5). | No upload until the owner decides. |
@@ -135,7 +137,7 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 | Encryption | gpg symmetric with a passphrase file owned by root, stored **outside** the volume. Same pattern as production's `BACKUP_GPG_PASSPHRASE_FILE`. |
 | Off-VPS | The same `BACKUP_UPLOAD_CMD` hook as production. The destination must **not** be production's OneDrive account (F-07). |
 | Retention | Proposed: in the volume, 7 days. **Implemented:** on the host, outside the volume, 30 daily / 12 weekly / 6 monthly. Off-VPS: owner decision (OD-5). |
-| Restore | Unchanged: the guide's §14 steps 1–5 (stop the volume's users, restore through a one-off container, then deploy). |
+| Restore | The guide's §14 steps 1–5 (stop the volume's users, restore through a one-off container, then deploy). Known limit: the switch is two renames, not one atomic step. A restore killed between them leaves a marked volume with no database (tracker K-11; runbook §7, warning). |
 
 ### 9. Monitoring
 
