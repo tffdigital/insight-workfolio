@@ -189,7 +189,8 @@ JS' < "$work/plain.db" || die "restore of $file into $VOL"
 #   - neither the volume, its Compose project nor its container is named like production (prod);
 #   - the volume exists and is not Compose-owned (no labels: staging's was made by hand);
 #   - exactly ONE running container uses it, the api service of the one Compose project that uses it, mounting it at
-#     /var/lib/workfolio, with no bind mount of the host's /var/lib/workfolio (production's systemd database);
+#     /var/lib/workfolio, with no bind mount of the host's /var/lib/workfolio (production's systemd database) or a folder
+#     in it, wherever the container mounts it; mount information that cannot be read safely is refused;
 #   - that api runs ghcr.io/tffdigital/insight-workfolio-api:sha-<40 hex>, and the image's baked BUILD_COMMIT is that commit;
 #     the backup runs with exactly that image (BACKUP_IMAGE may only repeat it);
 #   - that api's own settings are not production's: WORKFOLIO_ENVIRONMENT unset or staging, no
@@ -222,10 +223,14 @@ bootstrap() {
   [[ $cimg =~ ^ghcr\.io/tffdigital/insight-workfolio-api:sha-([0-9a-f]{40})$ ]] || die "$cname runs $cimg, not ghcr.io/tffdigital/insight-workfolio-api:sha-<40-hex commit>"
   c=${BASH_REMATCH[1]}
   [ -z "${BACKUP_IMAGE:-}" ] || [ "$BACKUP_IMAGE" = "$cimg" ] || die "BACKUP_IMAGE must be the running api's image $cimg"
-  mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Source}} {{.Destination}}{{"\n"}}{{end}}' "$run")
-  awk -v v="$VOL" '$1 == "volume" && $2 == v && $4 == "/var/lib/workfolio" { f = 1 } END { exit !f }' <<< "$mounts" \
+  # One line per mount, '|'-separated: a bind mount has no name, and an empty field must not shift the ones after it.
+  mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' "$run") || die "cannot read the mounts of $cname"
+  # Anything but exactly four fields with the ones its type needs (a path holding '|' or a newline, no mounts) is refused.
+  awk -F'|' 'NF != 4 || $1 == "" || $4 !~ /^\// || ($1 == "bind" && $3 !~ /^\//) || ($1 == "volume" && ($2 == "" || $3 !~ /^\//)) { bad = 1 } END { exit bad }' <<< "$mounts" \
+    || die "$cname has mount information that cannot be read safely"
+  awk -F'|' -v v="$VOL" '$1 == "volume" && $2 == v && $4 == "/var/lib/workfolio" { f = 1 } END { exit !f }' <<< "$mounts" \
     || die "$cname does not mount $VOL at /var/lib/workfolio"
-  ! awk '$1 == "bind" && ($3 == "/var/lib/workfolio" || index($3, "/var/lib/workfolio/") == 1) { f = 1 } END { exit !f }' <<< "$mounts" \
+  awk -F'|' '$1 == "bind" && ($3 == "/var/lib/workfolio" || index($3, "/var/lib/workfolio/") == 1) { f = 1 } END { exit f }' <<< "$mounts" \
     || die "$cname bind-mounts the host's /var/lib/workfolio (production's database)"
   # Only these non-secret names are kept; nothing else of the container's environment is stored or printed.
   envs=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$run" \

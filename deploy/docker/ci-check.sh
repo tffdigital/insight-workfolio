@@ -45,7 +45,8 @@ cleanup() {
   docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /dev/null 2>&1 || true
   WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external docker compose -p workfolio-ci-external -f compose.yaml down > /dev/null 2>&1 || true
   docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second > /dev/null 2>&1 || true
-  docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external insight-workfolio-ci-bootstrap insight-workfolio-ci-labelled > /dev/null 2>&1 || true
+  docker image rm ghcr.io/tffdigital/insight-workfolio-api:sha-0123456789abcdef0123456789abcdef01234567 > /dev/null 2>&1 || true
+  docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external insight-workfolio-ci-bootstrap insight-workfolio-ci-labelled insight-workfolio-ci-bs-nodb > /dev/null 2>&1 || true
   rm -f .env .env.ci
   exit "$rc"
 }
@@ -446,10 +447,10 @@ before=$(sv 'ls -A /var/lib/workfolio')
 # fake <docker run options…>: staging's api as Docker shows it (one Compose api container on the volume). It only sleeps.
 fake() { docker rm -f "$FAKE" > /dev/null 2>&1 || true
   docker run -d --name "$FAKE" --network none --label com.docker.compose.project="${PROJ:-insight-workfolio-ci-bs}" \
-    --label com.docker.compose.service="${SVC:-api}" -v "$S:/var/lib/workfolio" -e SCREENSHOT_STORAGE=onedrive "$@" --entrypoint sleep "$IMG" 3600 > /dev/null; }
+    --label com.docker.compose.service="${SVC:-api}" -v "${FVOL:-$S}:/var/lib/workfolio" -e SCREENSHOT_STORAGE=onedrive "$@" --entrypoint sleep "${FIMG:-$IMG}" 3600 > /dev/null; }
 staging=(-e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging)
 bsb() { rc=0; out=$(WORKFOLIO_ENVIRONMENT=${BS_ENV:-staging} WORKFOLIO_DATA_VOLUME=${BS_VOL:-$S} WORKFOLIO_BOOTSTRAP_VOLUME=${BS_OPT-${BS_VOL:-$S}} \
-  BACKUP_IMAGE=${BS_IMG-$IMG} BACKUP_DIR=$bs BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
+  BACKUP_IMAGE=${BS_IMG-$IMG} BACKUP_DIR=${BS_DIR:-$bs} BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
 refused() { [ "$rc" = 1 ] && grep -q "$2" <<< "$out" && ok "bootstrap refuses $1" || bad "bootstrap $1: rc=$rc $out"; }
 
 echo "-- refusals (nothing is written anywhere)"
@@ -475,6 +476,63 @@ fake "${staging[@]}" -e WORKFOLIO_ENVIRONMENT=production; bsb bootstrap-backup; 
 fake "${staging[@]}" -e WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true; bsb bootstrap-backup; refused "an api allowed production's OneDrive" "allowed production's OneDrive"
 fake -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging -e SCREENSHOT_STORAGE=graph -e "GRAPH_FOLDER=Workfolio Screenshots"; bsb bootstrap-backup; refused "an api on production's Graph folder" "production's Graph folder"
 grep -q 'JWT\|SECRET\|TOKEN' <<< "$out" && bad "bootstrap printed other settings" || true
+
+echo "-- three safeguards, each alone: every other check passes, and nothing changes (volume, database, marker, existing backups)"
+# vstate <volume>: sha256 of every file in the volume, then whether it has a marker (read-only mount).
+vstate() { docker run --rm --network none -v "$1:/var/lib/workfolio:ro" --entrypoint /bin/sh "$IMG" -c \
+  'cd /var/lib/workfolio && find . -type f | sort | xargs -r sha256sum; [ -e ENVIRONMENT ] && echo marked || echo unmarked'; }
+neg="$work/bs-neg"; mkdir -m 700 "$neg"   # holds an existing backup that no refusal may touch
+cp "$f" "$neg/staging-20000101T000000Z.db.gz.gpg"; cp "$f.manifest" "$neg/staging-20000101T000000Z.db.gz.gpg.manifest"
+dstate() { (cd "$neg" && find . -type f ! -name .lock | sort | xargs -r sha256sum); }
+negstate=$(dstate) sstate=$(vstate "$S")
+grep -q ' ./db/workfolio.db$' <<< "$sstate" && [ "$(tail -1 <<< "$sstate")" = unmarked ] || bad "bootstrap volume state: $sstate"
+unchanged() { eq "$1: the bootstrap volume (database, marker) is unchanged" "$(vstate "$S")" "$sstate"
+  eq "$1: the existing backup is unchanged" "$(dstate)" "$negstate"; }
+
+# 1. Missing database: a volume with the image's folders but no db/workfolio.db; everything else is staging's shape.
+N=insight-workfolio-ci-bs-nodb; docker volume create "$N" > /dev/null
+FVOL=$N fake "${staging[@]}"
+nstate=$(vstate "$N")
+! grep -q 'workfolio.db' <<< "$nstate" && [ "$(tail -1 <<< "$nstate")" = unmarked ] || bad "the no-database volume: $nstate"
+BS_VOL=$N BS_DIR=$neg bsb bootstrap-backup
+[ "$rc" = 1 ] && grep -q "^backing up volume $N (staging)" <<< "$out" && grep -q 'the volume has no db/workfolio.db' <<< "$out" \
+  && ok "bootstrap refuses a volume without a database (after every identity check passed)" || bad "missing database: rc=$rc $out"
+eq "missing database: that volume is unchanged (no database created, no marker)" "$(vstate "$N")" "$nstate"
+unchanged "missing database"
+docker rm -f "$FAKE" > /dev/null; docker volume rm "$N" > /dev/null
+
+# 2. Build identity: an api image whose tag names one commit but whose baked BUILD_COMMIT is another (a local tag only).
+mis=0123456789abcdef0123456789abcdef01234567 WRONG=ghcr.io/tffdigital/insight-workfolio-api:sha-0123456789abcdef0123456789abcdef01234567
+docker tag "$IMG" "$WRONG"
+eq "the mismatched image bakes another commit" "$(docker run --rm --network none --entrypoint cat "$WRONG" /app/apps/api/BUILD_COMMIT)" "$commit"
+FIMG=$WRONG fake "${staging[@]}"
+BS_IMG='' BS_DIR=$neg bsb bootstrap-backup
+[ "$rc" = 1 ] && grep -qx "FAILED: the image $WRONG was not built from commit $mis (build identity)" <<< "$out" && ! grep -q '^backing up' <<< "$out" \
+  && ok "bootstrap refuses an image whose baked commit differs from its tag" || bad "build identity: rc=$rc $out"
+unchanged "build identity"
+docker rm -f "$FAKE" > /dev/null; docker image rm "$WRONG" > /dev/null
+
+# 3. Production's host path: the api also bind-mounts /var/lib/workfolio (read-only), or a folder in it, wherever the
+#    container puts it. Never a real one: this runner must not have that path; Docker creates it empty for the test, and
+#    nothing is written to it.
+[ ! -e /var/lib/workfolio ] || bad "this runner has /var/lib/workfolio; the bind-mount test refuses to mount an existing one"
+for m in /var/lib/workfolio:/prod /var/lib/workfolio:/srv/a/b "/var/lib/workfolio:/with space" /var/lib/workfolio:/var/lib/workfolio-prod /var/lib/workfolio/db:/prod; do
+  fake "${staging[@]}" -v "$m:ro"
+  eq "the api bind-mounts the host path (${m})" "$(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}:{{.Destination}}{{end}}{{end}}' "$FAKE")" "$m"
+  BS_DIR=$neg bsb bootstrap-backup
+  [ "$rc" = 1 ] && grep -qx "FAILED: $FAKE bind-mounts the host's /var/lib/workfolio (production's database)" <<< "$out" && ! grep -q '^backing up' <<< "$out" \
+    && ok "bootstrap refuses an api that bind-mounts production's host path ($m)" || bad "host bind $m: rc=$rc $out"
+done
+# A host path holding the field separator cannot be read safely: refused, never skipped.
+mkdir "$work/a|b"
+fake "${staging[@]}" -v "$work/a|b:/x:ro"
+BS_DIR=$neg bsb bootstrap-backup
+[ "$rc" = 1 ] && grep -qx "FAILED: $FAKE has mount information that cannot be read safely" <<< "$out" && ! grep -q '^backing up' <<< "$out" \
+  && ok "bootstrap refuses mount information it cannot read safely" || bad "malformed mount: rc=$rc $out"
+unchanged "host bind"
+docker rm -f "$FAKE" > /dev/null
+eq "nothing was written to the host path" "$(find /var/lib/workfolio -type f)" ""
+sudo -n rmdir /var/lib/workfolio/db /var/lib/workfolio 2> /dev/null || true
 fake "${staging[@]}"
 bsb backup; [ "$rc" != 0 ] && grep -q "marked '', not staging" <<< "$out" && ok "the scheduled backup mode still refuses the unmarked volume" || bad "backup on unmarked: rc=$rc $out"
 eq "no backup was written by any refusal" "$(find "$bs" -maxdepth 1 -type f ! -name .lock | wc -l)" 0
