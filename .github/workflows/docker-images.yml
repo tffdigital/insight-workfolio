@@ -2,16 +2,21 @@
 #
 # Triggers:
 #   - push of a version tag v* (for example v0.1.0) → images for the tagged commit;
-#   - manual dispatch with an explicit 40-hex commit SHA (and an optional version). GitHub only offers manual
-#     dispatch for workflows present on the default branch.
+#   - manual dispatch with an explicit 40-hex commit SHA, an environment (staging, the default, or production) and an
+#     optional version. GitHub only offers manual dispatch for workflows present on the default branch. A v* tag
+#     always builds for staging.
 # Gates, all before anything is pushed:
 #   - the commit has a successful CI run whose "Docker images build and compose stack runs" job (docker-stack:
 #     images, compose gates, browser-to-API integration) itself succeeded. A green run that skipped it does not count;
 #   - the commit is on main, and a manual run was started from main (a run on another branch would use that branch's
 #     copy of this file and its gates);
-#   - DOCKER_PUBLIC_API_URL (repository variable) passes deploy/docker/public_api_url.py (https DNS origin, never the
-#     systemd production API in any spelling); the canonical form it prints is what gets baked in. Unset: a manual run
-#     uses the staging API, https://workfolio.tffdigital.tech; a v* tag publishes nothing;
+#   - the environment's API origin passes deploy/docker/public_api_url.py (https DNS origin, never the systemd
+#     production API in any spelling); the canonical form it prints is what gets baked in.
+#     staging: repository variable DOCKER_PUBLIC_API_URL. Unset: a manual run uses https://workfolio.tffdigital.tech;
+#     a v* tag publishes nothing.
+#     production: repository variable DOCKER_PUBLIC_API_URL_PRODUCTION, required (no default), and it must differ
+#     from staging's origin. A production run builds only the dashboard: the api image is the same for every
+#     environment, so publish staging for the commit first (job verify checks that its api image exists);
 #   - the environment docker-publish requires a reviewer (checked, because GitHub creates a missing environment without
 #     any protection), and that reviewer approves the run: job image waits for it. The approval is one click for both
 #     images. Its settings: only main and v* tags, no administrator bypass, no secrets;
@@ -23,11 +28,12 @@
 #
 # Images (linux/amd64; the VPS is x86_64):
 #   ghcr.io/tffdigital/insight-workfolio-api
-#   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in from the repository variable
-#                                                     DOCKER_PUBLIC_API_URL; the build refuses to start without it)
-# Tags: sha-<full 40-hex commit> on every build (deploy by this tag or by digest), plus <version> and
-#       <major>.<minor> for v* tags (or <version> for a dispatch). Never "latest". sha- and <version> tags are
-#       write-once; only <major>.<minor> moves. Each image carries its commit in a read-only BUILD_COMMIT file.
+#   ghcr.io/tffdigital/insight-workfolio-dashboard   (NEXT_PUBLIC_API_URL baked in, so one image per environment;
+#                                                     the build refuses to start without it)
+# Tags: api sha-<full 40-hex commit>; dashboard sha-<commit>-<environment> (compose.yaml pulls the one its
+#       WORKFOLIO_ENVIRONMENT names, so a staging dashboard can never be deployed as production's). Plus <version>
+#       and <major>.<minor> for v* tags (or <version> for a dispatch), with the same suffix. Never "latest". sha- and
+#       <version> tags are write-once; only <major>.<minor> moves. Each image carries its commit in BUILD_COMMIT.
 # Supply chain: base images pinned by digest in the Dockerfiles, third-party actions pinned by commit, SBOM and
 # max-mode SLSA provenance attached to every image. Publishing uses GITHUB_TOKEN only; no other secret exists here.
 name: Docker images
@@ -40,6 +46,11 @@ on:
       sha:
         description: "Full 40-hex commit SHA to build (must have a green CI run)"
         required: true
+      environment:
+        description: "Environment whose API origin the dashboard is built for (production: dashboard only)"
+        type: choice
+        options: [staging, production]
+        default: staging
       version:
         description: "Optional version tag without the leading v, e.g. 0.1.1 (empty: SHA tag only)"
         required: false
@@ -49,7 +60,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: docker-images-${{ github.event.inputs.sha || github.sha }}
+  group: docker-images-${{ github.event.inputs.sha || github.sha }}-${{ github.event.inputs.environment || 'staging' }}
   cancel-in-progress: false
 
 env:
@@ -60,6 +71,9 @@ env:
   # Unset: the staging API origin for a manual run only (docs/deployment-hostinger-docker.md, section 10). A v* tag
   # then stops in job resolve: pushing a tag alone must not choose where the published dashboard sends its users.
   DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || (github.event_name == 'workflow_dispatch' && 'https://workfolio.tffdigital.tech') || '' }}
+  # The production Docker stack's API origin (owner decision OD-3). No default on purpose: unset, production publishes
+  # nothing.
+  DOCKER_PUBLIC_API_URL_PRODUCTION: ${{ vars.DOCKER_PUBLIC_API_URL_PRODUCTION || '' }}
   # Must match the job's name in ci.yml; renaming it there makes this gate fail closed.
   DOCKER_STACK_JOB: Docker images build and compose stack runs (no push)
 
@@ -77,6 +91,8 @@ jobs:
       sha: ${{ steps.r.outputs.sha }}
       version: ${{ steps.r.outputs.version }}
       api_url: ${{ steps.r.outputs.api_url }}
+      environment: ${{ steps.r.outputs.environment }}
+      images: ${{ steps.r.outputs.images }}
     steps:
       # The checks come from this workflow's own commit, never from the commit being built.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,6 +105,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_SHA: ${{ github.event.inputs.sha }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_ENVIRONMENT: ${{ github.event.inputs.environment }}
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
@@ -96,13 +113,22 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = workflow_dispatch ]; then
             [ "$REF" = refs/heads/main ] || { echo "::error::run this workflow from main, not from $REF"; exit 1; }
-            sha="$INPUT_SHA"; version="$INPUT_VERSION"
+            sha="$INPUT_SHA"; version="$INPUT_VERSION"; environment="${INPUT_ENVIRONMENT:-staging}"
           else
-            sha="$GITHUB_SHA"; version="${REF_NAME#v}"
+            sha="$GITHUB_SHA"; version="${REF_NAME#v}"; environment=staging
           fi
-          [ -n "$DOCKER_PUBLIC_API_URL" ] || { echo "::error::repository variable DOCKER_PUBLIC_API_URL is not set; a tag publishes nothing without it"; exit 1; }
-          api_url=$(python3 -I deploy/docker/public_api_url.py "$DOCKER_PUBLIC_API_URL") \
-            || { echo "::error::repository variable DOCKER_PUBLIC_API_URL refused (see the log above); it must be the Docker stack's own https origin"; exit 1; }
+          case $environment in
+            staging) var=DOCKER_PUBLIC_API_URL url=$DOCKER_PUBLIC_API_URL images='["api","dashboard"]' ;;
+            production) var=DOCKER_PUBLIC_API_URL_PRODUCTION url=$DOCKER_PUBLIC_API_URL_PRODUCTION images='["dashboard"]' ;;
+            *) echo "::error::environment must be staging or production (got '$environment')"; exit 1 ;;
+          esac
+          [ -n "$url" ] || { echo "::error::repository variable $var is not set; $environment publishes nothing without it"; exit 1; }
+          api_url=$(python3 -I deploy/docker/public_api_url.py "$url") \
+            || { echo "::error::repository variable $var refused (see the log above); it must be the $environment Docker stack's own https origin"; exit 1; }
+          if [ "$environment" = production ]; then
+            staging_url=$(python3 -I deploy/docker/public_api_url.py "$DOCKER_PUBLIC_API_URL" 2>/dev/null) || staging_url=
+            [ "$api_url" != "$staging_url" ] || { echo "::error::$var is staging's API origin; a production dashboard must not sign users in to staging"; exit 1; }
+          fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit"; exit 1; }
           [ -z "$version" ] || [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::version must be semver (got '$version')"; exit 1; }
           gh api "repos/$REPO/commits/$sha" --jq .sha > /dev/null || { echo "::error::commit $sha is not in $REPO"; exit 1; }
@@ -118,8 +144,8 @@ jobs:
             if [ "$c" = success ]; then stack_run=$run; break; fi
           done
           [ -n "$stack_run" ] || { echo "::error::no successful CI run for $sha in which '$DOCKER_STACK_JOB' passed; run CI on a pull request or main first"; exit 1; }
-          { echo "sha=$sha"; echo "version=$version"; echo "api_url=$api_url"; } >> "$GITHUB_OUTPUT"
-          echo "Building $sha${version:+ as $version} (CI run $stack_run: docker-stack passed), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"
+          { echo "sha=$sha"; echo "version=$version"; echo "api_url=$api_url"; echo "environment=$environment"; echo "images=$images"; } >> "$GITHUB_OUTPUT"
+          echo "Building $sha${version:+ as $version} for $environment (CI run $stack_run: docker-stack passed), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Build and push ${{ matrix.image }}
@@ -134,11 +160,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - image: api
-            dockerfile: apps/api/Dockerfile
-          - image: dashboard
-            dockerfile: apps/dashboard/Dockerfile
+        image: ${{ fromJSON(needs.resolve.outputs.images) }}
+    env:
+      DOCKERFILE: apps/${{ matrix.image }}/Dockerfile
+      # The dashboard's tags name the environment its API origin was baked for; the api's never do.
+      SUFFIX: ${{ matrix.image == 'dashboard' && format('-{0}', needs.resolve.outputs.environment) || '' }}
     steps:
       # The workflow's own commit first (the tag guard script), then the commit being built.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,9 +197,9 @@ jobs:
           images: ghcr.io/tffdigital/insight-workfolio-${{ matrix.image }}
           flavor: latest=false
           tags: |
-            type=raw,value=sha-${{ needs.resolve.outputs.sha }}
-            type=raw,value=${{ needs.resolve.outputs.version }},enable=${{ needs.resolve.outputs.version != '' }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.resolve.outputs.version }},enable=${{ github.event_name == 'push' }}
+            type=raw,value=sha-${{ needs.resolve.outputs.sha }}${{ env.SUFFIX }}
+            type=raw,value=${{ needs.resolve.outputs.version }}${{ env.SUFFIX }},enable=${{ needs.resolve.outputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.resolve.outputs.version }},enable=${{ github.event_name == 'push' }},suffix=${{ env.SUFFIX }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -191,8 +217,8 @@ jobs:
           while IFS= read -r ref; do
             [ -n "$ref" ] || continue
             tag=${ref##*:} repo=${ref#ghcr.io/}; repo=${repo%:*}
-            # <major>.<minor> is meant to move; sha-<commit> and <version> are write-once.
-            [ "$tag" = "sha-$SHA" ] || [ "$tag" = "$VERSION" ] || continue
+            # <major>.<minor> is meant to move; sha-<commit> and <version> (with the suffix) are write-once.
+            [ "$tag" = "sha-$SHA$SUFFIX" ] || [ "$tag" = "$VERSION$SUFFIX" ] || continue
             bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"
           done <<< "$TAGS"
 
@@ -201,7 +227,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: src
-          file: src/${{ matrix.dockerfile }}
+          file: src/${{ env.DOCKERFILE }}
           platforms: linux/amd64
           load: true
           push: false
@@ -209,7 +235,7 @@ jobs:
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
             NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
-          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.image }}${{ env.SUFFIX }}
 
       - name: Dashboard bundle calls only the approved origin
         if: matrix.image == 'dashboard'
@@ -223,7 +249,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: src
-          file: src/${{ matrix.dockerfile }}
+          file: src/${{ env.DOCKERFILE }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -231,8 +257,8 @@ jobs:
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
             NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.image }}${{ env.SUFFIX }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}${{ env.SUFFIX }}
           provenance: mode=max
           sbom: true
 
@@ -268,12 +294,16 @@ jobs:
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
           API_URL: ${{ needs.resolve.outputs.api_url }}
+          ENVIRONMENT: ${{ needs.resolve.outputs.environment }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           rows=
+          # The api image is shared: for production it is the one a staging run published for this commit.
           for i in api dashboard; do
             ref="ghcr.io/tffdigital/insight-workfolio-$i:sha-$SHA"
+            [ "$i" = api ] || ref="$ref-$ENVIRONMENT"
+            docker buildx imagetools inspect "$ref" > /dev/null 2>&1 || { echo "::error::$ref does not exist (for production: publish staging for this commit first)"; exit 1; }
             raw=$(docker buildx imagetools inspect --raw "$ref")
             digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)
             jq -e '[.manifests[]?.platform | select(.os == "linux" and .architecture == "amd64")] | length == 1' <<< "$raw" > /dev/null \
@@ -290,14 +320,16 @@ jobs:
             echo "## Verified: both images belong to \`$SHA\`"
             echo "| image | tag | digest |"; echo "|---|---|---|"; printf '%s' "$rows"
             echo
-            echo "Dashboard API origin baked in: \`$API_URL\`"
+            echo "Dashboard API origin baked in: \`$API_URL\` ($ENVIRONMENT)"
             echo
-            echo "## Hostinger Docker Manager (docs/deployment-hostinger-docker.md, section 12)"
+            echo "## Hostinger Docker Manager, project for $ENVIRONMENT (docs/deployment-hostinger-docker.md, section 12)"
+            echo "Run the SSH pre-check first (deploy/docker/predeploy-check.sh), then deploy."
             echo "Compose URL (pinned to this commit):"
             echo '```'; echo "https://github.com/$REPO/blob/$SHA/compose.yaml"; echo '```'
             echo "If Docker Manager refuses that form, the raw file: \`https://raw.githubusercontent.com/$REPO/$SHA/compose.yaml\`"
             echo
-            echo "Environment variable to set (or change) in the project:"
-            echo '```'; echo "WORKFOLIO_BUILD_COMMIT=$SHA"; echo '```'
+            echo "Environment variables to set (or change) in the project. WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME never change once set:"
+            case $ENVIRONMENT in production) vol=insight-workfolio-prod-data ;; *) vol=insight-workfolio-data ;; esac
+            echo '```'; echo "WORKFOLIO_BUILD_COMMIT=$SHA"; echo "WORKFOLIO_ENVIRONMENT=$ENVIRONMENT"; echo "WORKFOLIO_DATA_VOLUME=$vol"; echo '```'
             echo "Only for a deploy that must apply migrations, after a backup: \`WORKFOLIO_MIGRATE_COMMIT=$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"

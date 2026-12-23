@@ -2,3 +2,7 @@
 # Test-only JWT secrets for in-memory e2e tests (DATABASE_URL=:memory:), never used by any deployed service.
 4d66269b776bc4cb092eea9932d94c90124467da:apps/api/test/qa-round3-fixes.e2e.test.ts:generic-api-key:16
 4d66269b776bc4cb092eea9932d94c90124467da:apps/api/test/qa-round2-security.e2e.test.ts:generic-api-key:19
+# Synthetic image tag in the Docker CI check: sha-0123456789abcdef... is a counting pattern, not a credential, a real
+# commit or a published image; it tags a local throwaway image to prove a build identity mismatch is refused.
+3638624aff9cfa5cac7815be42f78042bd8724d8:deploy/docker/ci-check.sh:generic-api-key:48
+3638624aff9cfa5cac7815be42f78042bd8724d8:deploy/docker/ci-check.sh:generic-api-key:505

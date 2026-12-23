@@ -12,8 +12,8 @@ bad() { echo "FAIL: $*" >&2; exit 1; }
 eq() { [ "$2" = "$3" ] && ok "$1" || bad "$1: got '$2', want '$3'"; }
 commit=0123456789abcdef0123456789abcdef01234567
 # Placeholder settings, the minimum compose.yaml requires. Values are dummies, not credentials.
-required=(WORKFOLIO_BUILD_COMMIT JWT_SECRET CORS_ORIGINS DASHBOARD_URL SCREENSHOT_STORAGE)
-base=("WORKFOLIO_BUILD_COMMIT=$commit" JWT_SECRET=placeholder-placeholder-placeholder-00 CORS_ORIGINS=https://app.example.com
+required=(WORKFOLIO_BUILD_COMMIT WORKFOLIO_ENVIRONMENT WORKFOLIO_DATA_VOLUME JWT_SECRET CORS_ORIGINS DASHBOARD_URL SCREENSHOT_STORAGE)
+base=("WORKFOLIO_BUILD_COMMIT=$commit" WORKFOLIO_ENVIRONMENT=staging WORKFOLIO_DATA_VOLUME=insight-workfolio-data JWT_SECRET=placeholder-placeholder-placeholder-00 CORS_ORIGINS=https://app.example.com
   DASHBOARD_URL=https://app.example.com SCREENSHOT_STORAGE=onedrive)
 # Render in an empty folder so a developer's own .env cannot leak in; -i drops the caller's environment.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/wf-compose-XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -39,9 +39,23 @@ q() { jq -r "$1" <<< "$cfg"; }
 echo "== images and identity"
 eq "services" "$(q '.services | keys | join(" ")')" "api dashboard migrate"
 eq "no build: sections" "$(q '[.services[] | select(has("build"))] | length')" 0
-eq "images: GHCR, one commit for api and dashboard" "$(q '[.services[].image] | unique | sort | join(" ")')" \
-  "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit"
+eq "images: GHCR, one commit; the dashboard's tag names its environment (its API origin is baked in)" "$(q '[.services[].image] | unique | sort | join(" ")')" \
+  "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-staging"
 eq "migrate and dashboard check the deployed commit" "$(q '[.services.migrate, .services.dashboard | .environment.WORKFOLIO_DEPLOY_COMMIT] | unique | join(" ")')" "$commit"
+
+eq "migrate runs the gate baked into the api image" "$(q '.services.migrate.entrypoint | join(" ")') $(q '.services.migrate.command // "none"')" "/app/apps/api/docker/preflight.sh none"
+eq "migrate gets the environment and volume it checks the volume's marker against" "$(q '.services.migrate.environment | "\(.WORKFOLIO_ENVIRONMENT) \(.WORKFOLIO_DATA_VOLUME)"')" "staging insight-workfolio-data"
+
+echo "== one writer per environment"
+eq "fixed container names per environment: a second project for the same environment cannot create its api or migrate" \
+  "$(q '[.services.api.container_name, .services.migrate.container_name] | join(" ")')" "insight-workfolio-staging-api insight-workfolio-staging-migrate"
+eq "no replicas or scale on any service" "$(q '[.services[] | select(.deploy.replicas? or .scale?)] | length')" 0
+
+echo "== production uses the same file with its own volume, image, names and ports"
+prod=$(render "${base[@]}" WORKFOLIO_ENVIRONMENT=production WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data API_HOST_PORT=4200 DASHBOARD_HOST_PORT=3200 DOCKER_NETWORK_SUBNET=172.31.253.0/24 DOCKER_NETWORK_GATEWAY=172.31.253.1)
+eq "production: volume, dashboard tag, api name, ports, trusted proxy" \
+  "$(jq -r '[.volumes["workfolio-data"].name, (.services.dashboard.image | sub(".*:"; "")), .services.api.container_name, (.services[].ports[]? | "\(.host_ip):\(.published)"), .services.api.environment.TRUST_PROXY] | join(" ")' <<< "$prod")" \
+  "insight-workfolio-prod-data sha-$commit-production insight-workfolio-production-api 127.0.0.1:4200 127.0.0.1:3200 172.31.253.1"
 
 echo "== network exposure"
 eq "published ports: loopback 4100 and 3100 only" "$(q '[.services[].ports[]? | "\(.host_ip):\(.published)"] | sort | join(" ")')" "127.0.0.1:3100 127.0.0.1:4100"
@@ -80,7 +94,7 @@ eq ".env: a space and # cut a value short" "$(special 'ab #cd')" "ab"
 eq "environment: the value arrives as it is, quotes included" "$(render "${base[@]}" ONEDRIVE_CLIENT_SECRET="'ab\$cdEF'" | jq -r '.services.api.environment.ONEDRIVE_CLIENT_SECRET')" "'ab\$\$cdEF'"
 }
 eq "dashboard gets no API settings or secrets" "$(q '.services.dashboard.environment | keys | join(" ")')" "HOSTNAME PORT WORKFOLIO_DEPLOY_COMMIT"
-eq "api and migrate get the same settings" "$(q '(.services.migrate.environment | del(.WORKFOLIO_DEPLOY_COMMIT, .WORKFOLIO_MIGRATE_COMMIT, .WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)) == .services.api.environment')" true
+eq "api and migrate get the same settings" "$(q '(.services.migrate.environment | del(.WORKFOLIO_DEPLOY_COMMIT, .WORKFOLIO_ENVIRONMENT, .WORKFOLIO_DATA_VOLUME, .WORKFOLIO_MIGRATE_COMMIT, .WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)) == .services.api.environment')" true
 
 echo "== the environment template is the complete contract"
 template=docs/deployment/hostinger-environment-template.txt
@@ -131,5 +145,6 @@ eq "read-only root, no capabilities, no-new-privileges, log rotation" \
 eq "every tmpfs mount is an absolute path (a comma in an unquoted flow list splits it)" "$(q '[.services[].tmpfs[]? | select(startswith("/") | not)] | length')" 0
 eq "every service has a memory and a PID limit" "$(q '[.services[] | (.mem_limit // 0 | tonumber) > 0 and .pids_limit > 0] | all')" true
 eq "memory limits: api dashboard migrate (as in the guide)" "$(q '[.services.api, .services.dashboard, .services.migrate | .mem_limit | tonumber / 1048576 | tostring] | join(" ")')" "2048 1536 512"
+eq "CPU limits: api dashboard migrate (the host is shared with production)" "$(q '[.services.api, .services.dashboard, .services.migrate | .cpus | tostring] | join(" ")')" "1 0.5 0.5"
 eq "no privileged containers or host PID/IPC" "$(q '[.services[] | select(.privileged or .pid == "host" or .ipc == "host")] | length')" 0
 echo "compose check: PASS ($file)"
