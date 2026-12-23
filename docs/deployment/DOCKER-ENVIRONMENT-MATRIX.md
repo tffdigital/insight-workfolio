@@ -1,6 +1,6 @@
 # Docker environment matrix (Phase D4)
 
-Date: 2026-12-21. Baseline: `main` at `bee6046`. **Updated after the D1–D4 repository implementation** (PR #21, branch `docs/docker-compose-d0`, commit `dd1b138` plus the documentation corrections, the OD-7/K-2 and K-3 remediation and the D4 completion of 2026-12-22; not merged): rows marked *(repo: done)* are implemented and CI-tested in the repository, but not merged or deployed.
+Date: 2026-12-21. Baseline: `main` at `bee6046`. **Updated after the D1–D4 repository implementation** (PR #21, branch `docs/docker-compose-d0`, commit `dd1b138` plus the documentation corrections, the OD-7/K-2 and K-3 remediation and the D4 completion of 2026-12-22; merged into `main` on 2026-12-23, merge commit `e295163`): rows marked *(repo: done)* are implemented and CI-tested in the repository and merged, but not deployed.
 
 Each column is a separate trust domain. **No database, volume, credential, OAuth token, JWT secret, encryption key, OneDrive account or Entra app is shared between columns.**
 

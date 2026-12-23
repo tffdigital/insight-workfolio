@@ -4,7 +4,8 @@
 - **Baseline:** `main` at `bee6046`.
 - **Readiness:** **60 %** (66/110) at D0. The method is in `DOCKER-COMPOSE-AUDIT.md` §1. The score is not re-measured until host work (D5–D8) produces evidence.
 - **Rule:** every task needs its own owner approval.
-- **Status, 2026-12-22 (D4 completion):** the two mount and volume safeguards of `bootstrap-backup` (K-4, K-5) and three further backup defects (K-6, K-7, K-8) are fixed in the repository on PR #21. D4: repository implementation done, local regression green, independent QA **PASS**; it is **REPOSITORY COMPLETE once CI and Security are green on this commit** (recorded in PR #21), details in §1.2. The PR is **awaiting explicit merge approval**. D5–D8 are NOT STARTED: no VPS backup, timer, off-server storage, volume adoption or live recovery exists. K-1 stays unresolved.
+- **Status, 2026-12-23 (D4 closure):** PR #21 is merged into `main` (merge commit `e295163`), and so is PR #22, the dependency fix that Security required (merge commit `651625c`). CI and Security are both green on `main` at `651625c` (§1.3), so **D4 is REPOSITORY COMPLETE**. Nothing is deployed. D5–D8 are NOT STARTED: no VPS backup, timer, off-server storage, volume adoption or live recovery exists. I-1 is partial until the corrected Caddy blocks are on `main` (§2 Stage B). K-1 stays unresolved.
+- **Earlier status, 2026-12-22 (superseded by the line above) (D4 completion):** the two mount and volume safeguards of `bootstrap-backup` (K-4, K-5) and three further backup defects (K-6, K-7, K-8) are fixed in the repository on PR #21. D4: repository implementation done, local regression green, independent QA **PASS**; it is **REPOSITORY COMPLETE once CI and Security are green on this commit** (recorded in PR #21), details in §1.2. The PR is **awaiting explicit merge approval**. D5–D8 are NOT STARTED: no VPS backup, timer, off-server storage, volume adoption or live recovery exists. K-1 stays unresolved.
 - **Earlier status, 2026-12-22 (superseded by the line above) (K-3 fix, after the OD-7 and K-2 remediation):** the D1–D4 **repository** implementation is on branch `docs/docker-compose-d0` (PR #21: implementation `dd1b138`, documentation corrections `4fb3b20`, then the OD-7/K-2 remediation `049ac64` and the K-3 fix). OD-7 is resolved in the repository by `volume-backup.sh bootstrap-backup`. K-2 (flaky damaged-backup test) and K-3 (production bind mount not refused) are fixed. The PR is **awaiting approval and merge; do not merge without explicit approval**. Nothing is deployed. VPS, Hostinger, image publishing, deploys, migrations, volume adoption, backups on real volumes, Caddy and production are NOT approved.
 
 ## 1. Phase tracker
@@ -15,9 +16,10 @@
 | **D1** | Docker architecture implementation: one parameterised compose file, per-environment names, volumes and tags, Blue/Green quarantined | **REPO DONE, CI-validated** | `compose.yaml`, `DOCKER-ARCHITECTURE.md`; PR #21 |
 | **D2** | Environment and deployment reliability: in-image preflight, volume marker, SSH pre-check, CPU limits | **REPO DONE, CI-validated** | `apps/api/docker/preflight.sh`, `deploy/docker/predeploy-check.sh`; ci-check §5 |
 | **D3** | CI/CD and GHCR: per-environment dashboard publishing, CI coverage of every deploy script, read-only GHCR token requirement | **REPO DONE, CI-validated** | `.github/workflows/docker-images.yml`, `ci.yml`, guide §4–§5 |
-| **D4** | Database and backup: encrypted backup, verify, restore, retention, systemd timer; one-time pre-adoption baseline `bootstrap-backup` (OD-7) | **REPO DONE, local regression and independent QA passed; REPOSITORY COMPLETE once CI is green on this commit** (PR #21). Install, first backup and off-server target are host/owner steps (D5–D8). | §1.2; `deploy/docker/volume-backup.sh`, `deploy/systemd/workfolio-docker-backup@.*`; ci-check §5d, §5e; `docker-stack-config.test.ts` |
-| PR #21 | Review, approval, merge into `main` | **PENDING: awaiting explicit merge approval** | — |
-| **D5** | Inventory, prerequisites and encrypted baseline backup (runbook §6.0 **S1–S3**; A-0, A-3, P-c…P-h) | NOT STARTED. Repository side ready (OD-7 resolved in PR #21). Blocked on: PR #21 merge, approval to SSH, S2/S3 approvals. | — |
+| **D4** | Database and backup: encrypted backup, verify, restore, retention, systemd timer; one-time pre-adoption baseline `bootstrap-backup` (OD-7) | **REPOSITORY COMPLETE, 2026-12-23**: local regression and independent QA passed (PR #21); CI and Security green on `main` at `651625c`. Install, first backup and off-server target are host/owner steps (D5–D8). | §1.2, §1.3; `deploy/docker/volume-backup.sh`, `deploy/systemd/workfolio-docker-backup@.*`; ci-check §5d, §5e; `docker-stack-config.test.ts` |
+| PR #21 | Review, approval, merge into `main` | **MERGED**, 2026-12-23 06:55 UTC, by `tffdigital-admin` (approved at `1bf42f3`) | Merge commit `e2951635e67f2e3573dfd1d648814d739c6932ad` |
+| PR #22 | Dependency fix: `@nestjs/config` 12.1.1 (GHSA-mc5p-3gj7-h877). Security failed on `e295163` without it. | **MERGED**, 2026-12-23 11:38 UTC, by `tffdigital-admin` (approved at `95a4d93`) | Merge commit `651625cdecc8fa2132ac7dda5f13e98d1d65c3ea`; §1.3 |
+| **D5** | Inventory, prerequisites and encrypted baseline backup (runbook §6.0 **S1–S3**; A-0, A-3, P-c…P-h) | NOT STARTED. Repository side ready (OD-7 resolved in PR #21, merged). Blocked on: approval to SSH, S2/S3 approvals. | — |
 | **D6** | Image publishing, volume adoption and the mandatory pre-check (**S4–S6**) | NOT STARTED | — |
 | **D7** | The approved staging deployment (**S7**; A-2; A-1 if ready), plus the mandatory follow-up deploy if it migrated (§6.3) | NOT STARTED | — |
 | **D8** | Post-deployment verification (S8), backup timer (H-2), Caddy/HTTPS (A-4), first staging admin (A-5) and final handover (score re-measured) | NOT STARTED | — |
@@ -59,7 +61,7 @@ The local validation of the implementation is in the change log (§6). CI for th
 | Secret scan false positives (I-17, K-10) | repo done | `.gitleaksignore` (two fingerprints) |
 | Documents | repo done | this tracker, runbook, guide §14, architecture, environment matrix |
 | Independent QA | **PASS**, 2026-12-22, no blocker | 18 mutations of the script: 12 fail `docker-stack-config.test.ts`; 5 are covered by ci-check §5d (by effect or reasoning, not run there); 1 has no test (the `-ef` alias check, checked by hand with real mounts) |
-| Final CI | recorded in PR #21 | — |
+| Final CI | **green**, 2026-12-23, on `main` at `651625c` | CI `51322870896` and Security `51322870895`, both first attempt (§1.3) |
 
 **Validated in the repository only** (throwaway volumes and a stand-in docker):
 - backup while the api runs and during concurrent writes, encryption, verify, restore, retention;
@@ -73,6 +75,25 @@ The local validation of the implementation is in the change log (§6). CI for th
 - the host tools, the passphrase file and its copy (P-d, P-e);
 - the first real baseline, its verification and its sha256 (S3);
 - volume adoption (S5), the timer's first run (H-2), off-server storage (OD-5), and a recovery from a real backup.
+
+### 1.3 CI evidence on `main` at `651625c` (D4 closure)
+
+Both runs: event push, branch `main`, commit `651625cdecc8fa2132ac7dda5f13e98d1d65c3ea` (the merge commit of PR #22, parents `e295163` and `95a4d93`), first attempt, 2026-12-23.
+
+| Run | Job | Job ID | Result |
+|---|---|---|---|
+| CI `51322870896` | Lint, typecheck, tests, dashboard smoke | `158550247744` | success |
+| | Docker images build and compose stack runs (no push) | `158550247115` | success |
+| | macOS desktop (cargo test + clippy, unsigned universal DMG) | `158550247605` | success |
+| | Windows desktop (cargo test + clippy, unsigned NSIS installer) | `158550247631` | success |
+| | Installers (Windows + macOS present and verified) | `158557920961` | success |
+| | Browser suites (manual) | `158550249732` | skipped by design (manual job) |
+| Security `51322870895` | npm dependency audit (pnpm) | `158550246654` | success |
+| | Rust dependency audit (cargo audit) | `158550245985` | success |
+| | Secret scan (gitleaks, full history) | `158550246741` | success |
+| | Workflow lint (actionlint, all workflows) | `158550246666` | success |
+
+On PR #21's own merge commit `e295163`, CI was green (`51270574849`) and Security failed in the npm audit only (`51270575276`). That is why D4 closes on `651625c` and not on `e295163`. CI on PR #21's head `1bf42f3` did not finish (macOS job cancelled before it ran, runs `51097862198` and `51097881402`; Security passed there), so the rule is applied to `main`, which contains that commit.
 
 ## 2. Implementation sequence (proposed)
 
@@ -99,7 +120,7 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 
 | # | Task | Files | Kind | Depends on | Validation |
 |---|---|---|---|---|---|
-| I-1 ✅ repo | **Docs reconciliation:** project name `insight-workfolio` (5 places in the guide), a host-path warning box, the corrected Caddy block, a link to this runbook (F-01, F-02, P3-29) | `docs/deployment-hostinger-docker.md`, `deploy/docker/README.md` | repo | — | `grep -c insight-workfolio-staging docs/deployment-hostinger-docker.md` = 0. Markdown review. |
+| I-1 ◐ repo | **Docs reconciliation:** project name `insight-workfolio` (5 places in the guide), a host-path warning box, the corrected Caddy block, a link to this runbook (F-01, F-02, P3-29). **Partial (2026-12-23):** the Caddy blocks on `main` were not correct. The guide's block lacked the API limits, and the one in architecture §10 did not parse. Both are corrected, with one identical block, by the change that adds this line; I-1 is done once that change is on `main`. | `docs/deployment-hostinger-docker.md`, `deploy/docker/README.md`, `docs/deployment/DOCKER-ARCHITECTURE.md` | repo | — | `grep -c insight-workfolio-staging docs/deployment-hostinger-docker.md` = 0 (now 2: both are the container name `insight-workfolio-staging-api`, added by I-3, and are correct). Both Caddy blocks pass `caddy adapt --adapter caddyfile` (Caddy 2.11.9) and are identical. Markdown review. |
 | I-1b ✅ repo | **Rehearse the pre-check in CI** (now `predeploy-check.sh`, ci-check §5): run `docker compose run --rm --no-deps migrate` with a new commit next to a live stack, and assert that the live api stays up (F-13) | `deploy/docker/ci-check.sh` | repo | I-1 | `ci-check.sh` green in CI |
 | I-2 ✅ repo | **Move the migrate preflight into the API image**, with no change in behaviour (F-03) | `apps/api/docker/preflight.sh` (new), `apps/api/Dockerfile`, `compose.yaml`, `deploy/docker/check-compose.sh`, `deploy/docker/ci-check.sh`, `apps/api/test/docker-stack-config.test.ts` | repo | — | check-compose PASS. `wc -c compose.yaml` ≤ about 6.5 KB. shellcheck. ci-check green. Every guide §13 error string still produced. |
 | I-3 ✅ repo | **Environment marker and per-environment volume** (+ `adopt-volume`, fixed container names): required `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME` (no defaults). preflight writes or checks `/var/lib/workfolio/ENVIRONMENT` (F-05) | `apps/api/docker/preflight.sh`, `compose.yaml`, `docs/deployment/hostinger-environment-template.txt`, guide, tests | repo | I-2 | CI cases: matching marker passes; mismatch refuses; missing marker on a non-empty DB refuses; fresh volume writes it. |
@@ -147,15 +168,15 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | OD-4 | GHCR access: a dedicated classic `read:packages` PAT (requirement in guide §5). The packages stay private (owner, 2026-12-21). | H-1 (soft), P-3 |
 | OD-5 | Off-VPS backup target. Retention is set: 30 daily, 12 weekly, 6 monthly. | off-server copy only (H-2 can run local-only) |
 | OD-6 | ~~Option A or B~~ **A implemented** (one parameterised compose file) under the D1 approval | — |
-| OD-7 | ~~How to take staging's encrypted baseline before adoption~~ **Resolved (a), 2026-12-21:** the owner approved a repository-only remediation on PR #21's branch. Implemented as I-11 (`bootstrap-backup`). Running it on the VPS is H-1 S3 (D5) and needs its own approval. Reordering (adopt first) stays not allowed. | — (H-1 S3 now waits only for the PR #21 merge and its approval) |
+| OD-7 | ~~How to take staging's encrypted baseline before adoption~~ **Resolved (a), 2026-12-21:** the owner approved a repository-only remediation on PR #21's branch. Implemented as I-11 (`bootstrap-backup`). Running it on the VPS is H-1 S3 (D5) and needs its own approval. Reordering (adopt first) stays not allowed. | — (PR #21 is merged; H-1 S3 now waits only for its own approval and S1, S2) |
 | D5–D8 | ~~Confirm the phase mapping~~ **Confirmed (owner, 2026-12-21)**: §1 | — |
 
-### 3.1 H-1 prerequisites (none met yet)
+### 3.1 H-1 prerequisites (P-a and P-b met; no host prerequisite met yet)
 
 | # | Prerequisite | Who | Status |
 |---|---|---|---|
-| P-a | PR #21 approved and merged; `<NEW>` = the merge commit on `main`, with green CI | owner | pending |
-| P-b | OD-7 resolved (option (a) is in PR #21, so it is met when P-a is met) | owner | **resolved in the repository**; waits for P-a |
+| P-a | PR #21 approved and merged; `<NEW>` = the merge commit on `main`, with green CI | owner | **met**, 2026-12-23. PR #21's own merge commit `e295163` failed Security, so `<NEW>` is `651625c` or a later `main` commit with green CI and Security (§1.3). It is fixed at S4. |
+| P-b | OD-7 resolved (option (a) is in PR #21, so it is met when P-a is met) | owner | **met** (with P-a) |
 | P-c | R-0 inventory and positive volume identification pasted here | host [RO], approval to SSH | not run |
 | P-d | `gpg`, `gzip`, `sha256sum`, `flock`, `jq`, GNU `realpath` present on the VPS | host [RO] | **unverified** |
 | P-e | Passphrase file `/etc/workfolio/docker-backup-staging.pass` created, with a copy in the owner's password manager | owner | not done |
@@ -213,3 +234,4 @@ These are the Phase 3 tasks T1–T7, kept here because Docker readiness depends 
 | 2026-12-22 | **K-3 mount-parsing fix** (owner-approved, repository only, on PR #21's branch): I-13. Local validation: shellcheck clean; check-compose PASS; API docker-stack-config tests 14/14; public_api_url 12/12; the three awk checks run against 20 synthetic mount lists, 20 PASS / 0 FAIL. The full local ci-check.sh run was cut short when Docker Desktop was quit (102 PASS / 0 FAIL up to that point, before §5e), so the complete suite, including the new §5e tests, runs on GitHub CI. GitHub CI for this commit is recorded in the PR. K-1 stays unresolved and untouched. No server contact. |
 | 2026-12-22 | **Baseline of `3638624`:** the full ci-check.sh ran locally in an isolated Docker daemon, 274 PASS / 0 FAIL. This completes the run that the row above records as cut short. |
 | 2026-12-22 | **D4 completion** (owner-approved, repository only, on PR #21's branch): I-14 (parent-folder binds, K-4), I-15 (host-backed volumes, K-5), I-16 (container log, restore copy, retention input, unreadable settings; K-6 to K-9), I-17 (two gitleaks false positives, K-10). New tests: ci-check §5d (log driver, malformed retention, damaged and cut-short restore, no extra plaintext, SIGTERM and SIGKILL) and §5e (binds of parent folders and a symlink, host-backed and tmpfs volumes, look-alike folders accepted, a backup during concurrent writes, a refused restore changes nothing); `docker-stack-config.test.ts` (malformed retention; mounts and volumes with a stand-in docker). Documents: §1.2, K-11 to K-16 and U-6 recorded; runbook R-0 check 6, refusal meanings, interrupted-restore warning, corrected undo of a restore. Local validation of the new code: ci-check.sh end to end in an isolated Docker daemon, 311 PASS / 0 FAIL (the baseline `3638624` gave 274 / 0 there); API suite 795/795, docker-stack-config 15/15 (rerun after its last two cases were added); public_api_url 12/12; check-compose, shellcheck, actionlint and eslint clean. A first run of the new code failed at the restore step (a wrong working folder in the new restore, database untouched); fixed before the commit. GitHub CI is recorded in the PR. Score unchanged (60 %). K-1 stays unresolved and untouched. D5–D8 not started. No server contact. |
+| 2026-12-23 | **D4 closure** (documentation only). PR #21 merged as `e295163` and PR #22 (`@nestjs/config` 12.1.1, GHSA-mc5p-3gj7-h877) as `651625c`, both by `tffdigital-admin`. CI `51322870896` and Security `51322870895` are green on `main` at `651625c`, every job on its first attempt (§1.3): the "Final CI" row is closed and D4 is REPOSITORY COMPLETE. P-a and P-b met. I-1 reopened as partial: the two Caddy blocks (guide §10, architecture §10) are replaced by one identical block that passes `caddy adapt` and carries the API limits of `deploy/caddy/Caddyfile.ip`; I-1 is done once this change is on `main`. Stale lines corrected: merge status in the architecture document, the environment matrix and the runbook; CPU limits already set (architecture §7). Score unchanged (60 %). K-1 stays unresolved. D5–D8 not started. No server contact. |
