@@ -339,10 +339,15 @@ workfolio-app.tffdigital.tech {
 
 The API block has the same limits as production's (`deploy/caddy/Caddyfile.ip`): a 12 MB body limit for screenshot uploads, a 60 s limit for response headers, and unbuffered streaming for exports and timelapses. Caddy sets `X-Forwarded-For` and `X-Forwarded-Proto` itself and ignores the values a client sends, as long as the global options set no `trusted_proxies` (the default; the Caddyfiles in `deploy/caddy/` set none). Without an `output`, `log` writes to the journal (`journalctl -u caddy`). The same block is in `docs/deployment/DOCKER-ARCHITECTURE.md` §10: change both together.
 
-Append the two blocks to the existing file. Never replace production's block. Apply it in a quiet window, in this order:
-1. Back up the Caddyfile.
-2. Validate it as the `caddy` user with its settings loaded [no service change; may create an empty log file]: `sudo -H -u caddy bash -c 'set -a; . /etc/caddy/workfolio.env; set +a; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'` (the same check as `deploy/scripts/install-vps.sh`). As root, it can create a log file that Caddy cannot write.
-3. Run `systemctl restart caddy` [changes state, restarts production's TLS entry].
+Never replace production's block. Apply it in a quiet window, in this order:
+1. **Back up the live Caddyfile before any edit** [writes one file]: `sudo cp -p /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak-$(date -u +%Y%m%dT%H%M%SZ)"`, then note the `sha256sum` of both files (they must be equal). Copy the file that is on the host at that moment, not the repository's `deploy/caddy/` copy: the live file can differ from it. A backup taken after step 2 already holds the new blocks and is not a rollback copy.
+2. Append the two blocks to the existing file.
+3. Validate it as the `caddy` user with its settings loaded [no service change; may create an empty log file]: `sudo -H -u caddy bash -c 'set -a; . /etc/caddy/workfolio.env; set +a; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'` (the same check as `deploy/scripts/install-vps.sh`). As root, it can create a log file that Caddy cannot write.
+4. Run `systemctl restart caddy` [changes state, restarts production's TLS entry].
+
+To undo: copy the backup from step 1 back over `/etc/caddy/Caddyfile` (`sudo cp -p`), validate it as in step 3, and restart Caddy.
+
+A later run of `deploy/scripts/install-vps.sh` reinstalls `/etc/caddy/Caddyfile` from the repository and restarts Caddy (whenever `WORKFOLIO_DOMAIN` or `WORKFOLIO_PUBLIC_IP` is set). That removes these two blocks without a warning. Add them again afterwards, starting from a new backup.
 
 Do **not** enable Docker Manager's Traefik, and do not publish 80 or 443 from this stack.
 
