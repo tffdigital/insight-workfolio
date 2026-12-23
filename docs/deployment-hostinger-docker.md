@@ -313,19 +313,35 @@ Two names keep the API and the web app on separate origins, which CI tests end t
 
 ```caddy
 workfolio.tffdigital.tech {
-    encode zstd gzip
-    reverse_proxy 127.0.0.1:4100
+    # Screenshot uploads are raw WebP up to 10 MB; the API caps JSON bodies at 1 MB.
+    request_body {
+        max_size 12MB
+    }
+    # No `encode` here: API responses can carry credentials.
+    reverse_proxy 127.0.0.1:4100 {
+        transport http {
+            response_header_timeout 60s
+        }
+        flush_interval -1
+    }
+    header X-Robots-Tag "noindex, nofollow"
+    log
 }
 
 workfolio-app.tffdigital.tech {
     encode zstd gzip
     reverse_proxy 127.0.0.1:3100
+    # /desktop-downloads/ is not served on staging (optional, D0 F-16).
+    header X-Robots-Tag "noindex, nofollow"
+    log
 }
 ```
 
-Apply it in a quiet window, in this order:
+The API block has the same limits as production's (`deploy/caddy/Caddyfile.ip`): a 12 MB body limit for screenshot uploads, a 60 s limit for response headers, and unbuffered streaming for exports and timelapses. Caddy sets `X-Forwarded-For` and `X-Forwarded-Proto` itself and ignores the values a client sends, as long as the global options set no `trusted_proxies` (the default; the Caddyfiles in `deploy/caddy/` set none). Without an `output`, `log` writes to the journal (`journalctl -u caddy`). The same block is in `docs/deployment/DOCKER-ARCHITECTURE.md` §10: change both together.
+
+Append the two blocks to the existing file. Never replace production's block. Apply it in a quiet window, in this order:
 1. Back up the Caddyfile.
-2. Run `caddy validate --config /etc/caddy/Caddyfile` [read-only].
+2. Validate it as the `caddy` user with its settings loaded [no service change; may create an empty log file]: `sudo -H -u caddy bash -c 'set -a; . /etc/caddy/workfolio.env; set +a; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile'` (the same check as `deploy/scripts/install-vps.sh`). As root, it can create a log file that Caddy cannot write.
 3. Run `systemctl restart caddy` [changes state, restarts production's TLS entry].
 
 Do **not** enable Docker Manager's Traefik, and do not publish 80 or 443 from this stack.

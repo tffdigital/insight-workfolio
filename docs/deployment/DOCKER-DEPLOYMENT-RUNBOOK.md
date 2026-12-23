@@ -1,6 +1,6 @@
 # Docker deployment runbook (Phase D3)
 
-Date: 2026-12-21. These commands match branch `docs/docker-compose-d0` (PR #21, base `main` at `bee6046`): `compose.yaml`, the `deploy/docker/*` scripts and overlays and the Hostinger guide. They apply on the VPS only after PR #21 is merged.
+Date: 2026-12-21. These commands match PR #21 (merged into `main` on 2026-12-23, merge commit `e295163`): `compose.yaml`, the `deploy/docker/*` scripts and overlays and the Hostinger guide. Nothing is deployed; each step on the VPS still needs its own approval.
 **Status: documentation only. Nothing in this file has been run against the VPS.**
 **Updated 2026-12-21 after the D1–D4 repository implementation and the final documentation audit:**
 - §6.0 is the **one** approved order for the first deploy of the per-environment `compose.yaml` (tracker H-1).

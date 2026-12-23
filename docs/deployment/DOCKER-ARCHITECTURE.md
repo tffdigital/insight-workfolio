@@ -1,6 +1,6 @@
 # Docker architecture (Phase D1) and deployment reliability (Phase D2)
 
-**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It is committed on branch `docs/docker-compose-d0` (PR #21, `dd1b138` plus documentation corrections), GitHub CI is recorded in the PR (tracker §1.1), and it is **not merged and not deployed**. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
+**Status:** IMPLEMENTED IN THE REPOSITORY on 2026-12-21 (D1–D4 approved for the repository only). It was merged into `main` on 2026-12-23 (PR #21, merge commit `e295163`; CI evidence in tracker §1.1 and §1.3), and it is **not deployed**. Baseline: `main` at `bee6046`. The proposal text below is kept. Where the implementation differs, it is listed here.
 
 ### Implementation notes (2026-12-21)
 
@@ -126,7 +126,7 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 - `restart: unless-stopped` for api and dashboard, and `"no"` for migrate (unchanged). After a reboot the daemon restarts both without migrate. That is correct, because the schema has not changed.
 - Graceful stop: tini, then SIGTERM, then Nest shutdown hooks, then the DB is closed. Grace periods are 30 s and 20 s (unchanged).
 - Logs: json-file, 5 × 10 MB per container (unchanged). Logs stay on the host (`docker compose logs`). No shipper.
-- Resources: keep the memory limits, and **add `cpus:` limits only after one week of `docker stats` evidence** (I-6). Proposed starting values: api 1.0, dashboard 0.5, migrate 0.5. If the measured api RSS stays far below 2 g, lower its limit to protect production on the shared 8 GiB host.
+- Resources: keep the memory limits, and **add `cpus:` limits only after one week of `docker stats` evidence** (I-6). Proposed starting values: api 1.0, dashboard 0.5, migrate 0.5. **Implemented:** these values are already set as provisional limits (implementation notes above); the week of evidence is still open. If the measured api RSS stays far below 2 g, lower its limit to protect production on the shared 8 GiB host.
 
 ### 8. Backup and restore
 
@@ -147,18 +147,25 @@ Add staging's `/api/v1/health`, `/api/v1/ready` and dashboard `/login` URLs to t
 
 ```caddy
 workfolio.tffdigital.tech {
-    request_body { max_size 12MB }        # same as production's IP site (deploy/caddy/Caddyfile.ip): WebP ≤ 10 MB
+    # Screenshot uploads are raw WebP up to 10 MB; the API caps JSON bodies at 1 MB.
+    request_body {
+        max_size 12MB
+    }
+    # No `encode` here: API responses can carry credentials.
     reverse_proxy 127.0.0.1:4100 {
-        transport http { response_header_timeout 60s }
-        flush_interval -1                 # timelapse/export streams
+        transport http {
+            response_header_timeout 60s
+        }
+        flush_interval -1
     }
     header X-Robots-Tag "noindex, nofollow"
     log
 }
+
 workfolio-app.tffdigital.tech {
     encode zstd gzip
     reverse_proxy 127.0.0.1:3100
-    # /desktop-downloads/: optional (F-16); mirror production's handle block with a staging-only folder
+    # /desktop-downloads/ is not served on staging (optional, D0 F-16).
     header X-Robots-Tag "noindex, nofollow"
     log
 }
