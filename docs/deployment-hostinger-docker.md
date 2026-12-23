@@ -55,7 +55,7 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 | Name | Kind | Value | Needed |
 |---|---|---|---|
-| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.tech` | Staging. Optional for a manual run, which defaults to this value. **Required for a `v*` tag**: without it, a tag publishes nothing. |
+| `DOCKER_PUBLIC_API_URL` | Actions **variable** (public, not a secret) | `https://workfolio.tffdigital.tech` | Staging. Optional: it defaults to this value. |
 | `DOCKER_PUBLIC_API_URL_PRODUCTION` | Actions **variable** | The production Docker API origin (owner decision OD-3) | Production only. No default: unset, a production run publishes nothing. It must differ from staging's origin. |
 
 The variable is baked into the dashboard image at build time. `deploy/docker/public_api_url.py` refuses these values:
@@ -69,22 +69,25 @@ Changing the origin means building new images. No other variable or secret is ne
 
 ## 4. Docker image publishing
 
-`.github/workflows/docker-images.yml` runs only by **manual dispatch** with a full 40-hex SHA, or on a `v*` tag (only admins can create one). **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), only `main` and `v*` tags may use it, administrators cannot bypass it, and it holds no secrets. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.**
+`.github/workflows/docker-publish.yml` runs only by **manual dispatch** from `main` with a full 40-hex SHA. A tag publishes nothing. **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), whoever starts or re-runs the run cannot approve it, administrators cannot bypass it, and it holds no secrets. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.** The older `docker-images.yml` stays disabled in the Actions settings; never enable it.
 
-1. Actions → Docker images → Run workflow. In `sha`, enter the full commit. Choose `environment` (`staging`, the default, or `production`). `version` is optional. A `v*` tag always builds for staging.
+1. Actions → Docker publish → Run workflow. In `sha`, enter the full commit. Choose `environment` (`staging`, the default, or `production`). `version` is optional.
    - **staging** builds both images. The dashboard is tagged `sha-<commit>-staging`.
    - **production** builds **only the dashboard**, tagged `sha-<commit>-production`, with `DOCKER_PUBLIC_API_URL_PRODUCTION` baked in. The api image is the same for every environment, so publish staging for the commit first. Job verify fails if `sha-<commit>` of the api does not exist.
 2. Job **resolve** checks these things:
    - the SHA is 40 hex characters and exists in the repository;
-   - CI passed on it, including the docker-stack job;
+   - the latest CI run on `main` for it passed, with every job passed: lint/test, docker-stack, both desktop jobs and the installers (only the manual browser suites may be skipped);
+   - the latest Security run on `main` for it passed, every job within the last 24 hours. Too old: open that run and use *Re-run all jobs* (possible for 30 days after the run first started);
+   - only runs started by a push or by the schedule count. A CI or Security run started by hand (*Run workflow*) does not count, so re-run the existing run instead;
    - the API URL passes the guard;
    - the environment `docker-publish` has a required reviewer;
    - the commit is on `main`, and a manual run was started from `main`.
 3. **Approval.** The run stops with "Waiting for review". Check the commit and the API origin in the run summary, then use *Review deployments* to approve or reject. Nothing is built or pushed before that.
 4. Job **image** runs once per image (api, dashboard):
    1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
-   2. The dashboard is built once without pushing, and its bundle is checked: it must contain the approved origin and no production address.
-   3. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
+   2. Each image is built once without pushing. The dashboard's bundle is checked: it must contain the approved origin and no production address.
+   3. The CI and Security checks run again, and the approver must not be whoever started or re-ran the run.
+   4. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
 5. Job **verify** checks the published images:
    - it pulls both images back by digest;
    - each must have exactly one `linux/amd64` manifest;
@@ -618,5 +621,5 @@ Never delete the project and run a prune before redeploying.
 | `Pool overlaps with other one on this address space` | Another Docker network uses `172.31.252.0/24`. Set `DOCKER_NETWORK_SUBNET` / `DOCKER_NETWORK_GATEWAY`. |
 | `env_file … unknown field` / `depends_on condition` not supported | Docker Manager's Compose is older than 2.24. Ask Hostinger, or deploy over SSH with `docker compose -p insight-workfolio -f compose.yaml up -d`, using the same file and variables. |
 | `Conflict. The container name "/insight-workfolio-staging-api" is already in use` | Another project already runs this environment. You are deploying under the wrong project name (§6). Do not remove the other container. |
-| `manifest unknown` for `…-dashboard:sha-<commit>-production` | The production dashboard was not published. Run docker-images.yml with `environment: production` (§4). |
+| `manifest unknown` for `…-dashboard:sha-<commit>-production` | The production dashboard was not published. Run docker-publish.yml with `environment: production` (§4). |
 | Variables seem ignored | Check what Compose received [read-only]: run `docker compose -p $P exec api printenv JWT_SECRET \| wc -c` (it prints a length, never the value), then look at the project directory Docker Manager created on the VPS (Hostinger's API reference names `/docker/<project>/`). |

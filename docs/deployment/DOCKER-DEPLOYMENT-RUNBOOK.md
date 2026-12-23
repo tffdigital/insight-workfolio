@@ -85,12 +85,12 @@ Check 6 matters because a volume's name proves nothing: the `local` driver can p
 
 ## 1. Build
 
-Images for staging and production are built **only** by `.github/workflows/docker-images.yml`, never on the VPS.
+Images for staging and production are built **only** by `.github/workflows/docker-publish.yml`, never on the VPS.
 
 **Publish** [STATE, GitHub]. This needs the owner's approval in the `docker-publish` environment.
 
 ```bash
-gh workflow run docker-images.yml --ref main -f sha=<40-hex commit on main with green docker-stack CI>
+gh workflow run docker-publish.yml --ref main -f sha=<40-hex commit on main with green CI and Security>
 gh run watch <run-id>        # [RO] the verify job prints the compose URL and WORKFOLIO_BUILD_COMMIT line
 ```
 

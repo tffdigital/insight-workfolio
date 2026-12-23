@@ -41,7 +41,7 @@ running_api() { docker ps -q --no-trunc --filter "label=com.docker.compose.proje
 before=$(running_api)
 
 for i in $(q '[.services.api.image, .services.dashboard.image] | .[]'); do
-  docker image inspect "$i" > /dev/null 2>&1 || docker pull -q "$i" > /dev/null || die "image $i is not published (for production: docker-images.yml with environment production)"
+  docker image inspect "$i" > /dev/null 2>&1 || docker pull -q "$i" > /dev/null || die "image $i is not published (for production: docker-publish.yml with environment production)"
   echo "image present: $i"
 done
 

@@ -16,7 +16,7 @@ const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 const compose = read("compose.yaml");
 const template = read("docs/deployment/hostinger-environment-template.txt");
 const guide = read("docs/deployment-hostinger-docker.md");
-const workflow = read(".github/workflows/docker-images.yml");
+const workflow = read(".github/workflows/docker-publish.yml");
 
 /** Left out of compose.yaml on purpose (guide, section 7). Adding a name here is a decision, not a fix. */
 const LEFT_OUT = ["DATABASE_AUTH_TOKEN", "GRAPH_FOLDER_ID", "SCREENSHOT_LOCAL_DIR"];
@@ -109,8 +109,8 @@ test("staging hostnames are under tffdigital.tech (tffdigital.com has no staging
   assert.match(guide, /--email you@tffdigital\.com/, "the admin mailbox example is not a hostname");
 });
 
-// The real script of job "resolve", with a stand-in for `gh`: no network, nothing is published.
-test("publishing gates: only a commit on main with a passed Docker job, and a tag only with the API URL set", () => {
+// The real script of job "resolve" and the real publish-gate.sh, with a stand-in for `gh`: no network, nothing is published.
+test("publishing gates: only a commit on main with passed CI and Security runs, before and after the approval", () => {
   const SHA = "0123456789abcdef0123456789abcdef01234567";
   const script = workflow.slice(workflow.indexOf("- id: r\n")).match(/ {8}run: \|\n((?: {10}.*\n|\n)+)/)![1]!.replace(/^ {10}/gm, "");
   const dir = mkdtempSync(join(tmpdir(), "wf-publish-"));
@@ -120,43 +120,72 @@ case "$2" in
   */environments/docker-publish) echo "$FAKE_REVIEWERS" ;;
   */compare/*) echo "$FAKE_COMPARE" ;;
   */commits/*) echo ok ;;
-  */jobs*) echo "$FAKE_JOB" ;;
-  */runs*) echo 1 ;;
+  *) # A gate request: the fixture for it, through the script's own jq filter. "error" is a failed request.
+    case "$2" in
+      */actions/workflows/ci.yml/runs"?head_sha=${SHA}&branch=main&per_page=100") json=$FAKE_CI ;;
+      */actions/workflows/security.yml/runs"?head_sha=${SHA}&branch=main&per_page=100") json=$FAKE_SECURITY ;;
+      */actions/runs/1[0-9]/jobs"?per_page=100") json=$FAKE_CI_JOBS ;;
+      */actions/runs/2[0-9]/jobs"?per_page=100") json=$FAKE_SECURITY_JOBS ;;
+      */actions/runs/77/approvals) json=$FAKE_APPROVALS ;;
+      *) echo "unexpected gh call: $2" >&2; exit 1 ;;
+    esac
+    [ "$json" != error ] || { echo '{"message":"Server Error"}'; exit 1; }
+    printf '%s' "$json" | jq -r "$4" ;;
 esac
 `);
     chmodSync(join(dir, "gh"), 0o755);
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+/, "");
+    type Run = { status?: string; conclusion?: string | null; event?: string; head_branch?: string; head_sha?: string; run_started_at?: string | null };
+    // Runs of CI are 10, 11, …; of Security 20, 21, …. The first one listed is the last one created, as in the API.
+    const runs = (first: number, ...list: Run[]) => JSON.stringify({
+      workflow_runs: list.map((run, i) => ({ id: first + i, status: "completed", conclusion: "success", event: "push", head_branch: "main", head_sha: SHA, run_started_at: ago(i + 1), ...run })),
+    });
+    const jobs = (...list: { name?: string; conclusion?: string | null; started_at?: string }[]) =>
+      JSON.stringify({ jobs: list.map((entry) => ({ name: "stack", conclusion: "success", started_at: ago(1), ...entry })) });
+    const approvals = (...list: { login?: string; state?: string; environment?: string }[]) =>
+      JSON.stringify(list.map((a) => ({ state: a.state ?? "approved", user: { login: a.login ?? "owner" }, environments: [{ name: a.environment ?? "docker-publish" }] })));
+    // The jobs of a push run of CI, by their names in ci.yml (the last test checks them against it).
+    const DESKTOP = ["Lint, typecheck, tests, dashboard smoke", "macOS desktop (cargo test + clippy, unsigned universal DMG)", "Windows desktop (cargo test + clippy, unsigned NSIS installer)", "Installers (Windows + macOS present and verified)"];
+    const ciJobs = (...change: { name: string; conclusion?: string | null }[]) => jobs(
+      ...[{ name: "stack" }, ...DESKTOP.map((name) => ({ name })), { name: "Browser suites (manual)", conclusion: "skipped" }]
+        .map((entry) => change.find((c) => c.name === entry.name) ?? entry).filter((entry) => entry.conclusion !== "absent"));
+    const base = {
+      PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", DOCKER_STACK_JOB: "stack", GITHUB_RUN_ID: "77", GITHUB_ACTOR: "dev", GITHUB_TRIGGERING_ACTOR: "dev",
+      FAKE_COMPARE: "ahead", FAKE_REVIEWERS: "1", FAKE_CI: runs(10, {}), FAKE_CI_JOBS: ciJobs(),
+      FAKE_SECURITY: runs(20, {}), FAKE_SECURITY_JOBS: jobs({ name: "npm" }, { name: "rust" }), FAKE_APPROVALS: approvals({}),
+    };
+    // The second check, in job "image" after the approval: the commit is given, resolve does not run.
+    const recheck = (env: Record<string, string>) => {
+      const r = spawnSync("bash", ["deploy/docker/publish-gate.sh", "approved"], { cwd: fileURLToPath(root), encoding: "utf8", env: { ...base, SHA, ...env } });
+      return { ok: r.status === 0, out: r.stdout + r.stderr };
+    };
     const resolve = (env: Record<string, string>) => {
       const output = join(dir, "output");
       writeFileSync(output, "");
       const r = spawnSync("bash", ["-c", script], {
         cwd: fileURLToPath(root), encoding: "utf8",
         env: {
-          PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_SHA: SHA, REPO: "o/r", DOCKER_STACK_JOB: "stack",
-          EVENT: "workflow_dispatch", REF: "refs/heads/main", REF_NAME: "main", INPUT_SHA: SHA, INPUT_VERSION: "", INPUT_ENVIRONMENT: "",
-          DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.tech", DOCKER_PUBLIC_API_URL_PRODUCTION: "",
-          FAKE_COMPARE: "ahead", FAKE_JOB: "success", FAKE_REVIEWERS: "1", ...env,
+          ...base, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, "summary"), REPO: "o/r",
+          EVENT: "workflow_dispatch", REF: "refs/heads/main", INPUT_SHA: SHA, INPUT_VERSION: "", INPUT_ENVIRONMENT: "",
+          DOCKER_PUBLIC_API_URL: "https://workfolio.tffdigital.tech", DOCKER_PUBLIC_API_URL_PRODUCTION: "", ...env,
         },
       });
       return { ok: r.status === 0, out: r.stdout + r.stderr, result: readFileSync(output, "utf8") };
     };
-    const tag = { EVENT: "push", REF: "refs/tags/v1.2.3", REF_NAME: "v1.2.3" };
     const manual = resolve({});
     assert.ok(manual.ok, manual.out);
     assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.tech\nenvironment=staging\nimages=["api","dashboard"]\n`);
-    const tagged = resolve({ ...tag, FAKE_COMPARE: "identical", INPUT_ENVIRONMENT: "production" });
-    assert.match(tagged.result, /version=1\.2\.3\n/);
-    assert.match(tagged.result, /environment=staging\n/, "a tag always builds staging (no inputs on push)");
+    assert.match(resolve({ INPUT_VERSION: "1.2.3" }).result, /version=1\.2\.3\n/);
     // Production: its own origin, dashboard only (the api image is shared and published by staging first).
     const prod = resolve({ INPUT_ENVIRONMENT: "production", DOCKER_PUBLIC_API_URL_PRODUCTION: "https://WORKFOLIO-API.example-prod.com/" });
     assert.ok(prod.ok, prod.out);
     assert.equal(prod.result, `sha=${SHA}\nversion=\napi_url=https://workfolio-api.example-prod.com\nenvironment=production\nimages=["dashboard"]\n`);
     for (const [why, env, message] of [
-      ["a tag without the variable", { ...tag, DOCKER_PUBLIC_API_URL: "" }, /DOCKER_PUBLIC_API_URL is not set/],
-      ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /run this workflow from main/],
+      ["a tag push", { EVENT: "push", REF: "refs/tags/v1.2.3" }, /by hand from main/],
+      ["a manual run on a tag", { REF: "refs/tags/v1.2.3" }, /by hand from main/],
+      ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /by hand from main/],
       ["a commit that is not on main", { FAKE_COMPARE: "behind" }, /is not on main/],
-      ["a tag on a commit that is not on main", { ...tag, FAKE_COMPARE: "diverged" }, /is not on main/],
       ["an environment without a required reviewer", { FAKE_REVIEWERS: "0" }, /no required reviewer/],
-      ["a skipped Docker job", { FAKE_JOB: "skipped" }, /no successful CI run/],
       ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
       ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
       ["the production hostname", { DOCKER_PUBLIC_API_URL: "https://srv2130302.hstgr.cloud" }, /refused/],
@@ -170,6 +199,93 @@ esac
       assert.equal(r.ok, false, why);
       assert.match(r.out, message, why);
       assert.equal(r.result, "", `${why}: no output for the publishing jobs`);
+    }
+
+    const failed: Run = { conclusion: "failure" };
+    for (const [why, env] of [
+      ["everything passed", {}],
+      ["a scheduled Security pass for the same commit", { FAKE_SECURITY: runs(20, { event: "schedule" }, {}) }],
+      ["a failed run whose later run passed", { FAKE_SECURITY: runs(20, {}, failed) }],
+      ["an older run that was re-run last, and passed", { FAKE_CI: runs(10, failed, { run_started_at: ago(0) }) }],
+      ["a failed pull request run next to a passed run on main", { FAKE_CI: runs(10, { ...failed, event: "pull_request" }, {}) }],
+      ["a manually started run next to a passed push run: it is not looked at", { FAKE_CI: runs(10, { ...failed, event: "workflow_dispatch" }, {}) }],
+      ["the browser suites ran and passed", { FAKE_CI_JOBS: ciJobs({ name: "Browser suites (manual)" }) }],
+    ] as const) {
+      for (const r of [resolve(env), recheck(env)]) assert.ok(r.ok, `${why}: ${r.out}`);
+    }
+    const never = /missing, unfinished or not successful/;
+    // Each case is refused before the approval and again after it.
+    for (const [what, runsKey, jobsKey, first] of [["CI", "FAKE_CI", "FAKE_CI_JOBS", 10], ["Security", "FAKE_SECURITY", "FAKE_SECURITY_JOBS", 20]] as const) {
+      for (const [why, env, message] of [
+        ["no run", { [runsKey]: runs(first) }, never],
+        ...["failure", "cancelled", "skipped", "timed_out", "neutral", "action_required", "stale", "startup_failure"].map(
+          (conclusion) => [`conclusion ${conclusion}`, { [runsKey]: runs(first, { conclusion }) }, never] as const),
+        ...["queued", "in_progress", "waiting"].map((status) => [`status ${status}`, { [runsKey]: runs(first, { status }) }, never] as const),
+        ["a later failed run after a pass", { [runsKey]: runs(first, failed, {}) }, never],
+        ["an older run that was re-run last, and failed", { [runsKey]: runs(first, {}, { ...failed, run_started_at: ago(0) }) }, never],
+        ["a pull request run only", { [runsKey]: runs(first, { event: "pull_request" }) }, never],
+        ["a manually started run only", { [runsKey]: runs(first, { event: "workflow_dispatch" }) }, never],
+        ["a manually started pass after a failed push run", { [runsKey]: runs(first, { event: "workflow_dispatch" }, failed) }, never],
+        ["a run on another branch only", { [runsKey]: runs(first, { head_branch: "feature/x" }) }, never],
+        ["a run of another commit", { [runsKey]: runs(first, { head_sha: "f".repeat(40) }) }, never],
+        ["an API error", { [runsKey]: "error" }, new RegExp(`could not read the ${what} runs`)],
+        ["an empty answer", { [runsKey]: "" }, never],
+        ["an answer that is not JSON", { [runsKey]: "<html>" }, /could not read/],
+        ["an answer without runs", { [runsKey]: "{}" }, /could not read/],
+        ["a run without a start time", { [runsKey]: runs(first, { run_started_at: null }) }, /could not read/],
+        ["an API error reading the jobs", { [jobsKey]: "error" }, /could not read the jobs/],
+        ["an answer without jobs", { [jobsKey]: "{}" }, /could not read the jobs|did not pass/],
+        ["no jobs", { [jobsKey]: jobs() }, /did not pass/],
+        ["a skipped job", { [jobsKey]: jobs({ conclusion: "skipped" }) }, /did not pass/],
+        ["a job that is running again", { [jobsKey]: jobs({ conclusion: null }) }, /did not pass/],
+      ] as [string, Record<string, string>, RegExp][]) {
+        for (const [when, r] of [["before", resolve(env)], ["after", recheck(env)]] as const) {
+          assert.equal(r.ok, false, `${what}, ${why}, ${when} the approval`);
+          assert.match(r.out, message, `${what}, ${why}, ${when} the approval`);
+        }
+        assert.equal(resolve(env).result, "", `${what}, ${why}: no output for the publishing jobs`);
+      }
+    }
+    // CI: every job of the run counts, and the Docker, desktop and installer jobs must be there.
+    for (const name of ["stack", ...DESKTOP]) {
+      for (const conclusion of ["skipped", "failure", "cancelled", null, "absent"]) {
+        for (const [when, r] of [["before", resolve({ FAKE_CI_JOBS: ciJobs({ name, conclusion }) })], ["after", recheck({ FAKE_CI_JOBS: ciJobs({ name, conclusion }) })]] as const) {
+          assert.equal(r.ok, false, `CI job ${name} ${conclusion}, ${when} the approval`);
+          assert.match(r.out, /is missing, or a job did not pass/, `CI job ${name} ${conclusion}, ${when} the approval`);
+        }
+      }
+    }
+    for (const [why, FAKE_CI_JOBS] of [
+      ["the browser suites failed", ciJobs({ name: "Browser suites (manual)", conclusion: "failure" })],
+      ["another job was skipped", jobs(...(JSON.parse(ciJobs()) as { jobs: object[] }).jobs, { name: "Lint", conclusion: "skipped" })],
+    ] as const) {
+      for (const r of [resolve({ FAKE_CI_JOBS }), recheck({ FAKE_CI_JOBS })]) assert.match(r.out, /is missing, or a job did not pass/, why);
+    }
+    // The approver is compared without regard to case (GitHub logins are case-insensitive).
+    assert.ok(recheck({ GITHUB_ACTOR: "Dev", GITHUB_TRIGGERING_ACTOR: "DEV", FAKE_APPROVALS: approvals({ login: "Owner" }) }).ok);
+    for (const [why, env, message] of [
+      ["a renamed Docker job", { FAKE_CI_JOBS: jobs({ name: "other" }) }, /did not pass/],
+      ["the initiator approved, login in another case", { FAKE_APPROVALS: approvals({ login: "DEV" }) }, /cannot approve it/],
+      ["the reviewer re-ran it, login in another case", { GITHUB_TRIGGERING_ACTOR: "Owner" }, /cannot approve it/],
+      ["the reviewer started it, login in another case", { GITHUB_ACTOR: "OWNER" }, /cannot approve it/],
+      ["nobody is known to have started the run", { GITHUB_ACTOR: "" }, /cannot tell who started or re-ran/],
+      ["nobody is known to have re-run the run", { GITHUB_TRIGGERING_ACTOR: "" }, /cannot tell who started or re-ran/],
+      ["Security older than a day", { FAKE_SECURITY_JOBS: jobs({ started_at: ago(25) }) }, /older than 24 hours/],
+      ["Security re-run in part: one job is still the old one", { FAKE_SECURITY_JOBS: jobs({}, { started_at: ago(25) }) }, /older than 24 hours/],
+      ["a commit that is not 40 hex", { SHA: "0123456" }, /40-hex/],
+      ["the initiator approved", { FAKE_APPROVALS: approvals({ login: "dev" }) }, /cannot approve it/],
+      ["two approvals, one of them the initiator's", { FAKE_APPROVALS: approvals({ login: "owner" }, { login: "dev" }) }, /cannot approve it/],
+      ["the reviewer re-ran the run and approved that", { GITHUB_TRIGGERING_ACTOR: "owner" }, /cannot approve it/],
+      ["the reviewer started it, somebody else re-ran it", { GITHUB_ACTOR: "owner" }, /cannot approve it/],
+      ["no approval on record (administrator bypass, no protection)", { FAKE_APPROVALS: "[]" }, /cannot approve it/],
+      ["a rejection only", { FAKE_APPROVALS: approvals({ state: "rejected" }) }, /cannot approve it/],
+      ["an approval of another environment", { FAKE_APPROVALS: approvals({ environment: "staging" }) }, /cannot approve it/],
+      ["an API error reading the approvals", { FAKE_APPROVALS: "error" }, /could not read who approved/],
+      ["approvals that are not a list of reviews", { FAKE_APPROVALS: '{"message":"x"}' }, /could not read who approved/],
+    ] as const) {
+      const r = recheck(env);
+      assert.equal(r.ok, false, why);
+      assert.match(r.out, message, why);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -185,11 +301,22 @@ test("publishing waits for the approval, and the required Docker check can never
   assert.match(job(workflow, "image"), /packages: write/);
   for (const name of ["resolve", "verify"]) assert.doesNotMatch(job(workflow, name), /packages: write/, name);
   assert.equal(workflow.match(/packages: write/g)!.length, 1);
+  // By hand only: a tag push would run the tagged commit's copy of the workflow, with that commit's gates.
+  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n(?: {4}.*\n)+\n/m);
+  // The old file name is disabled in the Actions settings; a file of that name would not run, or would revive old tags.
+  assert.ok(!existsSync(new URL(".github/workflows/docker-images.yml", root)));
+  // The second check is unconditional, uses the workflow's own copy of the script, and is the step right before the only push.
+  assert.match(job(workflow, "image"), / {6}- name: CI, Security and the approval still allow publishing\n {8}env:\n(?: {10}.*\n)+ {8}run: bash \.workflow\/deploy\/docker\/publish-gate\.sh approved\n\n {6}- id: build\n(?: {8}.*\n)+? {10}push: true\n/);
+  assert.equal(workflow.match(/push: true/g)!.length, 1);
   const stack = job(read(".github/workflows/ci.yml"), "docker-stack");
-  // Branch protection on main and docker-images.yml both go by this name.
+  // Branch protection on main and docker-publish.yml both go by this name.
   const name = "Docker images build and compose stack runs (no push)";
   assert.ok(stack.startsWith(`    name: ${name}\n`));
   assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
+  // publish-gate.sh names the other jobs it requires, and the one it lets be skipped; ci.yml must have each under that name.
+  const named = [...read("deploy/docker/publish-gate.sh").matchAll(/^ {4}"([^"]+)"|\.name != "([^"]+)"/gm)].map((m) => m[1] ?? m[2]!);
+  assert.equal(named.length, 5);
+  for (const job of named) assert.ok(read(".github/workflows/ci.yml").includes(`\n    name: ${job}\n`), job);
   assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
 });
 

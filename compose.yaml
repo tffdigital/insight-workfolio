@@ -124,7 +124,7 @@ services:
 
   dashboard:
     <<: *hardening
-    # The API origin is baked in, so each environment has its own image (docker-images.yml).
+    # The API origin is baked in, so each environment has its own image (docker-publish.yml).
     image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT}
     restart: unless-stopped
     depends_on:

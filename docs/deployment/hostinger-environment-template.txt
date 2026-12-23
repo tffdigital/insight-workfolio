@@ -18,7 +18,7 @@ How to use
   or OneDrive folder. A shared JWT_SECRET would let tokens from one stack sign in to the other.
     JWT_SECRET:          node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
     ONEDRIVE_TOKEN_KEY:  openssl rand -base64 32
-- WORKFOLIO_BUILD_COMMIT: the full 40-character commit whose images docker-images.yml published. The run summary
+- WORKFOLIO_BUILD_COMMIT: the full 40-character commit whose images docker-publish.yml published. The run summary
   prints it together with the compose URL. Change only this line to deploy another commit.
 - WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME have no default. They choose the dashboard image
   (sha-<commit>-<environment>) and the data volume, and the volume's ENVIRONMENT marker must match

@@ -14,7 +14,7 @@ One `compose.yaml` (repo root) serves every environment. `WORKFOLIO_ENVIRONMENT`
 | `check-compose.sh` | Static checks of the root `compose.yaml` (read-only, runs anywhere) |
 | `ci-check.sh` | End-to-end stack test on a disposable CI runner |
 | `public_api_url.py` (+ test) | Guard for the API origin baked into the dashboard image |
-| `tag-absent.sh`, `check-dashboard-image.sh` | Publishing guards used by `.github/workflows/docker-images.yml` |
+| `publish-gate.sh`, `tag-absent.sh`, `check-dashboard-image.sh` | Publishing guards used by `.github/workflows/docker-publish.yml` |
 | `legacy/` | **Quarantined** host Blue/Green files (D0 F-17). Not used. They refuse to render without an explicit data directory, because their old default was production's `/var/lib/workfolio` |
 
 Container paths are not host paths. `/var/lib/workfolio` inside a container is the Docker volume. On the VPS, the host's own `/var/lib/workfolio` is the **systemd production** database.

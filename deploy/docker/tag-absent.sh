@@ -3,7 +3,7 @@
 #   deploy/docker/tag-absent.sh https://ghcr.io tffdigital/insight-workfolio-api sha-<40 hex>
 # Auth: REGISTRY_USER + REGISTRY_TOKEN (GHCR: the workflow's GITHUB_TOKEN) for a bearer token; none for a local
 # test registry. Exit 1: the tag exists (its digest is printed). Exit 2: could not tell (fails closed).
-# Used by .github/workflows/docker-images.yml; tested by deploy/docker/ci-check.sh against a local registry.
+# Used by .github/workflows/docker-publish.yml; tested by deploy/docker/ci-check.sh against a local registry.
 set -euo pipefail
 [ $# = 3 ] || { echo "usage: tag-absent.sh <registry url> <repository> <tag>" >&2; exit 2; }
 registry=$1 repo=$2 tag=$3

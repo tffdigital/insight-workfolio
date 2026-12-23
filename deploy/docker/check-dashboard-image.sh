@@ -5,7 +5,7 @@
 # - the browser bundle (.next/static) has <api origin> baked in;
 # - nothing in the image names the systemd production API (PRODUCTION_IPS/HOSTS in public_api_url.py), and the browser
 #   bundle has no other API fallback (localhost:4000).
-# Used by .github/workflows/docker-images.yml (before push) and deploy/docker/ci-check.sh.
+# Used by .github/workflows/docker-publish.yml (before push) and deploy/docker/ci-check.sh.
 # shellcheck disable=SC2015  # "A && pass || fail": pass only echoes
 set -euo pipefail
 [ $# = 3 ] || { echo "usage: check-dashboard-image.sh <image> <api origin> <commit>" >&2; exit 2; }
