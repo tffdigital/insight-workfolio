@@ -171,7 +171,7 @@ workfolio-app.tffdigital.tech {
 }
 ```
 
-The API block does not compress, and it copies production's body limit and stream settings from `Caddyfile.ip`, which fixes P3-29. Applying this needs a Caddy restart (`admin off`), which briefly interrupts production.
+The API block does not compress, and it copies production's body limit and stream settings from `Caddyfile.ip`, which fixes P3-29. Applying this needs a Caddy restart (`admin off`), which briefly interrupts production. Back up the live Caddyfile before the blocks are appended; the order, the undo and the `install-vps.sh` warning are in the guide's Caddy section (`docs/deployment-hostinger-docker.md`).
 
 ---
 
