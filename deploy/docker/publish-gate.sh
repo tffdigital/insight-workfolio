@@ -15,6 +15,9 @@
 # A person starts and re-runs a publish, and a person approves it. Started or re-run by an app or a workflow
 # (github-actions[bot], <app>[bot]), the reviewer behind that dispatch would be "somebody else" and could approve their
 # own publish: refused in both modes, as is an approval by an app.
+# One page of 100 is read per list, never more. A list the API says is longer (total_count) refuses: the deciding run
+# or a failed job could be on the page that was not read. So does a list without a numeric total_count. The approvals
+# are a plain list without a count: one entry per review of this run, far below a page.
 # Anything missing, unfinished, unreadable or malformed refuses. Needs GH_TOKEN with actions: read.
 set -euo pipefail
 export SHA DOCKER_STACK_JOB
@@ -31,17 +34,22 @@ api="repos/$GITHUB_REPOSITORY/actions"
 passed_run() {
   local id
   id=$(gh api "$api/workflows/$1/runs?head_sha=$SHA&branch=main&per_page=100" --jq '
+    if (.total_count | type) != "number" then error("no total_count")
+    elif .total_count > (.workflow_runs | length) then "truncated" else
     [.workflow_runs[] | select(.head_sha == env.SHA and .head_branch == "main"
       and (.event == "push" or .event == "schedule"))]
     | max_by(.run_started_at | fromdateiso8601)
-    | select(.status == "completed" and .conclusion == "success") | .id') || die "could not read the $2 runs for $SHA"
+    | select(.status == "completed" and .conclusion == "success") | .id end') || die "could not read the $2 runs for $SHA"
+  [ "$id" != truncated ] || die "more than 100 $2 runs on main for $SHA; cannot decide which one is the latest"
   [[ "$id" =~ ^[0-9]+$ ]] || die "the latest $2 run on main for $SHA is missing, unfinished or not successful"
   echo "$id"
 }
 # The jobs of run $1 satisfy the jq condition $2; otherwise refuse with $3.
 jobs_ok() {
   local ok
-  ok=$(gh api "$api/runs/$1/jobs?per_page=100" --jq "$2") || die "could not read the jobs of run $1"
+  ok=$(gh api "$api/runs/$1/jobs?per_page=100" --jq "if (.total_count | type) != \"number\" then error(\"no total_count\")
+    elif .total_count > (.jobs | length) then \"truncated\" else $2 end") || die "could not read the jobs of run $1"
+  [ "$ok" != truncated ] || die "run $1 has more than 100 jobs; cannot decide whether every one passed"
   [ "$ok" = true ] || die "$3"
 }
 

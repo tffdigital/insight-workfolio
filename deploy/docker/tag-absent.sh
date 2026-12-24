@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exit 0 only when <tag> does NOT exist yet in <registry>/<repository>, so a published tag is never overwritten.
 #   deploy/docker/tag-absent.sh https://ghcr.io tffdigital/insight-workfolio-api sha-<40 hex>
-# Auth: REGISTRY_USER + REGISTRY_TOKEN (GHCR: the workflow's GITHUB_TOKEN) for a bearer token; none for a local
+# Auth: REGISTRY_USER + REGISTRY_TOKEN (GHCR: the workflow's GITHUB_TOKEN, which only reads) for a bearer token; none for a local
 # test registry. Exit 1: the tag exists (its digest is printed). Exit 2: could not tell (fails closed).
 # Used by .github/workflows/docker-publish.yml; tested by deploy/docker/ci-check.sh against a local registry.
 set -euo pipefail

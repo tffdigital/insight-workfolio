@@ -1,8 +1,9 @@
 // The root compose.yaml (Hostinger Docker Manager) against the API's own settings, and the facts its guide states.
 // Text only: no Docker needed, so it runs with the API tests. deploy/docker/ci-check.sh runs the real stack.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +120,7 @@ test("publishing gates: only a commit on main with passed CI and Security runs, 
 echo "$2" >> "$0.calls"
 case "$2" in
   */environments/docker-publish) printf '%s' "$FAKE_ENVIRONMENT" | jq -r "$4" ;;
+  */environments/docker-publish/deployment-branch-policies"?per_page=100") printf '%s' "$FAKE_REFS" | jq -r "$4" ;;
   */compare/*) echo "$FAKE_COMPARE" ;;
   */commits/*) echo ok ;;
   *) # A gate request: the fixture for it, through the script's own jq filter. "error" is a failed request.
@@ -139,15 +141,21 @@ esac
     type Run = { status?: string; conclusion?: string | null; event?: string; head_branch?: string; head_sha?: string; run_started_at?: string | null };
     // Runs of CI are 10, 11, …; of Security 20, 21, …. The first one listed is the last one created, as in the API.
     const runs = (first: number, ...list: Run[]) => JSON.stringify({
+      total_count: list.length,
       workflow_runs: list.map((run, i) => ({ id: first + i, status: "completed", conclusion: "success", event: "push", head_branch: "main", head_sha: SHA, run_started_at: ago(i + 1), ...run })),
     });
     const jobs = (...list: { name?: string; conclusion?: string | null; started_at?: string }[]) =>
-      JSON.stringify({ jobs: list.map((entry) => ({ name: "stack", conclusion: "success", started_at: ago(1), ...entry })) });
+      JSON.stringify({ total_count: list.length, jobs: list.map((entry) => ({ name: "stack", conclusion: "success", started_at: ago(1), ...entry })) });
+    // The same answer with another count than the entries it lists: the API has more than the one page that is read. undefined: no count.
+    const counted = (json: string, total_count: unknown) => JSON.stringify({ ...(JSON.parse(json) as object), total_count });
+    const hundred = <T>(entry: T) => Array.from({ length: 100 }, () => entry);
     // The environment as the API describes it: one reviewer, self-review prevented, no bypass for administrators.
     const environment = (over: { reviewers?: unknown[]; prevent_self_review?: boolean; can_admins_bypass?: boolean } = {}) => {
       const e = { reviewers: [{ type: "User" }], prevent_self_review: true, can_admins_bypass: false, ...over };
-      return JSON.stringify({ can_admins_bypass: e.can_admins_bypass, protection_rules: [{ type: "branch_policy" }, { type: "required_reviewers", prevent_self_review: e.prevent_self_review, reviewers: e.reviewers }] });
+      return JSON.stringify({ can_admins_bypass: e.can_admins_bypass, deployment_branch_policy: { protected_branches: false, custom_branch_policies: true }, protection_rules: [{ type: "branch_policy" }, { type: "required_reviewers", prevent_self_review: e.prevent_self_review, reviewers: e.reviewers }] });
     };
+    // The refs that may use the environment, as the API lists them. The default is the branch main alone.
+    const refs = (list: { name: string; type: string }[] = [{ name: "main", type: "branch" }], count: unknown = list.length) => JSON.stringify({ total_count: count, branch_policies: list });
     // The API also names the account's type ("User", "Bot"); left out here unless a case is about it.
     const approvals = (...list: { login?: string; state?: string; environment?: string; type?: string }[]) =>
       JSON.stringify(list.map((a) => ({ state: a.state ?? "approved", user: { login: a.login ?? "owner", ...(a.type === undefined ? {} : { type: a.type }) }, environments: [{ name: a.environment ?? "docker-publish" }] })));
@@ -158,7 +166,7 @@ esac
         .map((entry) => change.find((c) => c.name === entry.name) ?? entry).filter((entry) => entry.conclusion !== "absent"));
     const base = {
       PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", DOCKER_STACK_JOB: "stack", GITHUB_RUN_ID: "77", GITHUB_ACTOR: "dev", GITHUB_TRIGGERING_ACTOR: "dev",
-      FAKE_COMPARE: "ahead", FAKE_ENVIRONMENT: environment(), FAKE_CI: runs(10, {}), FAKE_CI_JOBS: ciJobs(),
+      FAKE_COMPARE: "ahead", FAKE_ENVIRONMENT: environment(), FAKE_REFS: refs(), FAKE_CI: runs(10, {}), FAKE_CI_JOBS: ciJobs(),
       FAKE_SECURITY: runs(20, {}), FAKE_SECURITY_JOBS: jobs({ name: "npm" }, { name: "rust" }), FAKE_APPROVALS: approvals({}),
     };
     // publish-gate.sh by itself, the commit given. undefined leaves a variable unset.
@@ -185,6 +193,8 @@ esac
     assert.ok(manual.ok, manual.out);
     assert.equal(manual.result, `sha=${SHA}\nversion=\napi_url=https://workfolio.tffdigital.tech\nenvironment=staging\nimages=["api","dashboard"]\n`);
     assert.match(resolve({ INPUT_VERSION: "1.2.3" }).result, /version=1\.2\.3\n/);
+    // No ref may use the environment: the locked state between publishes. Job resolve passes; GitHub then refuses job image.
+    assert.ok(resolve({ FAKE_REFS: refs([]) }).ok, "an environment that no ref may use");
     // Production: its own origin, dashboard only (the api image is shared and published by staging first).
     const prod = resolve({ INPUT_ENVIRONMENT: "production", DOCKER_PUBLIC_API_URL_PRODUCTION: "https://WORKFOLIO-API.example-prod.com/" });
     assert.ok(prod.ok, prod.out);
@@ -201,9 +211,23 @@ esac
       ["an environment that does not say whether self-review is prevented", { FAKE_ENVIRONMENT: environment({ prevent_self_review: undefined }) }, /approve their own run or lets an administrator bypass/],
       ["an environment with two reviewer rules, one of which allows self-review", { FAKE_ENVIRONMENT: JSON.stringify({ can_admins_bypass: false, protection_rules: [
         { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User" }] }, { type: "required_reviewers", prevent_self_review: false, reviewers: [{ type: "User" }] }] }) }, /approve their own run or lets an administrator bypass/],
+      ["an environment that a tag may use too (v*)", { FAKE_REFS: refs([{ name: "main", type: "branch" }, { name: "v*", type: "tag" }]) }, /from a ref other than the branch main/],
+      ["an environment that another branch may use", { FAKE_REFS: refs([{ name: "release/*", type: "branch" }]) }, /from a ref other than the branch main/],
+      ["an environment that a tag named main may use", { FAKE_REFS: refs([{ name: "main", type: "tag" }]) }, /from a ref other than the branch main/],
+      ["an environment whose list of refs is longer than what was read", { FAKE_REFS: refs([{ name: "main", type: "branch" }], 2) }, /from a ref other than the branch main/],
+      ["an environment whose list of refs has no count", { FAKE_REFS: refs([{ name: "main", type: "branch" }], null) }, /from a ref other than the branch main/],
+      ["an environment whose list of refs cannot be read", { FAKE_REFS: "not json" }, /from a ref other than the branch main/],
+      ["an environment that every ref may use (no restriction)", { FAKE_ENVIRONMENT: JSON.stringify({ ...JSON.parse(environment()), deployment_branch_policy: null }) }, /from a ref other than the branch main/],
+      ["an environment that every protected branch may use", { FAKE_ENVIRONMENT: JSON.stringify({ ...JSON.parse(environment()), deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } }) }, /from a ref other than the branch main/],
       ["an environment that administrators can bypass", { FAKE_ENVIRONMENT: environment({ can_admins_bypass: true }) }, /approve their own run or lets an administrator bypass/],
       ["an environment that does not say whether administrators can bypass it", { FAKE_ENVIRONMENT: environment({ can_admins_bypass: undefined }) }, /approve their own run or lets an administrator bypass/],
       ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
+      // The version becomes a tag as it is written: never "latest", never anything the tag list could read as a second entry.
+      ["the version latest", { INPUT_VERSION: "latest" }, /version must be semver/],
+      ["a version with a v", { INPUT_VERSION: "v1.2.3" }, /version must be semver/],
+      ["a version of two numbers", { INPUT_VERSION: "1.2" }, /version must be semver/],
+      ["a version that carries a tag option", { INPUT_VERSION: "1.2.3,enable=true" }, /version must be semver/],
+      ["a version of two lines", { INPUT_VERSION: "1.2.3\nlatest" }, /version must be semver/],
       // Refused by the workflow itself ("sha must …"), before any request names it; the gate's own check ("SHA must …") is the second line.
       ["a short commit, by the workflow's own check", { INPUT_SHA: SHA.slice(1) }, /::error::sha must be a full 40-hex commit/],
       ["a commit one character too long", { INPUT_SHA: `${SHA}0` }, /::error::sha must be a full 40-hex commit/],
@@ -236,6 +260,11 @@ esac
       ["a failed pull request run next to a passed run on main", { FAKE_CI: runs(10, { ...failed, event: "pull_request" }, {}) }],
       ["a manually started run next to a passed push run: it is not looked at", { FAKE_CI: runs(10, { ...failed, event: "workflow_dispatch" }, {}) }],
       ["the browser suites ran and passed", { FAKE_CI_JOBS: ciJobs({ name: "Browser suites (manual)" }) }],
+      // A full page is still the whole list when the API counts no more than it holds.
+      ["exactly 100 runs and 100 jobs, each list complete", {
+        FAKE_CI: runs(10, ...hundred({})), FAKE_SECURITY: runs(20, ...hundred({})), FAKE_SECURITY_JOBS: jobs(...hundred({})),
+        FAKE_CI_JOBS: jobs(...(JSON.parse(ciJobs()) as { jobs: object[] }).jobs, ...hundred({ name: "extra" }).slice(6)),
+      }],
     ] as const) {
       for (const r of [resolve(env), recheck(env)]) assert.ok(r.ok, `${why}: ${r.out}`);
     }
@@ -264,6 +293,14 @@ esac
         ["no jobs", { [jobsKey]: jobs() }, /did not pass/],
         ["a skipped job", { [jobsKey]: jobs({ conclusion: "skipped" }) }, /did not pass/],
         ["a job that is running again", { [jobsKey]: jobs({ conclusion: null }) }, /did not pass/],
+        // One page is read. A list that is longer, or that does not say how long it is, decides nothing.
+        ["one more run than the page holds", { [runsKey]: counted(runs(first, {}), 2) }, new RegExp(`more than 100 ${what} runs on main for ${SHA}; cannot decide`)],
+        ["101 runs, 100 of them listed", { [runsKey]: counted(runs(first, ...hundred({})), 101) }, new RegExp(`more than 100 ${what} runs on main`)],
+        ["a failed run listed, a later one not", { [runsKey]: counted(runs(first, {}, failed), 3) }, new RegExp(`more than 100 ${what} runs on main`)],
+        ...[undefined, null, "1", "", [1], true].map((count) => [`runs counted as ${JSON.stringify(count)}`, { [runsKey]: counted(runs(first, {}), count) }, new RegExp(`could not read the ${what} runs`)] as const),
+        ["one more job than the page holds", { [jobsKey]: counted(base[jobsKey], (JSON.parse(base[jobsKey]) as { jobs: object[] }).jobs.length + 1) }, new RegExp(`run ${first} has more than 100 jobs; cannot decide`)],
+        ["101 jobs, 100 of them listed", { [jobsKey]: counted(jobs(...hundred({})), 101) }, /has more than 100 jobs/],
+        ...[undefined, null, "6", "", [6], true].map((count) => [`jobs counted as ${JSON.stringify(count)}`, { [jobsKey]: counted(base[jobsKey], count) }, /could not read the jobs/] as const),
       ] as [string, Record<string, string>, RegExp][]) {
         for (const [when, r] of [["before", resolve(env)], ["after", recheck(env)]] as const) {
           assert.equal(r.ok, false, `${what}, ${why}, ${when} the approval`);
@@ -361,11 +398,19 @@ esac
 const job = (text: string, name: string) => text.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n| {2}#.*\\n)+)`, "m"))![1]!;
 
 test("publishing waits for the approval, and the required Docker check can never pass by being skipped", () => {
-  // The only job that may write packages is the one behind the environment.
+  // The job that pushes is the one behind the environment, and it pushes with the environment's credential: no job of any
+  // workflow may write packages with the repository's own token, which every branch's workflows have.
   assert.match(job(workflow, "image"), /^ {4}environment: docker-publish$/m);
-  assert.match(job(workflow, "image"), /packages: write/);
-  for (const name of ["resolve", "verify"]) assert.doesNotMatch(job(workflow, name), /packages: write/, name);
-  assert.equal(workflow.match(/packages: write/g)!.length, 1);
+  const files = readdirSync(new URL(".github/workflows/", root));
+  assert.ok(files.includes("docker-publish.yml") && files.length >= 7, files.join());
+  for (const file of files) {
+    const text = read(`.github/workflows/${file}`);
+    // Whatever a workflow says about packages must be `read` or `none`, spelt plainly: an anchor, an alias or a tag
+    // (packages: *w, !!str write) could say `write` without the word being there.
+    for (const [, value] of text.matchAll(/^\s*["']?packages["']?\s*:(.*)$/gm)) assert.match(value!.replace(/\s+#.*$/, "").trim(), /^(read|none)$/, `${file}: packages:${value}`);
+    assert.doesNotMatch(text, /write-all|:\s+(?:&|\*|!!?)\w/, file);
+    assert.match(text, /^permissions:/m, `${file}: without its own permissions a workflow gets the repository's default, which may write packages`);
+  }
   // By hand only: a tag push would run the tagged commit's copy of the workflow, with that commit's gates.
   assert.match(workflow, /^on:\n {2}workflow_dispatch:\n(?: {4}.*\n)+\n/m);
   // The old file name is disabled in the Actions settings; a file of that name would not run, or would revive old tags.
@@ -395,7 +440,7 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
   assert.deepEqual(keys(yaml.match(/^on:\n((?: .*\n)+)/m)![1]!, 2), ["workflow_dispatch"]);
   assert.deepEqual(keys(yaml.slice(yaml.indexOf("\njobs:\n") + 1), 2), ["resolve", "image", "verify"]);
 
-  // No permission by default, and each job exactly its own: nothing may write but job image, and that only packages.
+  // No permission by default, and each job exactly its own: none may write anything.
   assert.match(yaml, /^permissions: \{\}$/m);
   assert.doesNotMatch(workflow, /write-all/);
   const permissions = (name: string) => {
@@ -404,7 +449,8 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
     return blocks[0]![1]!.trimEnd().split("\n").map((line) => line.replace(/ +#.*$/, "").trim());
   };
   assert.deepEqual(permissions("resolve"), ["contents: read", "actions: read"]);
-  assert.deepEqual(permissions("image"), ["contents: read", "actions: read", "packages: write"]);
+  assert.deepEqual(permissions("image"), ["contents: read", "actions: read", "packages: read"]);
+  assert.doesNotMatch(yaml, /: *["']?write/, "no permission to write, however it is spelt");
   assert.deepEqual(permissions("verify"), ["packages: read"]);
   assert.equal(yaml.match(/^ *permissions:/gm)!.length, 4);
 
@@ -427,8 +473,9 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
   const step = (header: string) => image.match(new RegExp(`^ {6}- ${header}\\n((?: {8}.*\\n)+)`, "m"))![1]!;
   // The order is the gate: tag check before any build, the second check directly before the push.
   assert.deepEqual([...image.matchAll(/^ {6}- (\w+: .*)$/gm)].map((m) => m[1]!.replace(/@.*$/, "")), [
-    "uses: actions/checkout", "uses: actions/checkout", "name: Confirm checkout matches the resolved commit", "uses: docker/setup-buildx-action", "uses: docker/login-action", "id: meta",
-    "name: Refuse to overwrite a published tag", "name: Build without pushing", "name: Dashboard bundle calls only the approved origin", "name: CI, Security and the approval still allow publishing", "id: build", "name: Summary",
+    "uses: actions/checkout", "uses: actions/checkout", "name: Confirm checkout matches the resolved commit", "uses: docker/setup-buildx-action", "id: meta",
+    "name: Refuse to overwrite a published tag", "name: Build without pushing", "name: Dashboard bundle calls only the approved origin",
+    "name: The environment holds the publishing credential", "uses: docker/login-action", "name: CI, Security and the approval still allow publishing", "id: build", "name: Summary",
   ]);
   // What is built is the gated commit and nothing else: the only `ref:` in the file, confirmed, and the only build context.
   assert.ok(image.includes([
@@ -447,12 +494,41 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
   ].join("\n")));
   assert.doesNotMatch(workflow, /latest=true|value=latest/);
   // Write-once: every tag the push will write is checked with the workflow's own script, and a failure stops the job.
-  const guard = step("name: Refuse to overwrite a published tag");
-  assert.ok(guard.includes("          TAGS: ${{ steps.meta.outputs.tags }}\n"));
-  assert.ok(guard.endsWith([
+  // A version is checked on every image of the set, for the commit that is built. Both checks read with the repository's token.
+  const guard = step("name: Refuse to overwrite a published tag").replace(/^ *#.*\n/gm, "");
+  assert.equal(guard, [
+    "        env:", "          REGISTRY_USER: ${{ github.actor }}", "          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "          TAGS: ${{ steps.meta.outputs.tags }}",
+    "          SHA: ${{ needs.resolve.outputs.sha }}", "          VERSION: ${{ needs.resolve.outputs.version }}",
     "        run: |", "          set -euo pipefail", "          while IFS= read -r ref; do", '            [ -n "$ref" ] || continue', "            tag=${ref##*:} repo=${ref#ghcr.io/}; repo=${repo%:*}",
-    '            bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"', '          done <<< "$TAGS"', "",
-  ].join("\n")));
+    '            bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"', '          done <<< "$TAGS"',
+    '          [ -z "$VERSION" ] || bash .workflow/deploy/docker/version-tag.sh https://ghcr.io "$SHA" "$VERSION"', "",
+  ].join("\n"));
+  // The tags of one version in version-tag.sh are the images and environments this workflow can publish.
+  assert.ok(workflow.includes("        options: [staging, production]\n"));
+  assert.ok(read("deploy/docker/version-tag.sh").includes("\nfor image in api: dashboard:-staging dashboard:-production; do\n"));
+  // The push logs in with the environment's credential and nothing else, after it was found to be there; the token is in no other step, job or expression.
+  const credential = "      - name: The environment holds the publishing credential\n" + step("name: The environment holds the publishing credential");
+  assert.equal(credential, [
+    "      - name: The environment holds the publishing credential", "        env:", "          GHCR_PUBLISH_USER: ${{ vars.GHCR_PUBLISH_USER }}", "          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}", "        run: |", "          set -euo pipefail",
+    '          [ -n "$GHCR_PUBLISH_USER" ] && [ -n "$GHCR_PUBLISH_TOKEN" ] || { echo "::error::environment docker-publish has no GHCR_PUBLISH_USER variable or no GHCR_PUBLISH_TOKEN secret; publishing is closed until both are set"; exit 1; }',
+    '          [ "${#GHCR_PUBLISH_USER}" -le 39 ] && [[ "$GHCR_PUBLISH_USER" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*$ ]] || { echo "::error::GHCR_PUBLISH_USER is not a GitHub login; publishing is closed until it names the account the token belongs to"; exit 1; }', "",
+  ].join("\n"));
+  const logins = [...yaml.matchAll(/^ {6}- uses: docker\/login-action@[0-9a-f]{40} # v[\d.]+\n(?: {8}.*\n)+/gm)].map((m) => m[0]);
+  assert.equal(logins.length, 2);
+  assert.equal(logins[0], [
+    "      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0", "        with:", "          registry: ghcr.io", "          username: ${{ vars.GHCR_PUBLISH_USER }}", "          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}", "",
+  ].join("\n"));
+  assert.ok(image.replace(/^ *(#.*)?\n/gm, "").includes(credential + logins[0]), "the login is the step after the check");
+  assert.ok(job(workflow, "verify").includes(logins[1]!.replace("vars.GHCR_PUBLISH_USER", "github.actor").replace("secrets.GHCR_PUBLISH_TOKEN", "secrets.GITHUB_TOKEN")) && logins[1]!.includes("secrets.GITHUB_TOKEN"), "verify reads with the repository's token");
+  assert.doesNotMatch(yaml.replace(credential, "").replace(logins[0]!, ""), /GHCR_PUBLISH/i, "the credential is named in those two steps only");
+  assert.deepEqual(image.match(/^ +password:.*$/gm), ["          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}"]);
+  // Every secret and token the file reads, comments aside: nothing reaches them by another spelling (secrets[…], toJSON(secrets), secrets: inherit).
+  assert.deepEqual(yaml.match(/\bsecrets\b[^\s}]*/gi), ["secrets.GITHUB_TOKEN", "secrets.GHCR_PUBLISH_TOKEN", "secrets.GHCR_PUBLISH_TOKEN", "secrets.GITHUB_TOKEN"]);
+  assert.deepEqual(yaml.match(/^.*(?:github\.token|secrets\.GITHUB_TOKEN).*$/gm)!.map((line) => line.trim()), [
+    "GH_TOKEN: ${{ github.token }}", "REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "GH_TOKEN: ${{ github.token }}", "password: ${{ secrets.GITHUB_TOKEN }}",
+  ]);
+  assert.equal(workflow.match(/secrets\.GHCR_PUBLISH_TOKEN/g)!.length, 2);
+  assert.equal(workflow.match(/vars\.GHCR_PUBLISH_USER/g)!.length, 2);
   assert.ok(step("id: build").includes("          push: true\n          tags: ${{ steps.meta.outputs.tags }}\n"));
   // The second check asks about the commit that is built (github.sha is main's head, whatever is published), under the one job name, as whoever GitHub says runs it.
   assert.equal(step("name: CI, Security and the approval still allow publishing"), [
@@ -488,6 +564,188 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
     "        if: matrix.image == 'dashboard'", "        env:", "          IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}", "          API_URL: ${{ needs.resolve.outputs.api_url }}", "          SHA: ${{ needs.resolve.outputs.sha }}",
     '        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"', "",
   ].join("\n"));
+});
+
+// The real step of job "image", run as GitHub runs it: an unset variable or secret arrives as an empty string.
+test("publishing credential: without the environment's variable and secret nothing is pushed, and the token is never printed", () => {
+  const script = workflow.slice(workflow.indexOf("- name: The environment holds the publishing credential\n")).match(/ {8}run: \|\n((?: {10}.*\n)+)/)![1]!.replace(/^ {10}/gm, "");
+  const TOKEN = "ghp_StandInTokenNeverPrinted0123456789";
+  const check = (user: string | undefined, token: string | undefined) => {
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH, GHCR_PUBLISH_USER: user, GHCR_PUBLISH_TOKEN: token } });
+    assert.ok(!(r.stdout + r.stderr).includes(TOKEN), `the token is printed for user ${JSON.stringify(user)}`);
+    return { status: r.status, out: r.stdout + r.stderr };
+  };
+  for (const user of ["tffdigital-publisher", "a", "A1-b2", "x".repeat(39)]) assert.deepEqual(check(user, TOKEN), { status: 0, out: "" }, user);
+  const missing = /^::error::environment docker-publish has no GHCR_PUBLISH_USER variable or no GHCR_PUBLISH_TOKEN secret; publishing is closed until both are set\n$/;
+  for (const [user, token] of [["tffdigital-publisher", ""], ["", TOKEN], ["", ""]] as const) {
+    const r = check(user, token);
+    assert.equal(r.status, 1, JSON.stringify([user, token]));
+    assert.match(r.out, missing);
+  }
+  // Not set at all (never so on GitHub): still closed.
+  for (const [user, token] of [["tffdigital-publisher", undefined], [undefined, TOKEN], [undefined, undefined]] as const) assert.notEqual(check(user, token).status, 0);
+  // A login: letters, digits and single hyphens between them, 39 at most. An app's name (x[bot]) is not one.
+  for (const user of ["x[bot]", "github-actions[bot]", "two words", " lead", "trail ", "-a", "a-", "a--b", "a_b", "a/b", "a.b", "${{ vars.X }}", "x".repeat(40), "user\nx", "user\n", "\n"]) {
+    const r = check(user, TOKEN);
+    assert.equal(r.status, 1, JSON.stringify(user));
+    assert.match(r.out, /^::error::GHCR_PUBLISH_USER is not a GitHub login; publishing is closed until it names the account the token belongs to\n$/, JSON.stringify(user));
+  }
+});
+
+// The real step "Refuse to overwrite a published tag" with the real tag-absent.sh and version-tag.sh, against a stand-in
+// for the registry's HTTP API in its own process (spawnSync blocks this one). A real registry: deploy/docker/ci-check.sh, 2b.
+test("write-once tags, and a version names one commit on every image even after a run that pushed only one (stand-in registry)", async () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+  const OTHER = "f".repeat(40);
+  const api = "tffdigital/insight-workfolio-api";
+  const dashboard = "tffdigital/insight-workfolio-dashboard";
+  const digest = (c: string) => `sha256:${c.repeat(64)}`;
+  const dir = mkdtempSync(join(tmpdir(), "wf-registry-"));
+  // tags.json: "<repository>:<tag>" to a digest, to an HTTP status, or to "" (found, but no digest in the answer). "auth": a token is required.
+  const server = spawn(process.execPath, ["-e", `
+const { createServer } = require("node:http");
+const { readFileSync } = require("node:fs");
+createServer((request, response) => {
+  const tags = JSON.parse(readFileSync(process.argv[1], "utf8"));
+  if (request.url.startsWith("/token?scope=repository:")) return response.end(JSON.stringify({ token: request.headers.authorization === "Basic " + Buffer.from("reader:stand-in").toString("base64") ? "bearer-ok" : "bearer-wrong" }));
+  const found = tags[request.url.replace("/v2/", "").replace("/manifests/", ":")];
+  if (request.method !== "HEAD") response.writeHead(405);
+  else if (tags.auth && request.headers.authorization !== "Bearer bearer-ok") response.writeHead(401);
+  else if (found === undefined) response.writeHead(404);
+  else if (typeof found === "number") response.writeHead(found);
+  else response.writeHead(200, found ? { "Docker-Content-Digest": found } : {});
+  response.end();
+}).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`, join(dir, "tags.json")], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const port = await new Promise<string>((resolve, reject) => {
+      server.stdout.once("data", (data) => resolve(String(data).trim()));
+      server.once("error", reject);
+      server.once("exit", () => reject(new Error("the stand-in registry did not start")));
+    });
+    const registry = `http://127.0.0.1:${port}`;
+    const block = workflow.slice(workflow.indexOf("- name: Refuse to overwrite a published tag\n")).match(/ {8}run: \|\n((?: {10}.*\n)+)/)![1]!.replace(/^ {10}/gm, "");
+    assert.equal(block.match(/https:\/\/ghcr\.io/g)!.length, 2);
+    symlinkSync(fileURLToPath(root), join(dir, ".workflow"));
+    // One job of the matrix: the tags it would push, as docker/metadata-action lists them.
+    const leg = (image: "api" | "staging" | "production", version: string, tags: Record<string, string | number | boolean>, env: Record<string, string> = {}, at = registry) => {
+      writeFileSync(join(dir, "tags.json"), JSON.stringify(tags));
+      const [repo, suffix] = image === "api" ? [api, ""] : [dashboard, `-${image}`];
+      const r = spawnSync("bash", ["-c", block.replaceAll("https://ghcr.io", at)], {
+        cwd: dir, encoding: "utf8",
+        env: { PATH: process.env.PATH, SHA, VERSION: version, TAGS: [`ghcr.io/${repo}:sha-${SHA}${suffix}`, ...(version ? [`ghcr.io/${repo}:${version}${suffix}`] : [])].join("\n") + "\n", ...env },
+      });
+      return { status: r.status, out: r.stdout + r.stderr };
+    };
+    const [A, B, C] = [digest("a"), digest("b"), digest("c")];
+    // This commit's own earlier pushes: the api by a first attempt, the staging dashboard by a staging run.
+    const apiPushed = { [`${api}:sha-${SHA}`]: A, [`${api}:1.2.3`]: A };
+    const stagingPushed = { [`${dashboard}:sha-${SHA}-staging`]: B, [`${dashboard}:1.2.3-staging`]: B };
+
+    // Allowed. Without a version only the job's own sha tag is asked about.
+    assert.deepEqual(leg("api", "", {}), { status: 0, out: `${api}:sha-${SHA} is not published yet\n` });
+    assert.deepEqual(leg("staging", "", { [`${api}:1.2.3`]: C }), { status: 0, out: `${dashboard}:sha-${SHA}-staging is not published yet\n` });
+    for (const [why, image, tags] of [
+      ["a version nothing carries yet", "api", {}],
+      ["a version nothing carries yet, dashboard", "staging", {}],
+      ["another version and another commit are published", "api", { [`${api}:sha-${OTHER}`]: C, [`${api}:1.2.2`]: C, [`${dashboard}:1.2.2-staging`]: B }],
+      ["the api job pushed, the dashboard job failed and is re-run", "staging", apiPushed],
+      ["the dashboard job pushed, the api job failed and is re-run", "api", stagingPushed],
+      ["production for a commit and version that staging published", "production", { ...apiPushed, ...stagingPushed }],
+    ] as const) {
+      const r = leg(image, "1.2.3", tags);
+      assert.equal(r.status, 0, `${why}: ${r.out}`);
+      assert.match(r.out, /1\.2\.3(-\w+)? is not published yet\n/, why);
+    }
+    assert.match(leg("staging", "1.2.3", apiPushed).out, new RegExp(`${api}:1\\.2\\.3 is this commit's image \\(${A}\\)\n`));
+
+    // Refused, exit 1: the version would name two commits.
+    for (const [why, image, tags] of [
+      ["the api of another commit has the version; its dashboard job had failed", "staging", { [`${api}:sha-${OTHER}`]: A, [`${api}:1.2.3`]: A }],
+      ["the same, and this commit's api was published earlier without a version", "staging", { [`${api}:sha-${OTHER}`]: A, [`${api}:1.2.3`]: A, [`${api}:sha-${SHA}`]: C }],
+      ["the staging dashboard of another commit has the version", "api", { [`${dashboard}:sha-${OTHER}-staging`]: B, [`${dashboard}:1.2.3-staging`]: B }],
+      ["the production dashboard of another commit has the version", "api", { [`${dashboard}:sha-${OTHER}-production`]: B, [`${dashboard}:1.2.3-production`]: B }],
+      ["production with a version that staging published for another commit", "production", { [`${api}:sha-${OTHER}`]: A, [`${api}:1.2.3`]: A, [`${dashboard}:sha-${OTHER}-staging`]: B, [`${dashboard}:1.2.3-staging`]: B }],
+      ["staging's dashboard is this commit's, the api's version is another's", "production", { ...stagingPushed, [`${api}:1.2.3`]: C }],
+      ["this commit has the staging dashboard, but the version is on production's", "api", { [`${dashboard}:sha-${SHA}-staging`]: B, [`${dashboard}:1.2.3-production`]: B }],
+    ] as const) {
+      const r = leg(image, "1.2.3", tags);
+      assert.equal(r.status, 1, `${why}: ${r.out}`);
+      assert.match(r.out, new RegExp(`version 1\\.2\\.3 already names another commit: .* refusing to give it to ${SHA}\n$`), why);
+    }
+    // Refused, exit 1, as before: a tag this job would write exists, whatever it holds.
+    for (const [why, image, version, tags] of [
+      ["its sha tag", "api", "", { [`${api}:sha-${SHA}`]: A }],
+      ["its sha tag, with a version", "api", "1.2.3", apiPushed],
+      ["its version tag", "api", "1.2.3", { [`${api}:1.2.3`]: A }],
+      ["its dashboard tag", "production", "", { [`${dashboard}:sha-${SHA}-production`]: B }],
+      ["its dashboard version tag", "staging", "1.2.3", { [`${dashboard}:1.2.3-staging`]: B }],
+    ] as const) {
+      const r = leg(image, version, tags);
+      assert.equal(r.status, 1, `${why}: ${r.out}`);
+      assert.match(r.out, /ALREADY EXISTS \(sha256:[ab]{64}\); refusing to overwrite it\n$/, why);
+    }
+    // Refused, exit 2: what cannot be read is never taken for absent, nor for equal.
+    for (const [why, image, version, tags, message] of [
+      ["the registry fails for the job's own tag", "api", "", { [`${api}:sha-${SHA}`]: 500 }, /HTTP 500 .* cannot tell whether it exists/],
+      ["the registry fails for another image's version tag", "api", "1.2.3", { [`${dashboard}:1.2.3-production`]: 500 }, /cannot tell whether .*dashboard:1\.2\.3-production exists/],
+      ["the registry refuses another image's version tag", "staging", "1.2.3", { [`${api}:1.2.3`]: 403 }, /cannot tell whether .*api:1\.2\.3 exists/],
+      ["the version tag is there without a digest", "staging", "1.2.3", { [`${api}:1.2.3`]: "", [`${api}:sha-${SHA}`]: "" }, /cannot tell whether .*api:1\.2\.3 exists/],
+      ["the version tag has a malformed digest", "staging", "1.2.3", { [`${api}:1.2.3`]: "sha256:abc", [`${api}:sha-${SHA}`]: "sha256:abc" }, /cannot tell whether .*api:1\.2\.3 exists/],
+      ["this commit's sha tag cannot be read to compare", "staging", "1.2.3", { [`${api}:1.2.3`]: A, [`${api}:sha-${SHA}`]: 500 }, /api:sha-\w+ cannot be read to compare/],
+      ["this commit's sha tag is there without a digest", "staging", "1.2.3", { [`${api}:1.2.3`]: A, [`${api}:sha-${SHA}`]: "" }, /api:sha-\w+ cannot be read to compare/],
+      ["the registry wants a token and none is sent", "api", "1.2.3", { auth: true }, /HTTP 401/],
+    ] as const) {
+      const r = leg(image, version, tags);
+      assert.equal(r.status, 2, `${why}: ${r.out}`);
+      assert.match(r.out, message, why);
+    }
+    // With the token of the workflow: asked for per repository, sent as a bearer, never printed.
+    const reader = { REGISTRY_USER: "reader", REGISTRY_TOKEN: "stand-in" };
+    assert.equal(leg("staging", "1.2.3", { auth: true, ...apiPushed }, reader).status, 0);
+    assert.equal(leg("staging", "1.2.3", { auth: true, [`${api}:sha-${OTHER}`]: A, [`${api}:1.2.3`]: A }, reader).status, 1);
+    assert.equal(leg("staging", "1.2.3", { auth: true, ...apiPushed }, { ...reader, REGISTRY_TOKEN: "wrong" }).status, 2);
+    for (const env of [reader, { ...reader, REGISTRY_TOKEN: "wrong" }]) assert.doesNotMatch(leg("staging", "1.2.3", { auth: true, ...apiPushed, [`${dashboard}:1.2.3-production`]: 500 }, env).out, /stand-in|wrong|bearer/);
+    // No registry at all, and by itself: only a registry, a full commit and a version.
+    const script = fileURLToPath(new URL("deploy/docker/version-tag.sh", root));
+    const run = (...args: string[]) => spawnSync("bash", [script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    writeFileSync(join(dir, "tags.json"), JSON.stringify(apiPushed));
+    assert.equal(run(registry, SHA, "1.2.3").status, 0);
+    assert.equal(run(registry, OTHER, "1.2.3").status, 1);
+    assert.equal(run("http://127.0.0.1:9", SHA, "1.2.3").status, 2, "an unreachable registry fails closed");
+    assert.equal(leg("api", "1.2.3", {}, {}, "http://127.0.0.1:9").status, 2);
+    for (const args of [[], [registry], [registry, SHA], [registry, SHA, ""], [registry, SHA.slice(1), "1.2.3"], [registry, "main", "1.2.3"], [registry, SHA, "1.2.3", "x"]]) {
+      const r = run(...args);
+      assert.equal(r.status, 2, JSON.stringify(args));
+      assert.match(r.stderr, /^usage: version-tag\.sh /, JSON.stringify(args));
+    }
+  } finally {
+    server.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The checks above read the workflow as text, and text can be made to say one thing and mean another: a key written
+// "? if", a comment at column 0 that ends what a check sees of a job, the expected lines parked inside a block scalar
+// while the real ones differ, a GH_HOST in an env block, another repository on a checkout. So the files are also pinned
+// whole. Whoever changes one of them changes this list in the same commit, and the reviewer sees that the publishing
+// gate itself is being changed.
+test("the publishing workflow and its scripts are byte for byte the reviewed files", () => {
+  const reviewed: Record<string, string> = {
+    ".github/workflows/docker-publish.yml": "f597e2b637360f89470fa45dabcc397aa02d80022ac482a1ae3a7cce21fa3deb",
+    "deploy/docker/publish-gate.sh": "bcc2a2469ae04f1c5873ed273eebd1e14824a42efbc1b2c083df749d96c2e08e",
+    "deploy/docker/tag-absent.sh": "1bcec5faee4737b741b81d8e9ef2d803b5780357d90280d8d32c859a6e26c377",
+    "deploy/docker/version-tag.sh": "6053a0cf9994ba0e1e1c4b92e4f83b92a78a6a765c556adebb4044f58d950a19",
+    "deploy/docker/check-dashboard-image.sh": "999e19545bc4744c19bb48fc155f04d9a771dcc034e1b7fe0669341b43b32bfa",
+    "deploy/docker/public_api_url.py": "07580fd1dc0c23345a2fbbbd9e8feb863fb3ff093bdfec72c2e539baeec972c6",
+  };
+  assert.ok(".github/workflows/docker-publish.yml" in reviewed, "the workflow itself is in the list");
+  for (const [path, digest] of Object.entries(reviewed)) {
+    assert.equal(createHash("sha256").update(readFileSync(new URL(path, root))).digest("hex"), digest,
+      `${path} is not the reviewed file. Review the change as a change to the publishing gate, then put its sha256 here: shasum -a 256 ${path}`);
+  }
+  // Every script the workflow runs is in the list: one that is not could change unseen.
+  const ran = new Set([...workflow.matchAll(/(?:bash|python3 -I) (?:\.workflow\/)?(deploy\/docker\/[\w.-]+)/g)].map((m) => m[1]!));
+  assert.deepEqual([...ran].sort(), Object.keys(reviewed).filter((path) => path.startsWith("deploy/")).sort());
 });
 
 test("one compose file per environment: required environment and volume, per-environment dashboard tag, in-image gate", () => {

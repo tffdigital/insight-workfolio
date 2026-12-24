@@ -65,11 +65,11 @@ The variable is baked into the dashboard image at build time. `deploy/docker/pub
 - the production address `189.72.144.117`, in any spelling;
 - the production hostname `srv2130302.hstgr.cloud`.
 
-Changing the origin means building new images. No other variable or secret is needed: publishing uses only `GITHUB_TOKEN`.
+Changing the origin means building new images. These are repository variables. The one other thing publishing needs is its credential, which belongs to the environment `docker-publish` and not to the repository (§5).
 
 ## 4. Docker image publishing
 
-`.github/workflows/docker-publish.yml` runs only by **manual dispatch** from `main` with a full 40-hex SHA. A tag publishes nothing. **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), whoever starts or re-runs the run cannot approve it, administrators cannot bypass it, and it holds no secrets. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.** The older `docker-images.yml` stays disabled in the Actions settings; never enable it.
+`.github/workflows/docker-publish.yml` runs only by **manual dispatch** from `main` with a full 40-hex SHA. A tag publishes nothing. **Every run then waits for an approval** in the GitHub environment `docker-publish`. Its required reviewer is the owner (`tffdigital-admin`), whoever starts or re-runs the run cannot approve it, and administrators cannot bypass it. It is meant to hold one secret, the publishing credential (§5; not set yet); without it nothing is pushed. Merging to `main` publishes nothing. **Do not run it until the owner approves publishing.** The older `docker-images.yml` stays disabled in the Actions settings; never enable it.
 
 1. Actions → Docker publish → Run workflow. In `sha`, enter the full commit. Choose `environment` (`staging`, the default, or `production`). `version` is optional.
    - **staging** builds both images. The dashboard is tagged `sha-<commit>-staging`.
@@ -80,15 +80,16 @@ Changing the origin means building new images. No other variable or secret is ne
    - the latest Security run on `main` for it passed, every job within the last 24 hours. Too old: open that run and use *Re-run all jobs* (possible for 30 days after the run first started);
    - only runs started by a push or by the schedule count. A CI or Security run started by hand (*Run workflow*) does not count, so re-run the existing run instead;
    - the API URL passes the guard;
-   - the environment `docker-publish` has a required reviewer, prevents self-review and gives administrators no bypass;
+   - the environment `docker-publish` has a required reviewer, prevents self-review and gives administrators no bypass, and no ref but the branch `main` may use it (a tag entry such as `v*` refuses);
    - the commit is on `main`, and a manual run was started from `main`;
    - a person started the run. A run started or re-run by an app or by another workflow (a login ending in `[bot]`) is refused.
 3. **Approval.** The run stops with "Waiting for review". Check the commit and the API origin in the run summary, then use *Review deployments* to approve or reject. Nothing is built or pushed before that. Only one publish runs at a time: a second run waits until the first has finished, also while the first waits for its review, so reject or cancel a run nobody will approve. If several runs wait, GitHub keeps the newest and cancels the others.
 4. Job **image** runs once per image (api, dashboard):
-   1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
+   1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once. With a `version`, it also refuses when that version already names another commit on any image (`deploy/docker/version-tag.sh`).
    2. Each image is built once without pushing. The dashboard's bundle is checked: it must contain the approved origin and no production address.
-   3. The CI and Security checks run again, and the approver must be a person other than whoever started or re-ran the run.
-   4. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
+   3. It reads the publishing credential from the environment and logs in to GHCR with it. If the variable or the secret is missing, the job stops here and nothing is pushed.
+   4. The CI and Security checks run again, and the approver must be a person other than whoever started or re-ran the run.
+   5. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
 5. Job **verify** checks the published images:
    - it pulls both images back by digest;
    - each must have exactly one `linux/amd64` manifest;
@@ -96,6 +97,12 @@ Changing the origin means building new images. No other variable or secret is ne
    - the read-only `BUILD_COMMIT` file baked into it must equal the commit.
 
    It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=`, `WORKFOLIO_ENVIRONMENT=` and `WORKFOLIO_DATA_VOLUME=` lines to use.
+
+**A run that failed part-way.** The two images are pushed by separate jobs, so a failed run may have pushed one image and not the other.
+- Nothing is deployable until job **verify** is green. `compose.yaml` pulls both images of a commit, and `predeploy-check.sh` refuses when one is missing.
+- Whoever started the run uses *Re-run failed jobs*. The approver never does: the gate refuses a run whose approver also re-ran it. The job that already pushed is not run again.
+- If a job failed **after** its push (its `sha-` tag exists), it cannot be re-run: the tag is write-once. Stop and tell the owner. Do not start a new run for the commit.
+- A `version` is never used again for another commit. If a run with a version failed part-way, finish that run. A run for another commit with the same version is refused.
 
 **Older images.** The tag `v0.1.0` (commit `bf238a9`, 2026-12-03) published images from an earlier version of this workflow. Its dashboard was built for the production API. **This stack refuses them**, because they carry no `BUILD_COMMIT` file. Do not use them for staging.
 
@@ -113,6 +120,22 @@ The packages `insight-workfolio-api` and `insight-workfolio-dashboard` are **pri
   - **On the VPS** [changes state]: `docker login ghcr.io -u <machine-user> --password-stdin`, which reads the token from stdin, so it is not in the shell history. This stores it in `/root/.docker/config.json`. That file holds **one** credential per registry for every root-run Compose project, zoho-workflow included (D0 F-15). Read who uses `ghcr.io` there before replacing it [read-only]: `jq '.auths | keys' /root/.docker/config.json`.
 
 To check [read-only]: `docker manifest inspect ghcr.io/tffdigital/insight-workfolio-api:sha-<commit> > /dev/null && echo ok`.
+
+**The publishing credential (write) is a different token.** `docker-publish.yml` pushes with it and with nothing else. The owner sets it; nothing in this repository creates or stores it. **As of this change it is not set, so publishing is closed.** What must be configured, each step with the owner's approval:
+
+| Where | Name | Value |
+|---|---|---|
+| Environment `docker-publish` → Environment **variables** | `GHCR_PUBLISH_USER` | The login of the account the token belongs to |
+| Environment `docker-publish` → Environment **secrets** | `GHCR_PUBLISH_TOKEN` | A classic personal access token with the scope `write:packages` only (it includes reading; no `repo`, no `delete:packages`), with an expiry |
+| Environment `docker-publish` → Deployment branches and tags | allowed refs | The branch `main` only. The tag entry `v*` must go: job resolve refuses while any other ref is listed (§4) |
+| Each of the two packages → Package settings | "Inherit access from repository" | Off, so that the package's own lists below apply. Switching it off overwrites the package's access lists: read them again straight away, and check that the VPS token above can still pull |
+| Each of the two packages → Package settings → Manage access | the account the token belongs to | Role **Write**, on **both** packages. With one only, a run pushes one image and is refused the other |
+| Each of the two packages → Package settings → Manage Actions access | this repository | Role **Read** |
+
+- The token belongs to a **dedicated** account whose only write access is to these two packages. It is not the VPS token above, and not an administrator's.
+- It is a secret of the **environment** only. Never store it as a repository or organization secret: every workflow on every branch could then read it. An environment secret is given only to a job that names the environment, after the required reviewer has approved that run.
+- The last row is what closes the other route. Until the repository's role on both packages is Read, a workflow on any branch that asks for package write access can still publish with the repository's own token, without the approval and without these gates. `docker-publish.yml` itself no longer asks for it.
+- Rotation: store the new token in the environment, run one publish, then revoke the old token.
 
 ## 6. Hostinger project configuration
 

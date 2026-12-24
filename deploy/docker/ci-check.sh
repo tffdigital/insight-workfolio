@@ -43,7 +43,7 @@ cleanup() {
   dc down -v --remove-orphans > /dev/null 2>&1 || true
   [ -z "$registry" ] || docker rm -f "$registry" > /dev/null 2>&1 || true
   docker image rm "ghcr.io/tffdigital/insight-workfolio-api:sha-$other" "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other" \
-    "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other-ci" "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" > /dev/null 2>&1 || true
+    "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other-ci" "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" "127.0.0.1:15000/tffdigital/insight-workfolio-api:9.9.9" > /dev/null 2>&1 || true
   docker compose -p workfolio-ci-local down > /dev/null 2>&1 || true
   # Never down -v here: the second project names the same volume as the main one.
   docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /dev/null 2>&1 || true
@@ -173,7 +173,7 @@ grep -q "^REFUSED: the api image was built from '$commit', not WORKFOLIO_BUILD_C
 if out=$(WORKFOLIO_BUILD_COMMIT=$other timeout 60 docker compose "${dcargs[@]}" run --rm --no-deps -T dashboard 2>&1); then bad "dashboard served another commit's image"; fi
 grep -q "^REFUSED: the dashboard image was built from '$commit'" <<< "$out" && ok "dashboard refuses a tag that holds another commit's image" || bad "$out"
 
-echo "== 2b. write-once tags: deploy/docker/tag-absent.sh against a throwaway local registry"
+echo "== 2b. write-once tags: deploy/docker/tag-absent.sh and version-tag.sh against a throwaway local registry"
 registry=$(docker run -d -p 127.0.0.1:15000:5000 registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2)
 for _ in $(seq 1 30); do curl -fs http://127.0.0.1:15000/v2/ > /dev/null && break; sleep 1; done
 bash deploy/docker/tag-absent.sh http://127.0.0.1:15000 tffdigital/insight-workfolio-api "sha-$commit" && ok "a new sha tag may be published" || bad "new tag"
@@ -183,6 +183,15 @@ rc=0; out=$(bash deploy/docker/tag-absent.sh http://127.0.0.1:15000 tffdigital/i
 [ "$rc" = 1 ] && grep -q 'ALREADY EXISTS (sha256:' <<< "$out" && ok "re-publishing an existing sha tag is refused" || bad "existing tag: rc=$rc $out"
 rc=0; bash deploy/docker/tag-absent.sh http://127.0.0.1:15999 tffdigital/insight-workfolio-api "sha-$commit" > /dev/null 2>&1 || rc=$?
 eq "an unreachable registry fails closed" "$rc" 2
+# A version names one commit (deploy/docker/version-tag.sh): one push writes both tags, so a real registry gives them one digest.
+bash deploy/docker/version-tag.sh http://127.0.0.1:15000 "$commit" 9.9.9 > /dev/null && ok "a version no image carries yet may be published" || bad "new version"
+docker tag "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" "127.0.0.1:15000/tffdigital/insight-workfolio-api:9.9.9"
+docker push -q "127.0.0.1:15000/tffdigital/insight-workfolio-api:9.9.9" > /dev/null
+bash deploy/docker/version-tag.sh http://127.0.0.1:15000 "$commit" 9.9.9 > /dev/null && ok "the version this commit's api carries may go on its dashboard" || bad "own version"
+rc=0; out=$(bash deploy/docker/version-tag.sh http://127.0.0.1:15000 "$other" 9.9.9 2>&1) || rc=$?
+[ "$rc" = 1 ] && grep -q 'already names another commit' <<< "$out" && ok "a version another commit's api carries is refused" || bad "another commit's version: rc=$rc $out"
+rc=0; bash deploy/docker/version-tag.sh http://127.0.0.1:15999 "$commit" 9.9.9 > /dev/null 2>&1 || rc=$?
+eq "an unreachable registry fails closed for a version" "$rc" 2
 docker rm -f "$registry" > /dev/null; registry=
 
 echo "== 4. deploy without approval on the empty volume: nothing but the failed preflight"
