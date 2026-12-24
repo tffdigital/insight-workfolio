@@ -262,6 +262,9 @@ got=$(hdr -H "Origin: $WEB_ORIGIN" "$API_ORIGIN/api/v1/health")
 grep -qx "access-control-allow-origin: $WEB_ORIGIN" <<< "$got" && ok "actual cross-origin GET carries allow-origin for the dashboard" || bad "cross-origin GET: $got"
 eq "cross-origin POST from another origin is refused (CSRF origin check)" \
   "$(tls -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://evil.example' -H 'Content-Type: application/json' -d '{"email":"a@example.com","password":"x"}' "$API_ORIGIN/api/v1/auth/login")" 403
+# The browser check's own form helpers first, against built-in fixture pages (no stack needed): a submit button that is
+# enabled late must still be submitted; a disabled one, or a click that submits nothing, must fail at once (K-1).
+node deploy/docker/browser-check.mjs --self-test && ok "browser check helpers pass their self-test" || bad "browser check self-test"
 link=$(dc exec -T api node dist/cli/create-admin.js --email admin@example.com | grep -o "$WEB_ORIGIN/setup-password#token=[A-Za-z0-9_-]*")
 [ -n "$link" ] && ok "admin:create issued a setup link on the dashboard origin" || bad "no setup link"
 node deploy/docker/browser-check.mjs "$WEB_ORIGIN" "$API_ORIGIN" "$link" && ok "browser: sign-in and data through the configured API" || bad "browser check"
