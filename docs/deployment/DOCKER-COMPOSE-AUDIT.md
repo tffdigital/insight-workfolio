@@ -1,6 +1,6 @@
 # Docker Compose audit (Phase D0, read-only)
 
-> **Historical record.** This is the D0 audit as written on 2026-12-21, before the D1–D4 implementation. Its findings, score and "nothing changed yet" statements describe `bee6046` and are kept unchanged as evidence. For the current status of each finding, see [`DOCKER-IMPLEMENTATION-TRACKER.md`](DOCKER-IMPLEMENTATION-TRACKER.md).
+> **Historical record.** This is the D0 audit as written on 2026-12-21, before the D1–D4 implementation. Its findings, score and "nothing changed yet" statements describe `bee6046` and are kept unchanged as evidence. One thing it names no longer exists: PR #24 replaced `.github/workflows/docker-images.yml` with `docker-publish.yml` and removed its `v*` tag trigger (publishing is by manual dispatch from `main` with an approval only), so the command in §8 names the new file. For the current status of each finding, see [`DOCKER-IMPLEMENTATION-TRACKER.md`](DOCKER-IMPLEMENTATION-TRACKER.md).
 
 - **Date:** 2026-12-21
 - **Target:** `main` at `bee6046069e7e26418a7c0f54d4d6ed6b018e463`. Staging runs this commit (`sha-bee6046…`).
@@ -96,7 +96,7 @@ The Phase 3 staging-closure score from this morning (≈35 %, 37/106) measures s
 | `deploy/docker/check-dashboard-image.sh` | Checks that the dashboard bundle contains the approved origin and no production address. |
 | `deploy/docker/tag-absent.sh` | Refuses to overwrite a published `sha-` or version tag. |
 | `.github/workflows/ci.yml`, job `docker-stack` | Runs `ci-check.sh`. It is a gate for publishing. |
-| `.github/workflows/docker-images.yml` | Builds and publishes to GHCR. Triggered by manual dispatch (from main, with a 40-hex SHA) or a `v*` tag. Gates: green docker-stack CI, commit on main, a required reviewer on `docker-publish`, write-once tags, a bundle check, SBOM and max provenance. The `verify` job pulls the images back and checks their revision label and `BUILD_COMMIT`. |
+| `.github/workflows/docker-images.yml` (since PR #24: `docker-publish.yml`, without the tag trigger) | Builds and publishes to GHCR. Triggered by manual dispatch (from main, with a 40-hex SHA) or a `v*` tag. Gates: green docker-stack CI, commit on main, a required reviewer on `docker-publish`, write-once tags, a bundle check, SBOM and max provenance. The `verify` job pulls the images back and checks their revision label and `BUILD_COMMIT`. |
 
 ### 2.4 Configuration and documentation
 
@@ -206,7 +206,7 @@ No secret value appears in this document or in any file read in this phase.
 | `apps/api/Dockerfile` | `COPY` the preflight script, root-owned 0555. | I-2 |
 | `compose.yaml` | migrate `entrypoint: ["/app/apps/api/docker/preflight.sh"]`. Then the environment marker, the per-environment volume and the dashboard tag suffix. | I-2, I-3, I-4 |
 | `deploy/docker/check-compose.sh`, `deploy/docker/ci-check.sh`, `apps/api/test/docker-stack-config.test.ts` | Follow the moved script. Add tests for the marker and the tag suffix. | I-2, I-3, I-4 |
-| `.github/workflows/docker-images.yml` | An `environment` input (`staging`, `production`). A per-environment API origin variable. A dashboard tag suffix for production. | I-4 |
+| `.github/workflows/docker-images.yml` (since PR #24: `docker-publish.yml`) | An `environment` input (`staging`, `production`). A per-environment API origin variable. A dashboard tag suffix for production. | I-4 |
 | `deploy/docker/public_api_url.py` (+ test) | Allow-list the production Docker origin once the owner names it. | I-4 |
 | `deploy/scripts/docker-volume-backup.sh` (new), `deploy/systemd/workfolio-docker-backup.{service,timer}` (new) | Scheduled, verified, gpg-encrypted backup of a named volume, with an off-VPS upload hook. | I-5 |
 | `deploy/docker/compose.yml`, `blue.env`, `green.env` | Delete, or move under `deploy/docker/legacy/` with fail-closed defaults (no default data directory). | I-7 |
@@ -221,10 +221,10 @@ All local and read-only unless marked.
 ```bash
 bash deploy/docker/check-compose.sh                       # static compose contract (PASS today)
 wc -c compose.yaml                                        # must stay ≤ 8192 (8060 today)
-pnpm --filter @workfolio/api test -- docker-stack-config  # compose/env contract unit tests
+pnpm --filter @workfolio/api test -- test/docker-stack-config.test.ts  # compose/env contract unit tests
 python3 -I deploy/docker/test_public_api_url.py           # origin guard
 shellcheck deploy/docker/*.sh apps/api/docker/*.sh        # once I-2 adds the script
-actionlint .github/workflows/docker-images.yml            # workflow syntax (I-4)
+actionlint .github/workflows/docker-publish.yml           # workflow syntax (I-4); docker-images.yml until PR #24
 bash deploy/docker/ci-check.sh                            # full stack, CI or a machine with a daemon [builds and runs containers]
 ```
 

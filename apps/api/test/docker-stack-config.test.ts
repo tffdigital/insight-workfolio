@@ -116,8 +116,9 @@ test("publishing gates: only a commit on main with passed CI and Security runs, 
   const dir = mkdtempSync(join(tmpdir(), "wf-publish-"));
   try {
     writeFileSync(join(dir, "gh"), `#!/bin/sh
+echo "$2" >> "$0.calls"
 case "$2" in
-  */environments/docker-publish) echo "$FAKE_REVIEWERS" ;;
+  */environments/docker-publish) printf '%s' "$FAKE_ENVIRONMENT" | jq -r "$4" ;;
   */compare/*) echo "$FAKE_COMPARE" ;;
   */commits/*) echo ok ;;
   *) # A gate request: the fixture for it, through the script's own jq filter. "error" is a failed request.
@@ -142,8 +143,14 @@ esac
     });
     const jobs = (...list: { name?: string; conclusion?: string | null; started_at?: string }[]) =>
       JSON.stringify({ jobs: list.map((entry) => ({ name: "stack", conclusion: "success", started_at: ago(1), ...entry })) });
-    const approvals = (...list: { login?: string; state?: string; environment?: string }[]) =>
-      JSON.stringify(list.map((a) => ({ state: a.state ?? "approved", user: { login: a.login ?? "owner" }, environments: [{ name: a.environment ?? "docker-publish" }] })));
+    // The environment as the API describes it: one reviewer, self-review prevented, no bypass for administrators.
+    const environment = (over: { reviewers?: unknown[]; prevent_self_review?: boolean; can_admins_bypass?: boolean } = {}) => {
+      const e = { reviewers: [{ type: "User" }], prevent_self_review: true, can_admins_bypass: false, ...over };
+      return JSON.stringify({ can_admins_bypass: e.can_admins_bypass, protection_rules: [{ type: "branch_policy" }, { type: "required_reviewers", prevent_self_review: e.prevent_self_review, reviewers: e.reviewers }] });
+    };
+    // The API also names the account's type ("User", "Bot"); left out here unless a case is about it.
+    const approvals = (...list: { login?: string; state?: string; environment?: string; type?: string }[]) =>
+      JSON.stringify(list.map((a) => ({ state: a.state ?? "approved", user: { login: a.login ?? "owner", ...(a.type === undefined ? {} : { type: a.type }) }, environments: [{ name: a.environment ?? "docker-publish" }] })));
     // The jobs of a push run of CI, by their names in ci.yml (the last test checks them against it).
     const DESKTOP = ["Lint, typecheck, tests, dashboard smoke", "macOS desktop (cargo test + clippy, unsigned universal DMG)", "Windows desktop (cargo test + clippy, unsigned NSIS installer)", "Installers (Windows + macOS present and verified)"];
     const ciJobs = (...change: { name: string; conclusion?: string | null }[]) => jobs(
@@ -151,14 +158,16 @@ esac
         .map((entry) => change.find((c) => c.name === entry.name) ?? entry).filter((entry) => entry.conclusion !== "absent"));
     const base = {
       PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", DOCKER_STACK_JOB: "stack", GITHUB_RUN_ID: "77", GITHUB_ACTOR: "dev", GITHUB_TRIGGERING_ACTOR: "dev",
-      FAKE_COMPARE: "ahead", FAKE_REVIEWERS: "1", FAKE_CI: runs(10, {}), FAKE_CI_JOBS: ciJobs(),
+      FAKE_COMPARE: "ahead", FAKE_ENVIRONMENT: environment(), FAKE_CI: runs(10, {}), FAKE_CI_JOBS: ciJobs(),
       FAKE_SECURITY: runs(20, {}), FAKE_SECURITY_JOBS: jobs({ name: "npm" }, { name: "rust" }), FAKE_APPROVALS: approvals({}),
     };
-    // The second check, in job "image" after the approval: the commit is given, resolve does not run.
-    const recheck = (env: Record<string, string>) => {
-      const r = spawnSync("bash", ["deploy/docker/publish-gate.sh", "approved"], { cwd: fileURLToPath(root), encoding: "utf8", env: { ...base, SHA, ...env } });
+    // publish-gate.sh by itself, the commit given. undefined leaves a variable unset.
+    const gate = (args: string[], env: Record<string, string | undefined>) => {
+      const r = spawnSync("bash", ["deploy/docker/publish-gate.sh", ...args], { cwd: fileURLToPath(root), encoding: "utf8", env: { ...base, SHA, ...env } });
       return { ok: r.status === 0, out: r.stdout + r.stderr };
     };
+    // The second check, in job "image" after the approval: the commit is given, resolve does not run.
+    const recheck = (env: Record<string, string | undefined>) => gate(["approved"], env);
     const resolve = (env: Record<string, string>) => {
       const output = join(dir, "output");
       writeFileSync(output, "");
@@ -185,8 +194,25 @@ esac
       ["a manual run on a tag", { REF: "refs/tags/v1.2.3" }, /by hand from main/],
       ["a manual run on another branch", { REF: "refs/heads/feature/x" }, /by hand from main/],
       ["a commit that is not on main", { FAKE_COMPARE: "behind" }, /is not on main/],
-      ["an environment without a required reviewer", { FAKE_REVIEWERS: "0" }, /no required reviewer/],
+      ["an environment without a required reviewer", { FAKE_ENVIRONMENT: environment({ reviewers: [] }) }, /no required reviewer/],
+      ["an environment without any protection rule", { FAKE_ENVIRONMENT: JSON.stringify({ can_admins_bypass: false, protection_rules: [] }) }, /no required reviewer/],
+      ["an environment that does not exist or cannot be read", { FAKE_ENVIRONMENT: "not json" }, /no required reviewer/],
+      ["an environment whose reviewer may approve their own run", { FAKE_ENVIRONMENT: environment({ prevent_self_review: false }) }, /approve their own run or lets an administrator bypass/],
+      ["an environment that does not say whether self-review is prevented", { FAKE_ENVIRONMENT: environment({ prevent_self_review: undefined }) }, /approve their own run or lets an administrator bypass/],
+      ["an environment with two reviewer rules, one of which allows self-review", { FAKE_ENVIRONMENT: JSON.stringify({ can_admins_bypass: false, protection_rules: [
+        { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User" }] }, { type: "required_reviewers", prevent_self_review: false, reviewers: [{ type: "User" }] }] }) }, /approve their own run or lets an administrator bypass/],
+      ["an environment that administrators can bypass", { FAKE_ENVIRONMENT: environment({ can_admins_bypass: true }) }, /approve their own run or lets an administrator bypass/],
+      ["an environment that does not say whether administrators can bypass it", { FAKE_ENVIRONMENT: environment({ can_admins_bypass: undefined }) }, /approve their own run or lets an administrator bypass/],
       ["a short commit", { INPUT_SHA: "0123456" }, /40-hex/],
+      // Refused by the workflow itself ("sha must …"), before any request names it; the gate's own check ("SHA must …") is the second line.
+      ["a short commit, by the workflow's own check", { INPUT_SHA: SHA.slice(1) }, /::error::sha must be a full 40-hex commit/],
+      ["a commit one character too long", { INPUT_SHA: `${SHA}0` }, /::error::sha must be a full 40-hex commit/],
+      ["a commit that is not hex", { INPUT_SHA: `${SHA.slice(1)}g` }, /::error::sha must be a full 40-hex commit/],
+      ["a commit in capitals", { INPUT_SHA: SHA.toUpperCase() }, /::error::sha must be a full 40-hex commit/],
+      ["a branch name", { INPUT_SHA: "main" }, /::error::sha must be a full 40-hex commit/],
+      ["a commit followed by a second line", { INPUT_SHA: `${SHA}\nx` }, /::error::sha must be a full 40-hex commit/],
+      ["a commit followed by a line break", { INPUT_SHA: `${SHA}\n` }, /::error::sha must be a full 40-hex commit/],
+      ["no commit", { INPUT_SHA: "" }, /::error::sha must be a full 40-hex commit/],
       ["the production address", { DOCKER_PUBLIC_API_URL: "https://189.72.144.117" }, /refused/],
       ["the production hostname", { DOCKER_PUBLIC_API_URL: "https://srv2130302.hstgr.cloud" }, /refused/],
       ["plain http", { DOCKER_PUBLIC_API_URL: "http://workfolio.tffdigital.tech" }, /refused/],
@@ -263,6 +289,36 @@ esac
     }
     // The approver is compared without regard to case (GitHub logins are case-insensitive).
     assert.ok(recheck({ GITHUB_ACTOR: "Dev", GITHUB_TRIGGERING_ACTOR: "DEV", FAKE_APPROVALS: approvals({ login: "Owner" }) }).ok);
+    // Two people, as the API reports them: one started the run, the other approved it.
+    assert.ok(recheck({ FAKE_APPROVALS: approvals({ type: "User" }) }).ok);
+    // By hand, before the approval, nobody need be named; after it that refuses (below, and here with the variables unset, not empty).
+    assert.ok(gate([], { GITHUB_ACTOR: undefined, GITHUB_TRIGGERING_ACTOR: undefined }).ok);
+    for (const name of ["GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR"]) assert.match(recheck({ [name]: undefined }).out, /cannot tell who started or re-ran/, name);
+    // Only no argument, or exactly "approved": a misspelt one ran the gate without the approver check and passed. Refused before any request.
+    const calls = join(dir, "gh.calls");
+    assert.ok(existsSync(calls), "the stand-in records its calls");
+    for (const args of [["Approved"], ["APPROVED"], ["approve"], ["approved "], ["--approved"], ["x"], [""], ["approved", "approved"], ["approved", "x"], ["approved", ""], ["", "approved"]]) {
+      rmSync(calls, { force: true });
+      const r = gate(args, { FAKE_APPROVALS: approvals({ type: "User" }) });
+      assert.equal(r.ok, false, JSON.stringify(args));
+      assert.match(r.out, /^::error::usage: publish-gate\.sh \[approved\]; any other argument refuses\n$/, JSON.stringify(args));
+      assert.equal(existsSync(calls), false, `${JSON.stringify(args)}: no request`);
+    }
+    // A person starts and re-runs a publish. Behind an app or a workflow, the reviewer who caused the dispatch would count as somebody else.
+    for (const bot of ["github-actions[bot]", "claude[bot]", "Some-App[BOT]", "x[Bot]"]) {
+      for (const name of ["GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR"]) {
+        rmSync(calls, { force: true });
+        const before = resolve({ [name]: bot });
+        assert.equal(before.result, "", `${name}=${bot}: no output for the publishing jobs`);
+        for (const [when, r] of [["in job resolve", before], ["before the approval", gate([], { [name]: bot })], ["after the approval", recheck({ [name]: bot })]] as const) {
+          assert.equal(r.ok, false, `${name}=${bot}, ${when}`);
+          assert.match(r.out, /::error::a publish must be started and re-run by a person, not by an app or a workflow/, `${name}=${bot}, ${when}`);
+        }
+        assert.doesNotMatch(readFileSync(calls, "utf8"), /\/actions\//, `${name}=${bot}: refused before the gate asks anything`);
+      }
+    }
+    // "[bot]" is refused at the end of a login only, where GitHub puts it; no person's login can contain brackets.
+    assert.ok(recheck({ GITHUB_ACTOR: "bot", GITHUB_TRIGGERING_ACTOR: "robot" }).ok);
     for (const [why, env, message] of [
       ["a renamed Docker job", { FAKE_CI_JOBS: jobs({ name: "other" }) }, /did not pass/],
       ["the initiator approved, login in another case", { FAKE_APPROVALS: approvals({ login: "DEV" }) }, /cannot approve it/],
@@ -279,6 +335,14 @@ esac
       ["the reviewer started it, somebody else re-ran it", { GITHUB_ACTOR: "owner" }, /cannot approve it/],
       ["no approval on record (administrator bypass, no protection)", { FAKE_APPROVALS: "[]" }, /cannot approve it/],
       ["a rejection only", { FAKE_APPROVALS: approvals({ state: "rejected" }) }, /cannot approve it/],
+      ["an app approved", { FAKE_APPROVALS: approvals({ login: "claude[bot]" }) }, /cannot approve it.* a person and not an app/],
+      ["an app approved, login in another case", { FAKE_APPROVALS: approvals({ login: "Some-App[BOT]" }) }, /cannot approve it/],
+      ["a workflow approved", { FAKE_APPROVALS: approvals({ login: "github-actions[bot]", type: "Bot" }) }, /cannot approve it/],
+      ["two approvals, one of them an app's", { FAKE_APPROVALS: approvals({ type: "User" }, { login: "claude[bot]", type: "Bot" }) }, /cannot approve it/],
+      ["an approver that is not a person's account, whatever its login", { FAKE_APPROVALS: approvals({ type: "Bot" }) }, /cannot approve it/],
+      ["an approver that is an organization", { FAKE_APPROVALS: approvals({ type: "Organization" }) }, /cannot approve it/],
+      ["an approver whose account type is unreadable", { FAKE_APPROVALS: approvals({ type: "" }) }, /cannot approve it/],
+      ["an approval without a user", { FAKE_APPROVALS: '[{"state":"approved","user":null,"environments":[{"name":"docker-publish"}]}]' }, /could not read who approved/],
       ["an approval of another environment", { FAKE_APPROVALS: approvals({ environment: "staging" }) }, /cannot approve it/],
       ["an API error reading the approvals", { FAKE_APPROVALS: "error" }, /could not read who approved/],
       ["approvals that are not a list of reviews", { FAKE_APPROVALS: '{"message":"x"}' }, /could not read who approved/],
@@ -294,8 +358,9 @@ esac
   assert.match(workflow, /DOCKER_PUBLIC_API_URL: \$\{\{ vars\.DOCKER_PUBLIC_API_URL \|\| \(github\.event_name == 'workflow_dispatch' && 'https:[^']+'\) \|\| '' \}\}/);
 });
 
+const job = (text: string, name: string) => text.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n| {2}#.*\\n)+)`, "m"))![1]!;
+
 test("publishing waits for the approval, and the required Docker check can never pass by being skipped", () => {
-  const job = (text: string, name: string) => text.match(new RegExp(`^  ${name}:\\n((?: {4}.*\\n|\\n| {2}#.*\\n)+)`, "m"))![1]!;
   // The only job that may write packages is the one behind the environment.
   assert.match(job(workflow, "image"), /^ {4}environment: docker-publish$/m);
   assert.match(job(workflow, "image"), /packages: write/);
@@ -318,6 +383,111 @@ test("publishing waits for the approval, and the required Docker check can never
   assert.equal(named.length, 5);
   for (const job of named) assert.ok(read(".github/workflows/ci.yml").includes(`\n    name: ${job}\n`), job);
   assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
+});
+
+// What running the scripts cannot show: the workflow around them. Each check is one edit that would open a gate unnoticed.
+test("docker-publish.yml: one trigger, exact permissions, pinned actions, the gated commit, and no way around a gate", () => {
+  // YAML does not care where comments and blank lines are, so these checks must not either.
+  const yaml = workflow.replace(/^ *(#.*)?\n/gm, "");
+  const keys = (block: string, indent: number) => [...block.matchAll(new RegExp(`^ {${indent}}(\\S[^:\\n]*):`, "gm"))].map((m) => m[1]);
+  assert.deepEqual(keys(yaml, 0), ["name", "on", "permissions", "concurrency", "env", "jobs"]);
+  // By hand only, wherever in the block another trigger is put: no push, no tag, no pull_request_target, no schedule.
+  assert.deepEqual(keys(yaml.match(/^on:\n((?: .*\n)+)/m)![1]!, 2), ["workflow_dispatch"]);
+  assert.deepEqual(keys(yaml.slice(yaml.indexOf("\njobs:\n") + 1), 2), ["resolve", "image", "verify"]);
+
+  // No permission by default, and each job exactly its own: nothing may write but job image, and that only packages.
+  assert.match(yaml, /^permissions: \{\}$/m);
+  assert.doesNotMatch(workflow, /write-all/);
+  const permissions = (name: string) => {
+    const blocks = [...job(workflow, name).matchAll(/^ {4}permissions:\n((?: {6}.*\n)+)/gm)];
+    assert.equal(blocks.length, 1, name);
+    return blocks[0]![1]!.trimEnd().split("\n").map((line) => line.replace(/ +#.*$/, "").trim());
+  };
+  assert.deepEqual(permissions("resolve"), ["contents: read", "actions: read"]);
+  assert.deepEqual(permissions("image"), ["contents: read", "actions: read", "packages: write"]);
+  assert.deepEqual(permissions("verify"), ["packages: read"]);
+  assert.equal(yaml.match(/^ *permissions:/gm)!.length, 4);
+
+  // A fork publishes nothing; image and verify run only after a resolve that passed (always() or !cancelled() would run them regardless).
+  assert.deepEqual([...yaml.matchAll(/^ +(?:- )?if: (.*)$/gm)].map((m) => m[1]), ["github.repository == 'tffdigital/insight-workfolio'", "matrix.image == 'dashboard'"]);
+  assert.match(job(workflow, "resolve"), /^ {4}if: github\.repository == 'tffdigital\/insight-workfolio'$/m);
+  assert.match(job(workflow, "image"), /^ {4}needs: resolve$/m);
+  assert.match(job(workflow, "verify"), /^ {4}needs: \[resolve, image\]$/m);
+  assert.doesNotMatch(workflow, /continue-on-error/);
+  // One publish at a time (two commits given the same version would otherwise both pass the tag check), and a waiting one is never cancelled by this file.
+  assert.match(yaml, /^concurrency:\n {2}group: docker-publish\n {2}cancel-in-progress: false\n/m);
+  assert.equal(yaml.match(/concurrency:|cancel-in-progress/g)!.length, 2);
+
+  // Every action by full commit: a tag or a branch can be moved to other code, here into the job that may write packages.
+  const uses = [...yaml.matchAll(/^ +(?:- )?uses: (.*)$/gm)].map((m) => m[1]!);
+  assert.equal(uses.length, yaml.match(/\buses\b/g)!.length, "every `uses` is one of these lines");
+  for (const action of uses) assert.match(action, /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}(?: # v[\d.]+)?$/, action);
+
+  const image = job(workflow, "image");
+  const step = (header: string) => image.match(new RegExp(`^ {6}- ${header}\\n((?: {8}.*\\n)+)`, "m"))![1]!;
+  // The order is the gate: tag check before any build, the second check directly before the push.
+  assert.deepEqual([...image.matchAll(/^ {6}- (\w+: .*)$/gm)].map((m) => m[1]!.replace(/@.*$/, "")), [
+    "uses: actions/checkout", "uses: actions/checkout", "name: Confirm checkout matches the resolved commit", "uses: docker/setup-buildx-action", "uses: docker/login-action", "id: meta",
+    "name: Refuse to overwrite a published tag", "name: Build without pushing", "name: Dashboard bundle calls only the approved origin", "name: CI, Security and the approval still allow publishing", "id: build", "name: Summary",
+  ]);
+  // What is built is the gated commit and nothing else: the only `ref:` in the file, confirmed, and the only build context.
+  assert.ok(image.includes([
+    "        with:", "          ref: ${{ needs.resolve.outputs.sha }}", "          persist-credentials: false", "          path: src", "",
+    "      - name: Confirm checkout matches the resolved commit", "        env:", "          WANT: ${{ needs.resolve.outputs.sha }}", '        run: test "$(git -C src rev-parse HEAD)" = "$WANT"', "",
+  ].join("\n")));
+  assert.equal(yaml.match(/^ +ref:/gm)!.length, 1, "the scripts are always the workflow's own commit's");
+  assert.equal(yaml.match(/persist-credentials: false/g)!.length, uses.filter((action) => action.startsWith("actions/checkout@")).length);
+  assert.deepEqual(image.match(/^ {10}context: .*$/gm), ["          context: src", "          context: src"]);
+  // Never "latest", and no tag but the two the tag check sees.
+  const meta = step("id: meta");
+  assert.ok(meta.includes("          flavor: latest=false\n"));
+  assert.ok(meta.includes([
+    "          tags: |", "            type=raw,value=sha-${{ needs.resolve.outputs.sha }}${{ env.SUFFIX }}",
+    "            type=raw,value=${{ needs.resolve.outputs.version }}${{ env.SUFFIX }},enable=${{ needs.resolve.outputs.version != '' }}", "          labels: |", "",
+  ].join("\n")));
+  assert.doesNotMatch(workflow, /latest=true|value=latest/);
+  // Write-once: every tag the push will write is checked with the workflow's own script, and a failure stops the job.
+  const guard = step("name: Refuse to overwrite a published tag");
+  assert.ok(guard.includes("          TAGS: ${{ steps.meta.outputs.tags }}\n"));
+  assert.ok(guard.endsWith([
+    "        run: |", "          set -euo pipefail", "          while IFS= read -r ref; do", '            [ -n "$ref" ] || continue', "            tag=${ref##*:} repo=${ref#ghcr.io/}; repo=${repo%:*}",
+    '            bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"', '          done <<< "$TAGS"', "",
+  ].join("\n")));
+  assert.ok(step("id: build").includes("          push: true\n          tags: ${{ steps.meta.outputs.tags }}\n"));
+  // The second check asks about the commit that is built (github.sha is main's head, whatever is published), under the one job name, as whoever GitHub says runs it.
+  assert.equal(step("name: CI, Security and the approval still allow publishing"), [
+    "        env:", "          GH_TOKEN: ${{ github.token }}", "          SHA: ${{ needs.resolve.outputs.sha }}", "        run: bash .workflow/deploy/docker/publish-gate.sh approved", "",
+  ].join("\n"));
+  assert.equal(yaml.match(/DOCKER_STACK_JOB:/g)!.length, 1);
+  assert.doesNotMatch(yaml, /^ +GITHUB_\w+:/m, "publish-gate.sh reads GITHUB_ACTOR and GITHUB_TRIGGERING_ACTOR as GitHub sets them");
+
+  // However the YAML is spelt. A job or a step has exactly the keys below, so none of these gets in unseen: a quoted or
+  // spaced key ("if": always(), if : false), a flow-style step (- { run: … }), `shell: "true {0}"` or `defaults:` (every
+  // run block then does nothing, the second check included), `container:`, another job-level `if`.
+  const jobKeys: Record<string, string[]> = {
+    resolve: ["name", "if", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"],
+    image: ["name", "needs", "runs-on", "timeout-minutes", "environment", "permissions", "strategy", "env", "steps"],
+    verify: ["name", "needs", "runs-on", "timeout-minutes", "permissions", "steps"],
+  };
+  for (const [name, expected] of Object.entries(jobKeys)) {
+    const body = job(workflow, name).replace(/^ *(#.*)?\n/gm, "");
+    assert.deepEqual(keys(body, 4), expected, `keys of job ${name}`);
+    const steps = body.slice(body.indexOf("\n    steps:\n") + 1);
+    assert.equal(steps.match(/^ {6}-/gm)!.length, steps.match(/^ {6}- \w+: /gm)!.length, `every step of ${name} starts with a plain key`);
+    const stepKeys = new Set([...steps.matchAll(/^ {6}- ([^:\n]*):/gm), ...steps.matchAll(/^ {8}(\S[^:\n]*):/gm)].map((m) => m[1]!));
+    for (const key of stepKeys) assert.ok(["name", "id", "if", "uses", "with", "env", "run"].includes(key), `step key "${key}" in job ${name}`);
+  }
+  assert.match(job(workflow, "image"), /^ {4}environment: docker-publish$/m);
+  // Job resolve judges the run GitHub started, in this repository: never a ref or a repository written into the file.
+  assert.ok(job(workflow, "resolve").includes([
+    "      - id: r", "        env:", "          GH_TOKEN: ${{ github.token }}", "          EVENT: ${{ github.event_name }}", "          INPUT_SHA: ${{ github.event.inputs.sha }}",
+    "          INPUT_VERSION: ${{ github.event.inputs.version }}", "          INPUT_ENVIRONMENT: ${{ github.event.inputs.environment }}", "          REF: ${{ github.ref }}", "          REPO: ${{ github.repository }}", "        run: |", "",
+  ].join("\n")));
+  // The dashboard that is pushed was checked: it calls the approved API origin and nothing else.
+  assert.equal(step("name: Dashboard bundle calls only the approved origin"), [
+    "        if: matrix.image == 'dashboard'", "        env:", "          IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}", "          API_URL: ${{ needs.resolve.outputs.api_url }}", "          SHA: ${{ needs.resolve.outputs.sha }}",
+    '        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"', "",
+  ].join("\n"));
 });
 
 test("one compose file per environment: required environment and volume, per-environment dashboard tag, in-image gate", () => {

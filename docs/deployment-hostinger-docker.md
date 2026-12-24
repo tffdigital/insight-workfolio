@@ -80,13 +80,14 @@ Changing the origin means building new images. No other variable or secret is ne
    - the latest Security run on `main` for it passed, every job within the last 24 hours. Too old: open that run and use *Re-run all jobs* (possible for 30 days after the run first started);
    - only runs started by a push or by the schedule count. A CI or Security run started by hand (*Run workflow*) does not count, so re-run the existing run instead;
    - the API URL passes the guard;
-   - the environment `docker-publish` has a required reviewer;
-   - the commit is on `main`, and a manual run was started from `main`.
-3. **Approval.** The run stops with "Waiting for review". Check the commit and the API origin in the run summary, then use *Review deployments* to approve or reject. Nothing is built or pushed before that.
+   - the environment `docker-publish` has a required reviewer, prevents self-review and gives administrators no bypass;
+   - the commit is on `main`, and a manual run was started from `main`;
+   - a person started the run. A run started or re-run by an app or by another workflow (a login ending in `[bot]`) is refused.
+3. **Approval.** The run stops with "Waiting for review". Check the commit and the API origin in the run summary, then use *Review deployments* to approve or reject. Nothing is built or pushed before that. Only one publish runs at a time: a second run waits until the first has finished, also while the first waits for its review, so reject or cancel a run nobody will approve. If several runs wait, GitHub keeps the newest and cancels the others.
 4. Job **image** runs once per image (api, dashboard):
    1. It refuses to publish a `sha-` or version tag that already exists (`tag-absent.sh`), so tags are write-once.
    2. Each image is built once without pushing. The dashboard's bundle is checked: it must contain the approved origin and no production address.
-   3. The CI and Security checks run again, and the approver must not be whoever started or re-ran the run.
+   3. The CI and Security checks run again, and the approver must be a person other than whoever started or re-ran the run.
    4. Each image is built for `linux/amd64`, with SBOM and provenance, and pushed as `sha-<commit>` (api) or `sha-<commit>-<environment>` (dashboard). No image is ever tagged `latest`. `compose.yaml` pulls the dashboard tag its `WORKFOLIO_ENVIRONMENT` names, so a staging dashboard cannot be deployed as production's.
 5. Job **verify** checks the published images:
    - it pulls both images back by digest;

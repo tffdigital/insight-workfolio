@@ -16,9 +16,12 @@
 #     production: repository variable DOCKER_PUBLIC_API_URL_PRODUCTION, required (no default), and it must differ
 #     from staging's origin. A production run builds only the dashboard: the api image is the same for every
 #     environment, so publish staging for the commit first (job verify checks that its api image exists);
-#   - the environment docker-publish requires a reviewer (checked, because GitHub creates a missing environment without
-#     any protection), and that reviewer approves the run: job image waits for it. The approval is one click for both
+#   - the environment docker-publish requires a reviewer, prevents self-review and gives administrators no bypass (all
+#     three checked, because GitHub creates a missing environment without any protection), and that reviewer approves
+#     the run: job image waits for it. The approval is one click for both
 #     images, and must come from somebody other than whoever started or re-ran the run (publish-gate.sh checks it too).
+#     A person starts and re-runs it: a run started or re-run by an app or another workflow (…[bot]) publishes nothing,
+#     because the person behind that dispatch could then approve their own publish.
 #     Its settings: no self-review, no administrator bypass, no secrets. This workflow itself runs only from the
 #     branch main, never from a tag (job resolve);
 #   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
@@ -58,8 +61,12 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
+# One publish at a time, whatever the commit or environment: the tag check and the push of two runs never interleave,
+# so two commits given the same version cannot both write that tag. A later run waits, also while this one waits for
+# its approval (reject or cancel a run nobody will approve). Of several waiting runs GitHub keeps only the newest and
+# cancels the others, which publishes nothing.
 concurrency:
-  group: docker-publish-${{ github.event.inputs.sha || github.sha }}-${{ github.event.inputs.environment || 'staging' }}
+  group: docker-publish
   cancel-in-progress: false
 
 env:
@@ -128,8 +135,16 @@ jobs:
           # compare/<sha>...main is "ahead" or "identical" only when main contains the commit.
           on_main=$(gh api "repos/$REPO/compare/$sha...main" --jq .status) || on_main=unknown
           case $on_main in ahead|identical) ;; *) echo "::error::commit $sha is not on main ($on_main); merge it first"; exit 1 ;; esac
-          gate=$(gh api "repos/$REPO/environments/docker-publish" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length') || gate=0
-          [ "$gate" -ge 1 ] || { echo "::error::environment docker-publish has no required reviewer; publishing is closed until it has one"; exit 1; }
+          # A reviewer alone is not enough: with self-review allowed, or with the bypass for administrators, one person
+          # starts and releases a publish.
+          gate=$(gh api "repos/$REPO/environments/docker-publish" --jq '{bypass: .can_admins_bypass, rules: [.protection_rules[]? | select(.type == "required_reviewers")]}
+            | if ([.rules[].reviewers[]?] | length) < 1 then "none"
+              elif .bypass == false and all(.rules[]; .prevent_self_review == true) then "ok" else "weak" end') || gate=none
+          case $gate in
+            ok) ;;
+            weak) echo "::error::environment docker-publish lets a reviewer approve their own run or lets an administrator bypass the review; publishing is closed until 'Prevent self-review' is on and 'Allow administrators to bypass' is off"; exit 1 ;;
+            *) echo "::error::environment docker-publish has no required reviewer; publishing is closed until it has one"; exit 1 ;;
+          esac
           runs=$(SHA=$sha bash deploy/docker/publish-gate.sh)
           { echo "sha=$sha"; echo "version=$version"; echo "api_url=$api_url"; echo "environment=$environment"; echo "images=$images"; } >> "$GITHUB_OUTPUT"
           echo "Building $sha${version:+ as $version} for $environment ($runs), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"

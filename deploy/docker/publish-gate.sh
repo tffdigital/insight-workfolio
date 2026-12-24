@@ -3,6 +3,7 @@
 # the workflow's own commit, never from the commit being published:
 #   publish-gate.sh            job resolve, before the approval
 #   publish-gate.sh approved   job image, after the approval, directly before the push (also on "Re-run failed jobs")
+# Any other argument, an empty one or a second one refuses: a misspelt "approved" must never skip the approver check.
 # Counted: push and schedule runs on main for exactly this commit. A manually started run never counts, nor does a pull
 # request run (it tests the merge result). Of several runs the one that started last decides, re-runs included; a re-run
 # keeps its event.
@@ -11,11 +12,19 @@
 #   Security  that run succeeded, with every job successful and started in the last 24 hours: advisories appear without
 #             a code change. Too old: re-run all jobs of that Security run (GitHub allows it for 30 days).
 #   approved  somebody other than whoever started or re-ran this workflow approved it.
+# A person starts and re-runs a publish, and a person approves it. Started or re-run by an app or a workflow
+# (github-actions[bot], <app>[bot]), the reviewer behind that dispatch would be "somebody else" and could approve their
+# own publish: refused in both modes, as is an approval by an app.
 # Anything missing, unfinished, unreadable or malformed refuses. Needs GH_TOKEN with actions: read.
 set -euo pipefail
 export SHA DOCKER_STACK_JOB
 die() { echo "::error::$*" >&2; exit 1; }
+case "$#:${1:-}" in 0:) ;; 1:approved) ;; *) die "usage: publish-gate.sh [approved]; any other argument refuses" ;; esac
 [[ "${SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "SHA must be a full 40-hex commit"
+# Unset is allowed before the approval only (a run by hand); after it, unset refuses below.
+for who in "${GITHUB_ACTOR:-}" "${GITHUB_TRIGGERING_ACTOR:-}"; do
+  case $who in *'['[bB][oO][tT]']') die "a publish must be started and re-run by a person, not by an app or a workflow ($who)" ;; esac
+done
 api="repos/$GITHUB_REPOSITORY/actions"
 
 # Id of the deciding run of workflow file $1 (shown as $2), only if it succeeded.
@@ -52,9 +61,10 @@ jobs_ok "$security" '(.jobs | length > 0) and all(.jobs[]; .conclusion == "succe
 if [ "${1:-}" = approved ]; then
   [ -n "${GITHUB_ACTOR:-}" ] && [ -n "${GITHUB_TRIGGERING_ACTOR:-}" ] || die "cannot tell who started or re-ran this run"
   ok=$(gh api "$api/runs/$GITHUB_RUN_ID/approvals" --jq '
-    [.[] | select(.state == "approved" and any(.environments[]; .name == "docker-publish")) | .user.login | ascii_downcase]
-    | length > 0 and all(.[]; length > 0 and . != (env.GITHUB_ACTOR | ascii_downcase) and . != (env.GITHUB_TRIGGERING_ACTOR | ascii_downcase))') \
+    [.[] | select(.state == "approved" and any(.environments[]; .name == "docker-publish")) | .user
+      | if has("type") and .type != "User" then "" else .login end | ascii_downcase]
+    | length > 0 and all(.[]; length > 0 and (endswith("[bot]") | not) and . != (env.GITHUB_ACTOR | ascii_downcase) and . != (env.GITHUB_TRIGGERING_ACTOR | ascii_downcase))') \
     || die "could not read who approved this run"
-  [ "$ok" = true ] || die "whoever starts or re-runs a publish cannot approve it; the approval must come from somebody else"
+  [ "$ok" = true ] || die "whoever starts or re-runs a publish cannot approve it; the approval must come from somebody else, a person and not an app"
 fi
 echo "CI run $ci and Security run $security passed for $SHA"
