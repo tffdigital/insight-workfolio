@@ -45,6 +45,8 @@ eq "migrate and dashboard check the deployed commit" "$(q '[.services.migrate, .
 
 eq "migrate runs the gate baked into the api image" "$(q '.services.migrate.entrypoint | join(" ")') $(q '.services.migrate.command // "none"')" "/app/apps/api/docker/preflight.sh none"
 eq "migrate gets the environment and volume it checks the volume's marker against" "$(q '.services.migrate.environment | "\(.WORKFOLIO_ENVIRONMENT) \(.WORKFOLIO_DATA_VOLUME)"')" "staging insight-workfolio-data"
+eq "migrate gets the two host ports it judges (the same values the ports are published on)" \
+  "$(q '[.services.migrate.environment | .API_HOST_PORT, .DASHBOARD_HOST_PORT] == [.services.api.ports[0].published, .services.dashboard.ports[0].published]')" true
 
 echo "== one writer per environment"
 eq "fixed container names per environment: a second project for the same environment cannot create its api or migrate" \
@@ -60,8 +62,13 @@ eq "production: volume, dashboard tag, api name, ports, trusted proxy" \
 echo "== network exposure"
 eq "published ports: loopback 4100 and 3100 only" "$(q '[.services[].ports[]? | "\(.host_ip):\(.published)"] | sort | join(" ")')" "127.0.0.1:3100 127.0.0.1:4100"
 eq "no host networking, no Traefik labels" "$(q '[.services[] | select(.network_mode? or (.labels // {} | keys | any(startswith("traefik"))))] | length')" 0
+net='[.networks.app.ipam.config[0] | .subnet, .gateway] + [.services.api.environment.TRUST_PROXY] | join(" ")'
+eq "network: its own subnet; the API trusts exactly its gateway (where host Caddy's requests come from)" "$(q "$net")" "172.31.252.0/24 172.31.252.1 172.31.252.1"
+eq "production's network: likewise" "$(jq -r "$net" <<< "$prod")" "172.31.253.0/24 172.31.253.1 172.31.253.1"
+eq "every service is on the app network only" "$(q '[.services[].networks | keys | join(",")] | unique | join(" ")')" app
 ported=$(render "${base[@]}" API_HOST_PORT=4101 DASHBOARD_HOST_PORT=3101 | jq -r '[.services[].ports[]? | "\(.host_ip):\(.published)"] | sort | join(" ")')
 eq "port overrides stay on loopback" "$ported" "127.0.0.1:3101 127.0.0.1:4101"
+eq "... and migrate is told the overridden ports, not the defaults" "$(render "${base[@]}" API_HOST_PORT=4101 DASHBOARD_HOST_PORT=3101 | jq -r '.services.migrate.environment | "\(.API_HOST_PORT) \(.DASHBOARD_HOST_PORT)"')" "4101 3101"
 
 echo "== storage isolation"
 eq "data volume: external insight-workfolio-data" "$(q '[.volumes["workfolio-data"] | .external, .name] | join(" ")')" "true insight-workfolio-data"
@@ -94,7 +101,7 @@ eq ".env: a space and # cut a value short" "$(special 'ab #cd')" "ab"
 eq "environment: the value arrives as it is, quotes included" "$(render "${base[@]}" ONEDRIVE_CLIENT_SECRET="'ab\$cdEF'" | jq -r '.services.api.environment.ONEDRIVE_CLIENT_SECRET')" "'ab\$\$cdEF'"
 }
 eq "dashboard gets no API settings or secrets" "$(q '.services.dashboard.environment | keys | join(" ")')" "HOSTNAME PORT WORKFOLIO_DEPLOY_COMMIT"
-eq "api and migrate get the same settings" "$(q '(.services.migrate.environment | del(.WORKFOLIO_DEPLOY_COMMIT, .WORKFOLIO_ENVIRONMENT, .WORKFOLIO_DATA_VOLUME, .WORKFOLIO_MIGRATE_COMMIT, .WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)) == .services.api.environment')" true
+eq "api and migrate get the same settings" "$(q '(.services.migrate.environment | del(.WORKFOLIO_DEPLOY_COMMIT, .WORKFOLIO_ENVIRONMENT, .WORKFOLIO_DATA_VOLUME, .WORKFOLIO_MIGRATE_COMMIT, .WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE, .API_HOST_PORT, .DASHBOARD_HOST_PORT)) == .services.api.environment')" true
 
 echo "== the environment template is the complete contract"
 template=docs/deployment/hostinger-environment-template.txt
@@ -137,13 +144,17 @@ eq "api waits for migrate to succeed" "$(q '.services.api.depends_on.migrate.con
 eq "dashboard waits for a healthy api" "$(q '.services.dashboard.depends_on.api.condition')" service_healthy
 eq "api health check: /api/v1/health" "$(q '.services.api.healthcheck.test | join(" ") | test("127.0.0.1:4000/api/v1/health")')" true
 eq "dashboard health check: /login" "$(q '.services.dashboard.healthcheck.test | join(" ") | test("127.0.0.1:3000/login")')" true
+eq "graceful stop: time to finish requests, and a dashboard that receives the signal (tini, exec)" \
+  "$(q '[.services.api.stop_grace_period, .services.dashboard.stop_grace_period, .services.dashboard.entrypoint[0], (.services.dashboard.command[0] | test("\nexec node server.js\n$") | tostring)] | join(" ")')" "30s 20s /usr/bin/tini true"
 eq "health timings (interval timeout start retries)" "$(q '[.services.api, .services.dashboard | .healthcheck | "\(.interval) \(.timeout) \(.start_period) \(.retries)"] | join(", ")')" "15s 5s 1m0s 3, 15s 5s 30s 3"
 
 echo "== hardening"
 eq "read-only root, no capabilities, no-new-privileges, log rotation" \
-  "$(q '[.services[] | (.read_only and .cap_drop == ["ALL"] and (.security_opt | index("no-new-privileges:true")) and .logging.options["max-size"] == "10m")] | all')" true
+  "$(q '[.services[] | (.read_only and .cap_drop == ["ALL"] and (.security_opt | index("no-new-privileges:true")) and .logging.options == {"max-size": "10m", "max-file": "5"})] | all')" true
 eq "every tmpfs mount is an absolute path (a comma in an unquoted flow list splits it)" "$(q '[.services[].tmpfs[]? | select(startswith("/") | not)] | length')" 0
-eq "every service has a memory and a PID limit" "$(q '[.services[] | (.mem_limit // 0 | tonumber) > 0 and .pids_limit > 0] | all')" true
+eq "every tmpfs mount has a size (without one it may take half the host's memory)" "$(q '[.services[].tmpfs[]? | select(test(":size=[0-9]+m(,|$)") | not)] | length')" 0
+eq "every service has a memory limit and the PID limit 256" "$(q '[.services[] | (.mem_limit // 0 | tonumber) > 0 and .pids_limit == 256] | all')" true
+eq "no swap on top of the memory limit (memswap_limit = mem_limit): over the limit means stopped, not swapping the shared host" "$(q '[.services[] | .memswap_limit == .mem_limit] | all')" true
 eq "memory limits: api dashboard migrate (as in the guide)" "$(q '[.services.api, .services.dashboard, .services.migrate | .mem_limit | tonumber / 1048576 | tostring] | join(" ")')" "2048 1536 512"
 eq "CPU limits: api dashboard migrate (the host is shared with production)" "$(q '[.services.api, .services.dashboard, .services.migrate | .cpus | tostring] | join(" ")')" "1 0.5 0.5"
 eq "no privileged containers or host PID/IPC" "$(q '[.services[] | select(.privileged or .pid == "host" or .ipc == "host")] | length')" 0
