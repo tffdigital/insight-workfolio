@@ -7,7 +7,9 @@
 #       checks + macOS + Windows, both installers, and the `installers` gate
 #   pull request (any branch)
 #       the same checks and tests on the merge result, no installers (validation only; installers come from
-#       pushes to branches of this repository)
+#       pushes to branches of this repository). The macOS job runs only when the pull request comes from a
+#       fork. For a branch of this repository the push run of the same commit already runs that job, and more
+#       (the DMG), and reports on the same pull request, so one commit asks for one macOS runner, not two.
 #   manual (Actions > CI > Run workflow, any branch)
 #       as a push, plus the browser suites; desktop_api_url packages a real server instead of the placeholder
 # No path filter: a push that changes only documentation builds both installers too.
@@ -109,6 +111,10 @@ jobs:
         run: |
           shellcheck deploy/scripts/ci-desktop-installer.sh
           bash deploy/scripts/ci-desktop-installer.sh selftest
+      - name: Re-run helper lint and self-test (re-runs only a job that never got a runner)
+        run: |
+          shellcheck deploy/scripts/ci-rerun-unacquired.sh deploy/scripts/ci-rerun-unacquired.test.sh
+          bash deploy/scripts/ci-rerun-unacquired.test.sh
 
       # Next 16.4 intermittently aborts the build with a SecurityFatalError nudge; one retry.
       - name: Build dashboard
@@ -152,8 +158,17 @@ jobs:
   # Universal = one app holding an arm64 and an x86_64 slice, the target desktop-publish.yml ships. Both slices
   # are checked from the built bytes (lipo); neither is launched here, and the Intel slice has not been run on
   # Intel hardware by CI.
+  # Skipped on a pull request from a branch of this repository (issue #26): the push run of that commit runs this
+  # job in full and shows on the pull request, and macOS runners are the scarce ones. A fork has no push run
+  # here, so its pull requests keep the job. (A branch cut before pushes to every
+  # branch ran CI has no push run until it is updated from main, which main's up-to-date rule demands before a
+  # merge.) Every push (main included), and every manual run, runs it: the publishing gate of pull request #24
+  # needs it green on main. This job is not a required check; never copy this condition to `checks` or
+  # `docker-stack`, where a skip would count as a pass.
+  # runs-on stays macos-latest (issue #27): no other free label draws on a better-supplied pool.
   macos-desktop:
     name: macOS desktop (cargo test + clippy, unsigned universal DMG)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-latest
     timeout-minutes: 60
     outputs:
@@ -165,30 +180,36 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # Rust version, clippy and both macOS targets: rust-toolchain.toml at the repository root (the one place to
+      # bump). rustup is preinstalled on the runner image and reads that file from the working directory upward.
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version --verbose
       # Every branch restores main's cache; only main saves (the 10 GB repository cache limit is close).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Key on the pinned toolchain file and the lockfile, not on every toolchain the runner image happens to
+          # ship (the switch below also drops the action's own lockfile hash, so it is named here).
+          key: ${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+          add-rust-environment-hash-key: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:packages
       # tauri::generate_context! embeds frontendDist (apps/desktop/dist): it must exist to compile.
       - run: pnpm --filter @workfolio/desktop build
       - name: cargo clippy
-        run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --locked --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
       - name: cargo test
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       # No APPLE_* variables: ad-hoc linker signature only, not notarized. No WORKFOLIO_UPDATER_PUBKEY: no updater.
       - name: Build UNSIGNED universal DMG (placeholder API URL unless desktop_api_url is given)
         if: github.event_name != 'pull_request'
         env:
           WORKFOLIO_API_URL: ${{ env.DESKTOP_API_URL }}
           WORKFOLIO_DASHBOARD_URL: ${{ env.DESKTOP_DASHBOARD_URL }}
-        run: pnpm --filter @workfolio/desktop package -- --bundles app,dmg --target universal-apple-darwin
+        run: pnpm --filter @workfolio/desktop package -- --bundles app,dmg --target universal-apple-darwin -- --locked
       # Version, app name, bundle identifier (the test one for a placeholder build), both architectures and the
       # packaged API origin read from the app inside the DMG.
       - name: Verify DMG from its bytes, write SHA-256 and build metadata
@@ -268,24 +289,31 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable # x86_64-pc-windows-msvc on windows-latest
-        with:
-          components: clippy
+      # Rust version, clippy and both macOS targets: rust-toolchain.toml at the repository root (the one place to
+      # bump). rustup is preinstalled on the runner image and reads that file from the working directory upward.
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version --verbose
       # Every branch restores main's cache; only main saves (the 10 GB repository cache limit is close).
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Key on the pinned toolchain file and the lockfile, not on every toolchain the runner image happens to
+          # ship (the switch below also drops the action's own lockfile hash, so it is named here).
+          key: ${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+          add-rust-environment-hash-key: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:packages
       # tauri::generate_context! embeds frontendDist (apps/desktop/dist): it must exist to compile.
       - run: pnpm --filter @workfolio/desktop build
       - name: cargo clippy
         working-directory: apps/desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: cargo test (includes the Windows native smoke tests)
         working-directory: apps/desktop/src-tauri
-        run: cargo test
+        run: cargo test --locked
       - name: Test desktop (TypeScript)
         run: pnpm --filter @workfolio/desktop exec node --test
       # No WINDOWS_*/AZURE_* variables: unsigned, SmartScreen warns. No WORKFOLIO_UPDATER_PUBKEY: no updater.
@@ -294,7 +322,7 @@ jobs:
         env:
           WORKFOLIO_API_URL: ${{ env.DESKTOP_API_URL }}
           WORKFOLIO_DASHBOARD_URL: ${{ env.DESKTOP_DASHBOARD_URL }}
-        run: pnpm --filter @workfolio/desktop package -- --bundles nsis
+        run: pnpm --filter @workfolio/desktop package -- --bundles nsis -- --locked
       # Installer and app version and x86_64 read from the built bytes (verify-windows-installer.ps1, as
       # desktop-build.yml); the app binary must name the requested API origin, never the dev API, and hold the
       # expected identifier (the test one for a placeholder build).

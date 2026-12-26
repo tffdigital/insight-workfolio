@@ -219,7 +219,7 @@ GetUserObjectInformationW), `Win32_Storage_FileSystem` (version info),
 ## Packaging prerequisites
 
 - Windows 10 (21H2+) or 11; x64 first, ARM64 later.
-- Build machine: Rust stable with the `x86_64-pc-windows-msvc` target, Visual Studio Build
+- Build machine: Rust (the version in `rust-toolchain.toml`) with the `x86_64-pc-windows-msvc` target, Visual Studio Build
   Tools (MSVC + Windows SDK), Node.js ≥ 24.7, pnpm.
 - WebView2 runtime: see "Installer" under "App shell" below.
 - Installer: Tauri NSIS (per-user, no admin) or MSI (WiX) for managed deployment via Intune.
