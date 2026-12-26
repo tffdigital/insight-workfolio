@@ -90,7 +90,8 @@ Add only when needed (one line each; the value shown is the default that applies
     GRAPH_CERT_KEY_PATH=/var/lib/workfolio/secrets/graph.key
     GRAPH_CERT_THUMBPRINT=CHANGE_ME
   GRAPH_FOLDER_ID cannot be set in this stack, because it could name production's folder.
-- Google Drive (SCREENSHOT_STORAGE=google-drive, testing only):
+- Google Drive (SCREENSHOT_STORAGE=google-drive): NOT AVAILABLE YET. migrate refuses it until a migration lets the
+  database record it. These variables are listed only because compose.yaml passes them:
     GOOGLE_OAUTH_CLIENT_ID=CHANGE_ME
     GOOGLE_OAUTH_CLIENT_SECRET=CHANGE_ME
     GOOGLE_OAUTH_REDIRECT_URI=https://workfolio.tffdigital.tech/api/v1/storage/google-drive/oauth/callback

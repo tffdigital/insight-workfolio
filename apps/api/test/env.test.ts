@@ -1,5 +1,6 @@
 // Production configuration checks (validateEnv runs at boot; the API refuses to start on failure).
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 
 const { validateEnv } = await import("../dist/config/env.js");
@@ -8,7 +9,7 @@ const SECRET = "graph-client-secret-value-not-real";
 const production = {
   NODE_ENV: "production",
   DATABASE_URL: "libsql://workfolio-example.turso.io",
-  JWT_SECRET: "x".repeat(48),
+  JWT_SECRET: randomBytes(36).toString("base64"), // generated per run, so the production rule accepts it and no literal sits in git; signs nothing
   CORS_ORIGINS: "https://dashboard.example.com,tauri://localhost,http://tauri.localhost",
   DASHBOARD_URL: "https://dashboard.example.com",
   SCREENSHOT_STORAGE: "graph",
@@ -163,6 +164,10 @@ test("API_RATE_LIMIT_PER_MINUTE: optional (the app picks its default); empty mea
   assert.equal(validateEnv({ API_RATE_LIMIT_PER_MINUTE: "0" }).API_RATE_LIMIT_PER_MINUTE, 0);
   assert.equal(validateEnv({ API_RATE_LIMIT_PER_MINUTE: "1200" }).API_RATE_LIMIT_PER_MINUTE, 1200);
   for (const bad of ["-1", "abc", "1.5"]) assert.throws(() => validateEnv({ API_RATE_LIMIT_PER_MINUTE: bad }), /API_RATE_LIMIT_PER_MINUTE/, bad);
+  // Digits only: no other spelling of zero may turn the limits off (the deploy gate warns for "0" and "00" only).
+  for (const bad of ["0x0", "0e0", "+0", "-0", "0.0", ".0", "0.", " 0", "0 ", "0b0", "1e3", "100001", "1234567"]) assert.throws(() => validateEnv({ API_RATE_LIMIT_PER_MINUTE: bad }), /API_RATE_LIMIT_PER_MINUTE/, bad);
+  assert.equal(validateEnv({ API_RATE_LIMIT_PER_MINUTE: "00" }).API_RATE_LIMIT_PER_MINUTE, 0);
+  assert.equal(validateEnv({ API_RATE_LIMIT_PER_MINUTE: "100000" }).API_RATE_LIMIT_PER_MINUTE, 100_000);
 });
 
 test("WEBSITE_RETENTION_APPROVED: off by default; only true/false", () => {
@@ -209,4 +214,70 @@ test("OneDrive (IT storage account): accepted in production when complete; parti
   bad({ ONEDRIVE_BACKUP_KEEP_DAYS: "0" }, "ONEDRIVE_BACKUP_KEEP_DAYS");
   bad({ ONEDRIVE_REDIRECT_URI: "http://api.example.com/api/v1/storage/onedrive/oauth/callback" }, "ONEDRIVE_REDIRECT_URI");
   bad({ ONEDRIVE_ACCOUNT_EMAIL: "not an email" }, "ONEDRIVE_ACCOUNT_EMAIL");
+});
+
+// Docker phase D2: values that used to pass the deploy gate and fail (or silently weaken the stack) afterwards.
+test("JWT_SECRET: production refuses values published in this repository and values with almost no variety", () => {
+  const weak = [
+    "local-development-only-not-a-secret-0000000000", // deploy/docker/local.env
+    "REPLACE_WITH_48_RANDOM_BYTES_BASE64URL", // deploy/env/api.env.example
+    "placeholder-placeholder-placeholder-00", // deploy/docker/check-compose.sh
+    "a".repeat(32),
+    " ".repeat(40),
+    "abcdabcdabcdabcdabcdabcdabcdabcdabcd", // four distinct characters
+    "abcdefgabcdefgabcdefgabcdefgabcdefg", // seven: one below the limit
+    "change-me-to-something-long-and-random-1", // a placeholder the CHANGE_ME gate would not catch
+    "perf-check-secret-perf-check-secret-perf", // the check scripts' fixed secrets (apps/*/scripts/verify-*.mjs)
+    "test-secret-test-secret-test-secret!", // the test suites' fixed secret
+    "your-jwt-secret-goes-here-0123456789",
+    "qa-round2-secret-qa-round2-secret-0123", // other fixed secrets of the test suites
+    "unit-test-only-0123456789-abcdefghijklmnop",
+
+    "kJ8s2Lq0Zx7Vb3Nn5Tt1Yy9Ww4Rr6Pp8 Aa2Dd", // a space: cut short or mangled somewhere on the way
+  ];
+  for (const v of weak) assert.throws(() => validateEnv({ ...production, JWT_SECRET: v }), (e: Error) => e.message.includes("JWT_SECRET") && !e.message.includes(v), v);
+  // What the documentation tells the operator to generate is accepted.
+  for (const v of ["9f2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e0b2d4f6a8c0e2a4b6d8f0a1c3e5b7d9f", "kJ8s2Lq0Zx7Vb3Nn5Tt1Yy9Ww4Rr6Pp8_Aa2Dd-Ff4Gg6Hh8Jj0Kk2Ll4Mm6Qq8Ss", "abcdefghabcdefghabcdefghabcdefghabcd" /* eight distinct: the limit */]) {
+    assert.equal(validateEnv({ ...production, JWT_SECRET: v }).JWT_SECRET, v);
+  }
+  // Outside production the rule does not apply (the laptop overlay keeps its labelled placeholder).
+  assert.equal(validateEnv({ JWT_SECRET: "local-development-only-not-a-secret-0000000000" }).JWT_SECRET, "local-development-only-not-a-secret-0000000000");
+});
+
+test("CORS_ORIGINS: production accepts only exact https origins, as a browser sends them", () => {
+  const tauri = ",tauri://localhost,http://tauri.localhost";
+  for (const bad of [
+    "https://dashboard.example.com/", // trailing slash
+    "https://dashboard.example.com/login",
+    "https://Dashboard.Example.com", // a browser sends lower case
+    "https://*",
+    "https://*.example.com",
+    "https://",
+    "https://a.example.com https://b.example.com", // two origins in one entry
+    "https://dashboard.example.com?x=1",
+    "https://user@dashboard.example.com",
+    " ", // only the desktop origins would remain
+  ]) {
+    refused({ CORS_ORIGINS: bad + tauri }, "CORS_ORIGINS");
+  }
+  for (const ok of ["https://dashboard.example.com", "https://dashboard.example.com:8443", "https://189.72.144.117", "https://a.example.com,https://b.example.com"]) {
+    assert.ok(validateEnv({ ...production, CORS_ORIGINS: ok + tauri }).CORS_ORIGINS.includes(ok.split(",")[0]!), ok);
+  }
+  refused({ CORS_ORIGINS: "tauri://localhost,http://tauri.localhost" }, "CORS_ORIGINS"); // no dashboard origin at all
+});
+
+test("an empty value never turns a feature off: it is the default (disk guard, report scheduler)", () => {
+  const env = validateEnv({ ...production, TIMELAPSE_MIN_FREE_MB: "", REPORT_SCHEDULER_SECONDS: " " });
+  assert.equal(env.TIMELAPSE_MIN_FREE_MB, 1024);
+  assert.equal(env.REPORT_SCHEDULER_SECONDS, 300);
+  assert.equal(validateEnv({ ...production, REPORT_SCHEDULER_SECONDS: "0" }).REPORT_SCHEDULER_SECONDS, 0); // an explicit 0 still means off
+  // Digits only, as for the rate limit: no other spelling of zero turns the disk guard or the scheduler off.
+  for (const name of ["TIMELAPSE_MIN_FREE_MB", "REPORT_SCHEDULER_SECONDS"]) for (const bad of ["0x0", "0e0", "+0", " 0", "1e2", "0.0"]) refused({ [name]: bad }, name);
+});
+
+test("settings the deploy gate relies on the schema to refuse", () => {
+  for (const [name, value] of [["LOG_LEVEL", "verbose"], ["GRAPH_PERMANENT_DELETE", "yes"], ["TIMELAPSE_TTL_HOURS", "0"], ["REPORT_SCHEDULER_SECONDS", "-1"], ["GRAPH_FOLDER", "a/b"]] as const) {
+    refused({ [name]: value }, name);
+  }
+  refused({ GRAPH_DRIVE_ID: undefined }, "SCREENSHOT_STORAGE"); // Graph storage without its drive id
 });

@@ -42,6 +42,24 @@ const isProxyAddress = (p: string) => {
   return !rest.length && !!v && /^\d{1,3}$/.test(bits ?? "") && Number(bits) <= (v === 4 ? 32 : 128);
 };
 
+/** For numeric settings where 0 means "off": an empty value is unset (the default applies), never "off". */
+const emptyIsUnset = (v: unknown) => (typeof v === "string" && !v.trim() ? undefined : v);
+/** Digits only: "0" (or "00") is the one way to write "off"; 0x0, 0e0, +0 or " 0" would otherwise turn a guard off unnoticed. */
+const wholeNumber = (max: number) => z.string().regex(/^\d+$/, "must be a whole number, digits only").transform(Number).pipe(z.number().int().min(0).max(max));
+/**
+ * The placeholders and example secrets of this repository's templates, test and check scripts, and values with
+ * almost no variety: anyone could sign tokens with them. A denylist of known strings, not a measure of randomness.
+ */
+const weakSecret = (v: string) => /not-a-secret|placeholder|replace_with|change[_-]?me|-secret-|test-only|secret-goes|\s/i.test(v) || new Set(v).size < 8;
+/** Exactly what a browser sends as Origin: scheme and host (and port), lower case, no path, no wildcard. */
+const isHttpsOrigin = (o: string) => {
+  try {
+    return o.startsWith("https://") && !o.includes("*") && new URL(o).origin === o;
+  } catch {
+    return false;
+  }
+};
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -77,8 +95,8 @@ export const envSchema = z
      * stricter limits regardless.
      */
     API_RATE_LIMIT_PER_MINUTE: z.preprocess(
-      (v) => (typeof v === "string" && !v.trim() ? undefined : v), // empty means unset (the default), never "off"
-      z.coerce.number().int().min(0).max(100_000).optional(),
+      emptyIsUnset,
+      wholeNumber(100_000).optional(),
     ),
     CORS_ORIGINS: z
       .string()
@@ -199,13 +217,13 @@ export const envSchema = z
     /** A finished video is deleted after this many hours (it can be made again from the screenshots). */
     TIMELAPSE_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
     /** Videos are refused (not queued, not encoded) while the TIMELAPSE_DIR filesystem has less free space than this. 0 disables. */
-    TIMELAPSE_MIN_FREE_MB: z.coerce.number().int().min(0).max(1_000_000).default(1024),
+    TIMELAPSE_MIN_FREE_MB: z.preprocess(emptyIsUnset, wholeNumber(1_000_000).default(1024)),
     // Email reports (docs/email-reports.md). "none" generates and records reports without emailing them; "mock"
     // keeps messages in memory (development and tests only); "graph-delegated" sends with the OneDrive connection's
     // delegated Mail.Send token, as invitations do (same settings and rule as INVITATION_MAIL_PROVIDER=graph-delegated).
     REPORT_MAIL_PROVIDER: z.enum(["none", "mock", "graph-delegated"]).default("none"),
     /** How often the report scheduler checks for due reports and retries; 0 turns it off. */
-    REPORT_SCHEDULER_SECONDS: z.coerce.number().int().min(0).max(86_400).default(300),
+    REPORT_SCHEDULER_SECONDS: z.preprocess(emptyIsUnset, wholeNumber(86_400).default(300)),
     // Website tracking (docs/website-usage.md). In production, collection stays blocked until the
     // operator sets this after HR/Legal approved the policy and the employee notice; an admin
     // turning the policy on in the dashboard is not that approval.
@@ -281,7 +299,7 @@ export const envSchema = z
     path: ["REPORT_MAIL_PROVIDER"],
   })
   .refine((env) => env.NODE_ENV !== "production" || env.SCREENSHOT_STORAGE !== "local", {
-    message: "SCREENSHOT_STORAGE must be onedrive or graph (or google-drive for testing) in production; local storage is for development only",
+    message: "SCREENSHOT_STORAGE must be onedrive or graph in production (google-drive passes here but the api cannot start with it yet: the database schema cannot record it); local storage is for development only",
     path: ["SCREENSHOT_STORAGE"],
   })
   .refine(
@@ -318,8 +336,9 @@ export const envSchema = z
     message: "Set exactly one Graph credential: GRAPH_CLIENT_SECRET, or GRAPH_CERT_KEY_PATH with GRAPH_CERT_THUMBPRINT",
     path: ["SCREENSHOT_STORAGE"],
   })
-  .refine((env) => env.NODE_ENV !== "production" || env.CORS_ORIGINS.every((o) => o.startsWith("https://") || TAURI_ORIGINS.includes(o)), {
-    message: "CORS_ORIGINS must be set to https:// origins (plus the desktop app origins) in production; localhost and plain http are not allowed",
+  // An entry that is not exactly an origin matches no browser: the stack would look healthy with the dashboard blocked.
+  .refine((env) => env.NODE_ENV !== "production" || (env.CORS_ORIGINS.every((o) => isHttpsOrigin(o) || TAURI_ORIGINS.includes(o)) && env.CORS_ORIGINS.some(isHttpsOrigin)), {
+    message: "CORS_ORIGINS must be set to https:// origins (plus the desktop app origins) in production, each exactly scheme://host[:port] in lower case: no path, trailing slash or wildcard; localhost and plain http are not allowed",
     path: ["CORS_ORIGINS"],
   })
   .refine((env) => env.NODE_ENV !== "production" || env.DASHBOARD_URL.startsWith("https://"), {
@@ -328,6 +347,10 @@ export const envSchema = z
   })
   .refine((env) => env.NODE_ENV !== "production" || env.JWT_SECRET, {
     message: "JWT_SECRET is required in production",
+    path: ["JWT_SECRET"],
+  })
+  .refine((env) => env.NODE_ENV !== "production" || !env.JWT_SECRET || !weakSecret(env.JWT_SECRET), {
+    message: "JWT_SECRET must be a random value in production (openssl rand -base64 48), not a placeholder or an example from the documentation",
     path: ["JWT_SECRET"],
   });
 

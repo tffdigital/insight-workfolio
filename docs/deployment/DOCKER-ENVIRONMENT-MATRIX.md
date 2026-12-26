@@ -30,6 +30,7 @@ Status labels:
 | API port (loopback) | 4200 | 4100 | 4200 (proposed) | 4000 |
 | Dashboard port (loopback) | 3200 | 3100 | 3200 (proposed) | 3000 |
 | Docker subnet | **172.31.248.0/24** (repo: done, F-18). CI: 172.31.249.0/24, plus 172.31.247.0/24 for its second, temporary stack. Quarantined Blue/Green files: 250 and 251. | 172.31.252.0/24 (compose default; the live staging network is unverified until R-0) | 172.31.253.0/24 (template; check for clashes first, runbook R-0) | n/a |
+| Memory limits (repo: done, provisional until I-6) | as staging | api 2 GiB, dashboard 1536 MiB, migrate 512 MiB; no swap on top (`memswap_limit`); 256 processes each | same; two stacks at these ceilings do not fit the 8 GiB, 2 vCPU host beside production, so measure first (runbook R-1) | none |
 | CPU limits (repo: done, provisional) | as staging | api 1.0, dashboard 0.5, migrate 0.5 | same; revisit with `docker stats` evidence (I-6) | none |
 | Public API origin | `http://localhost:4200` | `https://workfolio.tffdigital.tech` (DNS set up, **no Caddy site yet**) | Owner decision (OD-3) | `https://189.72.144.117` (IP) |
 | Public dashboard origin | `http://localhost:3200` | `https://workfolio-app.tffdigital.tech` | Owner decision (OD-3) | `https://189.72.144.117` |

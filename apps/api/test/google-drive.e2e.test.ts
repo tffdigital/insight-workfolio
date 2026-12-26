@@ -474,7 +474,7 @@ describe("environment rules", () => {
   const prod = {
     NODE_ENV: "production",
     DATABASE_URL: "libsql://db-org.turso.io",
-    JWT_SECRET: "x".repeat(40),
+    JWT_SECRET: randomBytes(36).toString("base64"), // generated per run, so the production rule accepts it and no literal sits in git; signs nothing
     CORS_ORIGINS: "https://app.example.com",
     DASHBOARD_URL: "https://app.example.com",
     SCREENSHOT_STORAGE: "google-drive",
