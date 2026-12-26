@@ -111,7 +111,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: docker://rhysd/actionlint:1.7.7
+      # Same image as security.yml: rhysd/actionlint:1.7.12 pinned by digest (1.7.7 does not know the current
+      # inputs of Swatinem/rust-cache@v2).
+      - uses: docker://rhysd/actionlint@sha256:9d36088643581e728c969f35141f88139fec77280b2be23c1f66f8e40e1025e7
         with:
           # The desktop workflows only: ci.yml/deploy-staging.yml have older shellcheck notes outside this change.
           args: -color .github/workflows/desktop-build.yml .github/workflows/desktop-release.yml .github/workflows/desktop-publish.yml .github/workflows/desktop-publish-test.yml
