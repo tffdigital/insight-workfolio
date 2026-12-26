@@ -95,7 +95,7 @@ Option A, concretely:
 | api | **No.** All config is read at run time. | `sha-<commit>` (unchanged) |
 | dashboard | **Yes.** `NEXT_PUBLIC_API_URL` is baked in. | Implemented: **`sha-<commit>-<environment>`** for every environment (`-staging`, `-production`). Proposed originally: staging unchanged `sha-<commit>`. Images of `bee6046` and older keep `sha-<commit>`. |
 
-The change is in `docker-images.yml`:
+The change is in `docker-images.yml` (named `docker-publish.yml` since PR #24):
 - add an `environment` input (`staging` by default, or `production`);
 - `production` reads a second repository variable, `DOCKER_PUBLIC_API_URL_PRODUCTION`, builds only the dashboard, and appends the suffix;
 - `tag-absent.sh`, the bundle check and verify all apply unchanged;
