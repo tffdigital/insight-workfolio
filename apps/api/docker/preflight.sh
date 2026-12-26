@@ -2,8 +2,11 @@
 # Deploy gate of the root compose.yaml (service migrate), baked into the API image so compose.yaml stays small.
 # Runs on every deploy before the api starts; the api starts only if this exits 0. In order:
 #   1. build identity: WORKFOLIO_BUILD_COMMIT is a full 40-hex commit and equals the image's BUILD_COMMIT;
-#   2. no template placeholder (CHANGE_ME) left in any value (only the variable NAMES are printed);
-#   3. storage isolation: not production's OneDrive/Graph folder, unless this IS production at cutover;
+#   2. no template placeholder (CHANGE_ME, <...>) left in any value (only the variable NAMES are printed);
+#   3. settings the api would only trip over at boot, after the old container is gone: host ports that are
+#      production's or not a plain port, a volume name that is a path, a storage the schema cannot record yet,
+#      a Graph key file that is not there;
+#   3b. storage isolation: not production's OneDrive/Graph folder, unless this IS production at cutover;
 #   4. volume identity: /var/lib/workfolio/ENVIRONMENT must equal WORKFOLIO_ENVIRONMENT (one marker per volume);
 #   5. schema: applies migrations only when WORKFOLIO_MIGRATE_COMMIT names this commit, otherwise a read-only check
 #      (exit 3 while migrations are pending).
@@ -38,9 +41,29 @@ image=$(cat /app/apps/api/BUILD_COMMIT 2>/dev/null)
 [ "$image" = "$c" ] || fail "the api image was built from '$image', not WORKFOLIO_BUILD_COMMIT=$c."
 left=$(env -0 | grep -zi CHANGE_ME | cut -zd= -f1 | tr '\0' ' ')
 [ -z "$left" ] || fail "still the template placeholder CHANGE_ME: $left"
+left=$(env -0 | grep -zE "^[^=]*=[\"' ]*<[^>]*>[\"' ]*\$" | cut -zd= -f1 | tr '\0' ' ')
+[ -z "$left" ] || fail "still a template placeholder in angle brackets: $left"
 
 e=${WORKFOLIO_ENVIRONMENT:-}
 envname "$e" || fail "WORKFOLIO_ENVIRONMENT='$e' must be a lower-case name such as staging or production."
+# Host ports: Caddy needs one fixed port each; 4000 and 3000 are systemd production's (deploy/systemd).
+for p in "${API_HOST_PORT:-}" "${DASHBOARD_HOST_PORT:-}"; do
+  case $p in '' | *[!0-9]* | 0* | ??????*) fail "API_HOST_PORT and DASHBOARD_HOST_PORT must each be one port number (got '$p')." ;; esac
+  [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] && [ "$p" != 4000 ] && [ "$p" != 3000 ] || fail "host port $p is not allowed: use 1024-65535, never 4000 or 3000 (systemd production)."
+done
+[ "$API_HOST_PORT" != "$DASHBOARD_HOST_PORT" ] || fail "API_HOST_PORT and DASHBOARD_HOST_PORT are both $API_HOST_PORT."
+vol=${WORKFOLIO_DATA_VOLUME:-}
+case $vol in [a-zA-Z0-9]?*) ;; *) vol=/ ;; esac
+case $vol in *[!a-zA-Z0-9_.-]*) fail "WORKFOLIO_DATA_VOLUME must be the name of a Docker volume (letters, digits, '_', '.', '-'), not a path." ;; esac
+# The api refuses to start with these, and by then the old api is gone: refuse here instead.
+[ "${SCREENSHOT_STORAGE:-}" != google-drive ] || fail "SCREENSHOT_STORAGE=google-drive is not available yet: the database schema cannot record it. Use onedrive or graph."
+if [ "${SCREENSHOT_STORAGE:-}" = graph ] && [ -n "${GRAPH_CERT_KEY_PATH:-}" ]; then
+  case $GRAPH_CERT_KEY_PATH in */../*) fail "GRAPH_CERT_KEY_PATH must be a file in the volume, under /var/lib/workfolio/." ;; /var/lib/workfolio/*) ;; *) fail "GRAPH_CERT_KEY_PATH must be a file in the volume, under /var/lib/workfolio/." ;; esac
+  [ -f "$GRAPH_CERT_KEY_PATH" ] && [ -r "$GRAPH_CERT_KEY_PATH" ] || fail "GRAPH_CERT_KEY_PATH names a file the api cannot read (it must be in the volume, under /var/lib/workfolio/)."
+fi
+case ${API_RATE_LIMIT_PER_MINUTE:-} in '' | *[!0]*) ;; *) echo "WARNING: API_RATE_LIMIT_PER_MINUTE=0 turns the per-session and per-address API rate limits OFF." >&2 ;; esac
+# Only the laptop overlay (deploy/docker/compose.local.yaml) runs in development mode: it approves every migration itself.
+[ "${NODE_ENV:-}" = production ] || [ "$e" = local ] || fail "NODE_ENV='${NODE_ENV:-}' with WORKFOLIO_ENVIRONMENT=$e: only the environment 'local' may run outside production mode (is compose.local.yaml applied on a server?)."
 norm() { printf %s "$1" | tr '[:upper:]' '[:lower:]' | tr -d ' '; }
 if [ "${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}" = true ]; then
   [ "$e" = production ] || fail "WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true is only for WORKFOLIO_ENVIRONMENT=production, not $e."
@@ -50,7 +73,6 @@ else
 fi
 
 # Volume identity. A fresh volume (no database yet) is marked by the first approved migration below.
-vol=${WORKFOLIO_DATA_VOLUME:-<volume>}
 if [ -f "$marker" ]; then
   have=$(cat "$marker")
   [ "$have" = "$e" ] || fail "volume $vol belongs to environment '$have', not WORKFOLIO_ENVIRONMENT=$e. Check WORKFOLIO_DATA_VOLUME and WORKFOLIO_ENVIRONMENT."

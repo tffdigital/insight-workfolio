@@ -48,10 +48,10 @@ cleanup() {
   # Never down -v here: the second project names the same volume as the main one.
   docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /dev/null 2>&1 || true
   WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external docker compose -p workfolio-ci-external -f compose.yaml down > /dev/null 2>&1 || true
-  docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second insight-workfolio-ci-bs-writer > /dev/null 2>&1 || true
+  docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second insight-workfolio-ci-bs-writer insight-workfolio-ci-stopped > /dev/null 2>&1 || true
   docker image rm "${IMG_API%:*}:sha-$mis" > /dev/null 2>&1 || true
   docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external insight-workfolio-ci-bootstrap insight-workfolio-ci-labelled insight-workfolio-ci-bs-nodb \
-    insight-workfolio-ci-bs-bind insight-workfolio-ci-bs-hostpath insight-workfolio-ci-bs-tmpfs > /dev/null 2>&1 || true
+    insight-workfolio-ci-bs-bind insight-workfolio-ci-bs-hostpath insight-workfolio-ci-bs-tmpfs insight-workfolio-ci-other > /dev/null 2>&1 || true
   rmhost
   rm -f .env .env.ci
   exit "$rc"
@@ -127,7 +127,7 @@ echo "== 3. migrate gates, on an empty volume"
 gate() { rc=0; out=$(migrate "$@") || rc=$?; }
 gate; [ "$rc" = 3 ] && grep -q '^PENDING  0037_shift_notifications' <<< "$out" && grep -q 'nothing was written' <<< "$out" \
   && grep -q "^REFUSED: back up, then deploy once with WORKFOLIO_MIGRATE_COMMIT=$commit" <<< "$out" \
-  && ok "default: read-only check; pending migrations refuse the deploy and name the approval to give" || bad "check: rc=$rc $out"
+  && ! grep -q '^WARNING' <<< "$out" && ok "default: read-only check; pending migrations refuse the deploy and name the approval to give; no warning" || bad "check: rc=$rc $out"
 gate -e WORKFOLIO_MIGRATE_COMMIT="$other"; [ "$rc" = 3 ] && grep -q 'WORKFOLIO_MIGRATE_COMMIT names another commit: ignored' <<< "$out" \
   && ok "an approval for another commit is ignored (a leftover approval never migrates a later deploy)" || bad "stale approval: rc=$rc $out"
 gate -e WORKFOLIO_MIGRATE_COMMIT=true; [ "$rc" = 3 ] && ok "WORKFOLIO_MIGRATE_COMMIT=true is not an approval" || bad "true: rc=$rc $out"
@@ -158,6 +158,56 @@ for folder in "Workfolio Screenshots" "workfolio screenshots" "WorkfolioScreensh
   gate "${graph[@]}" -e GRAPH_FOLDER="$folder"; [ "$rc" = 1 ] && grep -q '^REFUSED: GRAPH_FOLDER' <<< "$out" && ok "production Graph folder '$folder' is refused" || bad "rc=$rc $out"
 done
 gate "${graph[@]}"; [ "$rc" = 3 ] && grep -q '^preflight:' <<< "$out" && ok "Graph storage with the stack's own folder name passes the preflight" || bad "graph: rc=$rc $out"
+echo "-- settings the api would only trip over at boot, when the old container is already gone (D2)"
+gate -e SCREENSHOT_STORAGE=google-drive -e GOOGLE_OAUTH_CLIENT_ID=placeholder -e GOOGLE_OAUTH_CLIENT_SECRET=placeholder -e GOOGLE_OAUTH_REDIRECT_URI="$API_ORIGIN/api/v1/storage/google-drive/oauth/callback" \
+  -e GOOGLE_DRIVE_ACCOUNT_EMAIL=placeholder@example.com
+[ "$rc" = 1 ] && grep -q '^REFUSED: SCREENSHOT_STORAGE=google-drive is not available yet' <<< "$out" && ok "google-drive storage is refused at the gate (the api would crash-loop: no migration records it yet)" || bad "google-drive: rc=$rc $out"
+graphcert=(-e SCREENSHOT_STORAGE=graph -e GRAPH_TENANT_ID=placeholder -e GRAPH_CLIENT_ID=placeholder -e GRAPH_DRIVE_ID=placeholder -e GRAPH_CERT_THUMBPRINT=0123456789ABCDEF0123456789ABCDEF01234567)
+for key in /var/lib/workfolio/secrets/graph.key /var/lib/workfolio/secrets /var/lib/workfolio/; do
+  gate "${graphcert[@]}" -e GRAPH_CERT_KEY_PATH="$key"; [ "$rc" = 1 ] && grep -q '^REFUSED: GRAPH_CERT_KEY_PATH names a file the api cannot read' <<< "$out" || bad "graph key '$key': rc=$rc $out"
+done
+for key in secrets/graph.key /app/apps/api/BUILD_COMMIT /var/lib/workfolio-other/graph.key /var/lib/workfolio/../../../app/apps/api/BUILD_COMMIT; do
+  gate "${graphcert[@]}" -e GRAPH_CERT_KEY_PATH="$key"; [ "$rc" = 1 ] && grep -q '^REFUSED: GRAPH_CERT_KEY_PATH must be a file in the volume' <<< "$out" || bad "graph key '$key': rc=$rc $out"
+done
+ok "a Graph certificate key that is missing, a folder, relative or outside the volume (also by ..) is refused at the gate"
+gate -e GRAPH_CERT_KEY_PATH=/nowhere/graph.key; [ "$rc" = 3 ] && ok "the key file is only looked at for Graph storage" || bad "graph key without graph storage: rc=$rc $out"
+for port in 4000 3000 80 1023 0 04100 65536 99999 4100-4105 abc "" "4100 " 127.0.0.1:4100; do
+  gate -e API_HOST_PORT="$port"; [ "$rc" = 1 ] && grep -q '^REFUSED: .*\(must each be one port number\|is not allowed\)' <<< "$out" || bad "API_HOST_PORT='$port': rc=$rc $out"
+  gate -e DASHBOARD_HOST_PORT="$port"; [ "$rc" = 1 ] && grep -q '^REFUSED: .*\(must each be one port number\|is not allowed\)' <<< "$out" || bad "DASHBOARD_HOST_PORT='$port': rc=$rc $out"
+done
+ok "host ports: production's 4000 and 3000, privileged ports, 0, ranges, addresses and non-numbers are refused"
+gate -e API_HOST_PORT=13100; [ "$rc" = 1 ] && grep -q '^REFUSED: API_HOST_PORT and DASHBOARD_HOST_PORT are both 13100' <<< "$out" && ok "the same host port for both services is refused" || bad "equal ports: rc=$rc $out"
+gate -e API_HOST_PORT=1024 -e DASHBOARD_HOST_PORT=65535; [ "$rc" = 3 ] && ok "the lowest and highest allowed host ports pass" || bad "port bounds: rc=$rc $out"
+for v in /var/lib/workfolio ../x "bad name" /var/run/docker.sock .hidden "" a $'insight-workfolio-data\n/var/lib/workfolio'; do
+  gate -e WORKFOLIO_DATA_VOLUME="$v"; [ "$rc" = 1 ] && grep -q "^REFUSED: WORKFOLIO_DATA_VOLUME must be the name of a Docker volume" <<< "$out" || bad "volume '$v': rc=$rc $out"
+done
+ok "a WORKFOLIO_DATA_VOLUME that is a path (production's folder, the docker socket), spaced, hidden, empty, one character or two lines is refused"
+for value in '<updater PUBLIC key, base64>' '<>' '<secretpart>' '"<secretpart>"' "'<secretpart>'" '<secretpart> '; do
+  gate -e DESKTOP_UPDATER_PUBKEY="$value"; [ "$rc" = 1 ] && grep -q '^REFUSED: still a template placeholder in angle brackets: DESKTOP_UPDATER_PUBKEY $' <<< "$out" \
+    && ! grep -q 'secretpart\|PENDING' <<< "$out" || bad "placeholder '$value': rc=$rc $out"
+done
+for value in 'a<b>c' 'k=<x>'; do
+  gate -e DESKTOP_UPDATER_PUBKEY="$value"; [ "$rc" = 3 ] || bad "angle brackets inside a value '$value': rc=$rc $out"
+done
+ok "a template's <...> placeholder is refused, also quoted or padded, naming only the variable; angle brackets inside a real value are not"
+gate -e NODE_ENV=development; [ "$rc" = 1 ] && grep -q "^REFUSED: NODE_ENV='development' with WORKFOLIO_ENVIRONMENT=ci: only the environment 'local'" <<< "$out" \
+  && ok "development mode is refused outside the laptop overlay (compose.local.yaml applied on a server would approve its own migrations)" || bad "NODE_ENV: rc=$rc $out"
+for zero in 0 00; do
+  gate -e API_RATE_LIMIT_PER_MINUTE="$zero"; [ "$rc" = 3 ] && grep -q '^WARNING: API_RATE_LIMIT_PER_MINUTE=0 turns the .* rate limits OFF' <<< "$out" || bad "rate limit $zero: rc=$rc $out"
+done
+gate -e API_RATE_LIMIT_PER_MINUTE=600; [ "$rc" = 3 ] && ! grep -q '^WARNING' <<< "$out" && ok "API_RATE_LIMIT_PER_MINUTE=0 passes with a loud warning; 600 passes without one" || bad "rate limit 600: rc=$rc $out"
+for v in abc 0x0 0e0 +0 -0 0.0 " 0" "0 "; do
+  gate -e API_RATE_LIMIT_PER_MINUTE="$v"; [ "$rc" = 1 ] && grep -q 'Invalid environment configuration: API_RATE_LIMIT_PER_MINUTE' <<< "$out" || bad "rate limit '$v': rc=$rc $out"
+done
+ok "a rate limit that is not written in digits is refused: no other spelling of zero turns the limits off unnoticed"
+for origin in "$WEB_ORIGIN/" 'https://*' "$WEB_ORIGIN/login"; do
+  gate -e CORS_ORIGINS="$origin"; [ "$rc" = 1 ] && grep -q 'Invalid environment configuration: CORS_ORIGINS' <<< "$out" || bad "CORS_ORIGINS='$origin': rc=$rc $out"
+done
+ok "a CORS origin with a trailing slash, a path or a wildcard is refused (it would match no browser)"
+gate -e JWT_SECRET=local-development-only-not-a-secret-0000000000; [ "$rc" = 1 ] && grep -q 'Invalid environment configuration: JWT_SECRET' <<< "$out" && ! grep -q 'not-a-secret' <<< "$out" \
+  && ok "a JWT_SECRET published in this repository is refused, and not printed" || bad "weak JWT_SECRET: rc=$rc $out"
+eq "none of these refusals wrote a file to the volume (no database, no marker)" "$(docker run --rm --network none -v insight-workfolio-ci-check:/v --entrypoint /bin/sh "$IMG_API" -c 'find /v -type f | wc -l')" 0
+
 echo "-- build identity, checked before any database access"
 for bad in "" main latest "${commit:0:7}" "${commit:0:39}" "${commit}0" "z${commit:1}"; do
   if out=$(migrate -e WORKFOLIO_DEPLOY_COMMIT="$bad"); then bad "migrate ran with commit '$bad'"; fi
@@ -226,6 +276,22 @@ eq "dashboard static asset" "$(code "$DASH$asset")" 200
 for s in api dashboard; do
   eq "$s: not root, read-only, no capabilities" "$(docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' "$(dc ps -q "$s")")" "node true [ALL]"
 done
+# The limits Docker set on the running containers (HostConfig), not what the file says: memory, memory+swap (equal: no swap), CPU, processes.
+lim='{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} {{.HostConfig.RestartPolicy.Name}}'
+eq "api: 2 GiB, no swap, 1 CPU, 256 processes, restarted unless stopped" "$(docker inspect -f "$lim" "$(dc ps -q api)")" "2147483648 2147483648 1000000000 256 unless-stopped"
+eq "dashboard: 1536 MiB, no swap, half a CPU, 256 processes, restarted unless stopped" "$(docker inspect -f "$lim" "$(dc ps -q dashboard)")" "1610612736 1610612736 500000000 256 unless-stopped"
+eq "migrate: 512 MiB, no swap, half a CPU, 256 processes, never restarted" "$(docker inspect -f "$lim" "$(dc ps -aq migrate)")" "536870912 536870912 500000000 256 no"
+eq "api and dashboard: /tmp is a sized tmpfs" "$(for s in api dashboard; do docker inspect -f '{{index .HostConfig.Tmpfs "/tmp"}}' "$(dc ps -q "$s")"; done | tr '\n' ' ')" "size=256m,mode=1777 size=64m,mode=1777 "
+# Host Caddy reaches the api through the published loopback port, so the api sees the network's gateway as its peer and
+# trusts exactly that address (TRUST_PROXY). If either were wrong, every client would share one address and one limit.
+# Measured with the pairing limit (20 attempts per client address in 10 minutes), which needs no session.
+pair() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'content-type: application/json' -H "X-Forwarded-For: $1" -d '{"code":"AAAAAAAA","label":"ci"}' "$API/api/v1/websites/extension/pair" || true; }
+first=$(pair 203.0.113.1); for _ in $(seq 19); do pair 203.0.113.1 > /dev/null; done
+[ "$first" != 429 ] && [ "$first" != 000 ] && ok "a pairing attempt with a wrong code is answered ($first)" || bad "pairing attempt: $first"
+eq "the 21st attempt from one client address is limited" "$(pair 203.0.113.1)" 429
+eq "an address the client itself put in front is ignored: still that client" "$(pair '198.51.100.9, 203.0.113.1')" 429
+eq "another client behind the same proxy has its own limit: the api tells clients apart through the published port" "$(pair 203.0.113.2)" "$first"
+eq "TRUST_PROXY in the running api is its network's gateway" "$(dc exec -T api printenv TRUST_PROXY) $(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' workfolio-ci-check_app)" "172.31.249.1 172.31.249.1"
 eq "running API uses its own OneDrive folder" "$(dc exec -T api printenv ONEDRIVE_ROOT_FOLDER)" "InsightWorkfolio-Docker"
 
 echo "-- attendance, monitoring and mail settings in the running api (none of these is the API's default)"
@@ -280,7 +346,15 @@ docker restart "$(dc ps -q api)" > /dev/null
 wait_healthy api
 dc restart api dashboard > /dev/null 2>&1
 wait_healthy api
+wait_healthy dashboard
 eq "restarting api/dashboard (Docker, compose, VPS reboot) does not run migrate" "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -aq migrate)")" "$started"
+# A stop is a SIGTERM the process acts on: 137 would mean it sat out the grace period and was killed.
+a=$(dc ps -q api) d=$(dc ps -q dashboard) t0=$(date +%s)
+dc stop api dashboard > /dev/null 2>&1
+codes="$(docker inspect -f '{{.State.ExitCode}}' "$a") $(docker inspect -f '{{.State.ExitCode}}' "$d")"
+eq "api and dashboard are stopped" "$(docker inspect -f '{{.State.Running}}' "$a" "$d" | tr '\n' ' ')" "false false "
+case $codes in *137*) bad "api/dashboard were killed instead of stopping (exit codes $codes)" ;; *) ok "api and dashboard ended on the SIGTERM, not on a kill after the grace period (exit codes $codes, $(($(date +%s) - t0)) s)" ;; esac
+[ $(($(date +%s) - t0)) -lt 20 ] && ok "... well inside their grace periods" || bad "the stop took $(($(date +%s) - t0)) s"
 dc down > /dev/null 2>&1
 dc up -d --no-build
 wait_healthy api
@@ -288,6 +362,9 @@ wait_healthy dashboard
 log=$(dc logs --no-color --no-log-prefix migrate)
 grep -q 'pending: 0' <<< "$log" && grep -q 'nothing was written' <<< "$log" && ! grep -q APPLIED <<< "$log" && ok "data persisted; redeploy without approval only checked" || bad "$log"
 out=$(migrate -e WORKFOLIO_MIGRATE_COMMIT="$commit") && grep -q 'No pending migrations' <<< "$out" && ok "re-running an approved migration is a no-op" || bad "rerun: $out"
+gate -e WORKFOLIO_MIGRATE_COMMIT="$commit" -e ONEDRIVE_CLIENT_SECRET=; [ "$rc" = 1 ] && grep -q '^Migration failed: Invalid environment configuration' <<< "$out" && ! grep -q APPLIED <<< "$out" \
+  && ok "an APPROVED migration is refused too when the configuration is incomplete" || bad "approved with a bad configuration: rc=$rc $out"
+gate "${graphcert[@]}" -e GRAPH_CERT_KEY_PATH=/var/lib/workfolio/ENVIRONMENT; [ "$rc" = 0 ] && ok "Graph storage with a readable key file in the volume passes the gate" || bad "graph key present: rc=$rc $out"
 echo "-- a redeploy whose preflight fails, while the stack runs"
 before=$(dc ps -q api)
 rc=0; ONEDRIVE_TOKEN_KEY=CHANGE_ME dc up -d --no-build > /dev/null 2>&1 || rc=$?
@@ -325,6 +402,29 @@ cp .env "$penv"
 pre workfolio-ci-staging "$penv"; [ "$rc" = 1 ] && grep -q 'used by containers outside project workfolio-ci-staging' <<< "$out" && ok "a wrong project name is refused (F-01)" || bad "pre-check project: rc=$rc $out"
 sed 's/^WORKFOLIO_ENVIRONMENT=.*/WORKFOLIO_ENVIRONMENT=production/' .env > "$penv"
 pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'is not published' <<< "$out" && ok "a missing dashboard image for the environment is refused" || bad "pre-check image: rc=$rc $out"
+sed 's/^API_HOST_PORT=.*/API_HOST_PORT=abc/' .env > "$penv"
+pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'do not render: not a missing variable; check API_HOST_PORT' <<< "$out" && ok "a value Compose cannot render is refused with a reason" || bad "pre-check render: rc=$rc $out"
+sed 's/^API_HOST_PORT=.*/API_HOST_PORT=4000/' .env > "$penv"
+pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -qE '^REFUSED: host port 4000 is not allowed|port 4000 .*in use' <<< "$out" && ok "production's API port is refused by the pre-check" || bad "pre-check port 4000: rc=$rc $out"
+# Another environment left on this stack's ports or subnet: a second project on its own (absent) volume, so only these checks can refuse.
+docker volume create insight-workfolio-ci-other > /dev/null
+sed 's/^WORKFOLIO_DATA_VOLUME=.*/WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-other/' .env > "$penv"
+pre workfolio-ci-other "$penv"; [ "$rc" = 1 ] && grep -q 'host port 1[34]100 belongs to a container outside project workfolio-ci-other' <<< "$out" && ok "host ports another project holds are refused" || bad "pre-check ports: rc=$rc $out"
+sed 's/^WORKFOLIO_DATA_VOLUME=.*/WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-other/; s/^API_HOST_PORT=.*/API_HOST_PORT=14102/; s/^DASHBOARD_HOST_PORT=.*/DASHBOARD_HOST_PORT=13102/' .env > "$penv"
+pre workfolio-ci-other "$penv"; [ "$rc" = 1 ] && grep -q 'subnet 172.31.249.0/24 belongs to another Docker network: workfolio-ci-check_app' <<< "$out" && ok "a subnet another project's network has is refused" || bad "pre-check subnet: rc=$rc $out"
+# The same for a STOPPED container of another project (its stack is down, its ports are still its own), and for a process on the host.
+docker run -d --name insight-workfolio-ci-stopped --label com.docker.compose.project=workfolio-ci-elsewhere -p 127.0.0.1:14102:80 --entrypoint sleep "$IMG_API" 600 > /dev/null
+docker stop -t 1 insight-workfolio-ci-stopped > /dev/null
+sed 's/^WORKFOLIO_DATA_VOLUME=.*/WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-other/; s/^API_HOST_PORT=.*/API_HOST_PORT=14102/; s/^DASHBOARD_HOST_PORT=.*/DASHBOARD_HOST_PORT=13102/; s/^DOCKER_NETWORK_SUBNET=.*/DOCKER_NETWORK_SUBNET=172.31.247.0\/24/; s/^DOCKER_NETWORK_GATEWAY=.*/DOCKER_NETWORK_GATEWAY=172.31.247.1/' .env > "$penv"
+pre workfolio-ci-other "$penv"; [ "$rc" = 1 ] && grep -q 'host port 14102 belongs to a container outside project workfolio-ci-other: /insight-workfolio-ci-stopped' <<< "$out" && ok "a host port of another project's STOPPED container is refused" || bad "pre-check stopped: rc=$rc $out"
+docker rm -f insight-workfolio-ci-stopped > /dev/null
+python3 -m http.server 14102 --bind 127.0.0.1 > /dev/null 2>&1 & listener=$!
+for _ in $(seq 1 20); do (exec 3<> /dev/tcp/127.0.0.1/14102) 2> /dev/null && break; sleep 0.5; done
+pre workfolio-ci-other "$penv"; kill "$listener" 2> /dev/null || true
+[ "$rc" = 1 ] && grep -q 'host port 14102 is in use by a process on this host' <<< "$out" && ok "a host port a process on the host listens on is refused" || bad "pre-check host listener: rc=$rc $out"
+docker volume rm insight-workfolio-ci-other > /dev/null
+sed 's/^API_RATE_LIMIT_PER_MINUTE=.*//' .env > "$penv"; echo API_RATE_LIMIT_PER_MINUTE=0 >> "$penv"
+pre workfolio-ci-check "$penv"; [ "$rc" = 0 ] && grep -q '^WARNING: API_RATE_LIMIT_PER_MINUTE=0' <<< "$out" && ok "the pre-check shows the warning that the rate limits are off" || bad "pre-check warning: rc=$rc $out"
 rm -f "$penv"
 eq "after every pre-check: the same api" "$(dc ps -q --status running api)" "$before"
 

@@ -59,8 +59,8 @@ docker volume inspect $V --format '{{.Name}} {{.Labels}} {{.CreatedAt}}'   # lab
 docker volume inspect $V --format '{{.Driver}} {{.Scope}} {{json .Options}} {{.Mountpoint}}'   # local local null (or {}) <Docker root>/volumes/insight-workfolio-data/_data
 docker info --format '{{.DockerRootDir}}'                # the Docker root in the line above (default /var/lib/docker)
 docker network ls --format '{{.Name}}' | xargs -n1 docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'  # subnet clashes
-docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'                   # RAM evidence for I-6
-free -m; df -h / /var/lib/docker
+docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'                   # RAM evidence for I-6 (one sample; the week is R-1)
+free -m; nproc; swapon --show; df -h / /var/lib/docker
 ss -ltnp | grep -E ':(3000|3100|3200|4000|4100|4200)\b'
 docker image ls ghcr.io/tffdigital/insight-workfolio-api --format '{{.Tag}} {{.CreatedSince}}'      # rollback candidates on disk
 systemctl list-timers --all | grep -E 'workfolio|backup'                                           # which timers really exist (unverified so far)
@@ -80,6 +80,49 @@ docker volume inspect -f '{{.Driver}} {{.Scope}} {{json .Options}} {{.Mountpoint
 ```
 
 Check 6 matters because a volume's name proves nothing: the `local` driver can put a named volume on any host folder, production's included. `docker volume create insight-workfolio-data`, as documented, gives a plain volume that passes. The live volume has **not** been inspected yet. If its options are not `null` or `{}`, stop: S3 will refuse it.
+
+---
+
+## R-1. Evidence for the resource limits (tracker I-6) [RO, except the sample file]
+
+The memory and CPU limits in `compose.yaml` are provisional. They are confirmed or changed from one week of measurements on the VPS. Nothing here has been run yet; each run needs the owner's approval, and the sampling writes one file on the host.
+
+**Once, before sampling** [RO]:
+
+```bash
+nproc; free -m; swapon --show                                      # the host: 2 vCPU and 8 GiB expected; is there swap?
+docker info --format '{{.NCPU}} {{.MemTotal}} {{.CgroupVersion}}'
+docker inspect -f '{{.Name}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' $(docker compose -p $P ps -aq)
+docker compose -p $P exec api node -e "console.log(require('v8').getHeapStatistics().heap_size_limit)"   # the heap Node allows itself inside the 2 GiB limit
+```
+
+The third command must print the limits of `compose.yaml` (api `2147483648 2147483648 1000000000 256`). A stack deployed before `memswap_limit` was added prints `-1` or twice the memory as its second number until its next deploy.
+
+**Every 5 minutes for 7 days** [STATE: appends to one root-only file outside the volume]. The week must contain one timelapse encode and one deploy:
+
+```bash
+docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.CPUPerc}}\t{{.PIDs}}' | sed "s/^/$(date -u +%FT%TZ)\t/" >> /root/workfolio-i6-stats.tsv
+free -m | awk -v t="$(date -u +%FT%TZ)" 'NR == 2 { print t "\thost-available-mb\t" $7 }' >> /root/workfolio-i6-stats.tsv
+```
+
+**At the end** [RO]:
+
+```bash
+docker inspect -f '{{.Name}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartCount}}' $(docker compose -p $P ps -aq)
+journalctl -k --since '7 days ago' | grep -i 'out of memory\|oom-kill' | tail
+```
+
+**Decision rules** (proposed; the owner confirms them before any limit changes):
+
+| Measured | Change |
+|---|---|
+| A container's peak memory stays under 50 % of its limit | Lower the limit to about twice the peak |
+| Peak over 80 % of the limit, or any `OOMKilled=true` | Raise the limit, or find the leak first |
+| api CPU near 100 % of its limit outside timelapse encodes | Raise `cpus` for the api |
+| Host "available" memory under 1 GiB in any sample | Lower staging's limits before a production stack is created |
+| `swapon --show` prints nothing | `memswap_limit` has no effect on this host; keep it (it costs nothing) |
+
+Two stacks at today's ceilings would be 7 GiB and 3 CPUs on a host with 8 GiB and 2 vCPUs that also runs systemd production, n8n and zoho-workflow. A production stack on Docker therefore needs measured, lower limits first (Stage D).
 
 ---
 
@@ -260,6 +303,10 @@ A failed `migrate` during a deploy leaves the stack down (F-13). `deploy/docker/
 - a `CHANGE_ME`, a missing variable, a wrong project name or a missing environment image is refused;
 - the live api is the same running container afterwards;
 - no secret value appears in its output.
+
+Two limits of the pre-check:
+- It reads `predeploy.env` as Docker Compose reads a `.env` file: a space at the end of a value and an inline ` # note` are dropped. If Docker Manager hands the same text over unchanged, the gate refuses it during the deploy, after the api is removed (`JWT_SECRET`, `API_RATE_LIMIT_PER_MINUTE`, `TIMELAPSE_MIN_FREE_MB` and `REPORT_SCHEDULER_SECONDS` accept no space). Keep every value free of trailing spaces and inline notes.
+- Use the `compose.yaml` of the **same commit** as the image. The gate needs `API_HOST_PORT` and `DASHBOARD_HOST_PORT`, which only this commit's file (or a later one) passes to `migrate`; an older file with a newer image is refused.
 
 [STATE: pulls the two images and runs one temporary container. That container reads the DB with SELECTs only and is removed afterwards. It never stops, recreates or migrates anything.]
 

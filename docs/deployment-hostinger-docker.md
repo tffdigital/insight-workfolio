@@ -26,7 +26,7 @@ Every command below is marked **[read-only]** or **[changes state]**. Commands m
 How the stack is kept separate from production and locked down:
 - **Ports.** It binds only to loopback, on ports 4100 and 3100. Nothing listens on 80, 443, 3000 or 4000, and Traefik is not used.
 - **Storage.** It has its own external volume, its own OneDrive folder and its own secrets.
-- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has a memory limit (`migrate` 512 MB, `api` 2 GB, `dashboard` 1.5 GB), a CPU limit (`api` 1.0, `dashboard` 0.5, `migrate` 0.5; provisional until a week of `docker stats` evidence) and a PID limit (256), and logs go to json-file with rotation (5 × 10 MB).
+- **Containers.** Every container has a read-only root filesystem, runs as the non-root user `node`, drops all capabilities and sets `no-new-privileges`. Each has a memory limit (`migrate` 512 MB, `api` 2 GB, `dashboard` 1.5 GB) with no swap on top of it (`memswap_limit` equals the limit, so a container over its limit is stopped instead of swapping the shared host), a CPU limit (`api` 1.0, `dashboard` 0.5, `migrate` 0.5) and a PID limit (256). The memory and CPU numbers are provisional until a week of `docker stats` evidence (I-6; runbook R-1), and logs go to json-file with rotation (5 × 10 MB).
 - **One API per database.** Never run this API and the systemd API against the same database file. `api` and `migrate` have fixed names per environment (`insight-workfolio-<environment>-api`), so a second project for the same environment cannot create them, and `migrate` refuses a volume marked for another environment (§8).
 - **One file, every environment.** `WORKFOLIO_ENVIRONMENT` and `WORKFOLIO_DATA_VOLUME` have no default (§7). Staging is project `insight-workfolio` on volume `insight-workfolio-data`. Production on Docker, when it is approved, is project `insight-workfolio-prod` on `insight-workfolio-prod-data`, ports 4200 and 3200.
 
@@ -46,7 +46,7 @@ B and C are overlays on the same `compose.yaml`, so the service definitions exis
 
 - **Docker Manager installed** on the VPS: hPanel → VPS → Docker Manager. Hostinger's API reference says Docker Manager is "only available for VPS instances using Docker OS templates". **Never reinstall the VPS with a Docker template to get it: that erases production.** If hPanel offers only the template, stop and ask Hostinger.
 - Docker Compose **2.24 or newer** on the VPS. Check with `docker compose version` [read-only].
-- Free memory for the containers (limits: api 2 GB, dashboard 1.5 GB, and migrate 512 MB while it runs) and CPU (api 1.0, dashboard 0.5). Check with `free -m` and `nproc` [read-only].
+- Free memory for the containers (limits: api 2 GB, dashboard 1.5 GB, and migrate 512 MB while it runs) and CPU (api 1.0, dashboard 0.5, and migrate 0.5 while it runs). Check with `free -m` and `nproc` [read-only].
 - Ports 4100 and 3100 free on loopback. Check with `ss -ltnp | grep -E ':(4100|3100)\b'` [read-only]. It should print nothing.
 - A green CI run on the commit you deploy, including the job "Docker images build and compose stack runs".
 - An Entra app registration for staging, or staging's redirect URI added to an existing one (§10).
@@ -160,7 +160,7 @@ docker compose -p insight-workfolio exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_
 | `JWT_SECRET` | required, **secret** | At least 32 characters, generated for staging only |
 | `CORS_ORIGINS` | required | Dashboard origin only (`https://workfolio-app.tffdigital.tech`). `compose.yaml` adds the desktop origins `tauri://localhost` and `http://tauri.localhost`. |
 | `DASHBOARD_URL` | required | `https://workfolio-app.tffdigital.tech`. Password-setup links point here. |
-| `SCREENSHOT_STORAGE` | required | `onedrive` (staging), `graph`, or `google-drive` (testing). `local` is refused in production mode. |
+| `SCREENSHOT_STORAGE` | required | `onedrive` (staging) or `graph`. `local` is refused in production mode. `google-drive` is **not available yet**: `migrate` refuses it, because no migration lets the database record it and the API would not start. |
 | `ONEDRIVE_TENANT_ID`, `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_REDIRECT_URI`, `ONEDRIVE_ACCOUNT_EMAIL` | storage: onedrive | All required with `onedrive`. Redirect: `https://workfolio.tffdigital.tech/api/v1/storage/onedrive/oauth/callback` |
 | `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_TOKEN_KEY` | storage: onedrive, **secret** | Generate `ONEDRIVE_TOKEN_KEY` with `openssl rand -base64 32`. Never reuse production's. |
 | `ONEDRIVE_ROOT_FOLDER` | safe default | Default `InsightWorkfolio-Docker`; the template uses `InsightWorkfolio-Staging`. Production's `InsightWorkfolio` is refused. |
@@ -170,7 +170,7 @@ docker compose -p insight-workfolio exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_
 | `GRAPH_CERT_KEY_PATH`, `GRAPH_CERT_THUMBPRINT` | storage: graph | Certificate instead of a secret. The key file must be in the volume, for example `/var/lib/workfolio/secrets/graph.key` |
 | `GRAPH_SITE_ID`, `GRAPH_PERMANENT_DELETE` | storage: graph, optional | API defaults: unset and `false` |
 | `GRAPH_FOLDER` | safe default | Default `Workfolio Screenshots Docker`. Production's `Workfolio Screenshots` is refused. |
-| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_DRIVE_ACCOUNT_EMAIL` | storage: google-drive | |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_DRIVE_ACCOUNT_EMAIL` | storage: google-drive (not available yet) | |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | storage: google-drive, **secret** | |
 | `GOOGLE_DRIVE_PERMANENT_DELETE` | storage: google-drive, optional | API default `false` |
 | `WORKWEEK_START_DAY`, `SCHEDULED_HOURS_PER_DAY`, `OFFLINE_MAX_AGE_DAYS` | attendance policy | API defaults 1 (Monday), 8 and 7. Net time above `SCHEDULED_HOURS_PER_DAY` is overtime, so **use production's values** if staging results must match, and at a cutover (§15). |
@@ -178,9 +178,9 @@ docker compose -p insight-workfolio exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_
 | `TIMELAPSE_TTL_HOURS`, `TIMELAPSE_MIN_FREE_MB` | optional | API defaults 24 and 1024 |
 | `WORKFOLIO_MIGRATE_COMMIT` | migration-only | Approves migrations for **one** commit (§11 and §12). Any other value is ignored. |
 | `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE` | migration-only, default `false` | Production cutover only (§15) |
-| `API_HOST_PORT`, `DASHBOARD_HOST_PORT` | safe default | 4100 and 3100, always bound to 127.0.0.1 |
+| `API_HOST_PORT`, `DASHBOARD_HOST_PORT` | safe default | 4100 and 3100, always bound to 127.0.0.1. `migrate` refuses anything but one port number from 1024 to 65535, refuses 4000 and 3000 (systemd production's) and refuses the same port twice. |
 | `DOCKER_NETWORK_SUBNET`, `DOCKER_NETWORK_GATEWAY` | safe default | `172.31.252.0/24` and `.1`. The API trusts only this gateway as its proxy. |
-| `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE` | optional | API defaults: `info` and 600 |
+| `LOG_LEVEL`, `API_RATE_LIMIT_PER_MINUTE` | optional | API defaults: `info` and 600 requests a minute per session (ten times that per client address). **`0` turns both limits off**; `migrate` and the pre-check then print a `WARNING` and the deploy goes on. Only digits are accepted, so `0` (or `00`) is the one way to write "off". Login, password setup, pairing and token refresh keep their own limits. The counters are in the API's memory: a restart clears them. |
 | `REPORT_MAIL_PROVIDER`, `INVITATION_MAIL_PROVIDER`, `MAIL_SENDER` | optional | Mail is off by default (`none`) |
 | `MAIL_GRAPH_TENANT_ID`, `MAIL_GRAPH_CLIENT_ID` | mail: graph | Required, with the secret and `MAIL_SENDER`, for `INVITATION_MAIL_PROVIDER=graph` |
 | `MAIL_GRAPH_CLIENT_SECRET` | mail: graph, **secret** | |
@@ -203,7 +203,14 @@ docker compose -p insight-workfolio exec api sh -c 'printf %s "$ONEDRIVE_CLIENT_
 - A missing required variable stops the deploy before anything starts, for example `required variable JWT_SECRET is missing a value: set JWT_SECRET …`.
 - An incomplete storage configuration stops `migrate`, naming the variables, for example `Invalid environment configuration: ONEDRIVE_CLIENT_ID: … are all required for OneDrive`.
 - Values are never printed. CI checks that no secret appears in any log.
-- Leave a variable out rather than leaving it empty: an empty value is refused or treated as unset.
+- Leave a variable out rather than leaving it empty: an empty value is refused or treated as unset. It never turns a feature off (`TIMELAPSE_MIN_FREE_MB` and `REPORT_SCHEDULER_SECONDS` need an explicit `0` for that).
+- `migrate` also refuses, before the API is started, what the API would only fail on at start (when the previous container is already gone):
+  - a host port that is not allowed, or a `WORKFOLIO_DATA_VOLUME` that is a path instead of a volume name;
+  - `SCREENSHOT_STORAGE=google-drive`, and a `GRAPH_CERT_KEY_PATH` that names no readable file in the volume;
+  - a value still in the template's angle brackets (`<...>`), like a leftover `CHANGE_ME`;
+  - `CORS_ORIGINS` entries that are not exactly an origin (`https://host[:port]`, lower case, no path, no trailing slash, no `*`): they would match no browser, and the dashboard would be blocked while the stack looks healthy;
+  - a `JWT_SECRET` that is one of the known placeholders or example secrets of this repository, contains a space, or has almost no variety. This is a list of known strings, not a measure of randomness: generate the secret with `openssl rand -base64 48`;
+  - development mode (`NODE_ENV` other than `production`) for any environment but `local`: `deploy/docker/compose.local.yaml` must never be applied on a server.
 
 ## 8. Docker volume creation
 
@@ -352,7 +359,9 @@ A later run of `deploy/scripts/install-vps.sh` reinstalls `/etc/caddy/Caddyfile`
 Do **not** enable Docker Manager's Traefik, and do not publish 80 or 443 from this stack.
 
 How the containers see Caddy:
-- Caddy reaches them through the Docker bridge gateway (`172.31.252.1`). That gateway is the only proxy the API trusts for `X-Forwarded-For`.
+- Caddy reaches them through the Docker bridge gateway (`172.31.252.1`). That gateway is the only proxy the API trusts for `X-Forwarded-For`. CI measures this through the published port (`deploy/docker/ci-check.sh`): two client addresses get two rate-limit buckets, and an address a client puts in front of the header is ignored.
+- Accepted: a process on the VPS itself also arrives from the gateway, so it can name any client address. That is a process that connects to `127.0.0.1:4100`, or straight to the container's own address on port 4000, and a container that runs with host networking counts as such a process. What it gains: it can avoid, or use up in another address's name, every limit that counts per client address (login, password setup, token refresh, pairing, and the per-address ceiling). The port is on loopback only, containers on other Docker networks cannot reach it, and the systemd production API trusts loopback in the same way. Record the Docker version in the inventory (runbook R-0): versions before 28.0 are reported to have let neighbours on the same network segment reach ports published on 127.0.0.1 (not verified here).
+- `DOCKER_NETWORK_SUBNET` and `DOCKER_NETWORK_GATEWAY` are changed together or not at all: the API trusts the gateway value, whatever the network really uses.
 - The API sees `X-Forwarded-Proto: https` from Caddy.
 
 ## 11. First-time database initialization (empty staging volume)
@@ -635,7 +644,14 @@ Never delete the project and run a prune before redeploying.
 | `service "migrate" didn't complete successfully: exit 3` | Migrations are pending. Expected on the first deploy (§11). On a later one: back up (§14 works without the API), then approve (§12). |
 | `service "migrate" didn't complete successfully: exit 1` | Read `migrate`'s log. It names the refused setting. |
 | `dependency failed to start: container … api … is unhealthy` | The API started but its health check failed. See §13. |
-| `Bind for 127.0.0.1:4100 failed: port is already allocated` | Another process holds the port. Set `API_HOST_PORT` / `DASHBOARD_HOST_PORT` and change Caddy to match. |
+| `Bind for 127.0.0.1:4100 failed: port is already allocated` | Another process holds the port. Set `API_HOST_PORT` / `DASHBOARD_HOST_PORT` and change Caddy to match. The pre-check finds this before the deploy when a container of another project holds the port. |
+| `REFUSED: host port … is not allowed` / `… must each be one port number` / `… are both …` | `API_HOST_PORT` or `DASHBOARD_HOST_PORT` is 4000 or 3000 (systemd production), below 1024, a range, or the same for both (§7). |
+| `REFUSED: WORKFOLIO_DATA_VOLUME must be the name of a Docker volume (letters, digits, '_', '.', '-'), not a path.` | Use the volume's name (§8), never a host folder. |
+| `REFUSED: SCREENSHOT_STORAGE=google-drive is not available yet` | Use `onedrive` or `graph` (§7). |
+| `REFUSED: GRAPH_CERT_KEY_PATH must be a file in the volume …` / `… names a file the api cannot read` | Put the key file in the volume under `/var/lib/workfolio/`, readable by uid 1000, or use `GRAPH_CLIENT_SECRET`. |
+| `REFUSED: still a template placeholder in angle brackets: X` | Variable `X` still holds the template's `<...>` text. Set it or remove it. |
+| `REFUSED: NODE_ENV='development' with WORKFOLIO_ENVIRONMENT=…` | The laptop overlay `compose.local.yaml` is applied on a server. Deploy `compose.yaml` alone. |
+| `WARNING: API_RATE_LIMIT_PER_MINUTE=0 turns … rate limits OFF` | Not an error. Remove the variable to get the default of 600 (§7). |
 | `Pool overlaps with other one on this address space` | Another Docker network uses `172.31.252.0/24`. Set `DOCKER_NETWORK_SUBNET` / `DOCKER_NETWORK_GATEWAY`. |
 | `env_file … unknown field` / `depends_on condition` not supported | Docker Manager's Compose is older than 2.24. Ask Hostinger, or deploy over SSH with `docker compose -p insight-workfolio -f compose.yaml up -d`, using the same file and variables. |
 | `Conflict. The container name "/insight-workfolio-staging-api" is already in use` | Another project already runs this environment. You are deploying under the wrong project name (§6). Do not remove the other container. |

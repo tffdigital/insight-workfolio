@@ -119,14 +119,14 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 | migrate | exit code | Gate. 0 = start api. |
 | api | `GET /api/v1/health` every 15 s, start period 60 s, 3 retries | Liveness. Reports `commit`. |
 | dashboard | `GET /login` every 15 s, start period 30 s, 3 retries | Liveness |
-| (manual and monitor) | `GET /api/v1/ready` | DB and storage readiness. It stays out of the healthcheck on purpose, so a storage outage does not restart the API. |
+| (manual and monitor) | `GET /api/v1/ready` | DB and storage readiness. It stays out of the healthcheck on purpose: an unhealthy api blocks the dashboard at the next deploy, so a storage outage would block deploys. Docker never restarts an unhealthy container; a hung but running api needs the monitor (I-10) or a manual restart. |
 
 ### 7. Restart policy, shutdown, logging and resources
 
 - `restart: unless-stopped` for api and dashboard, and `"no"` for migrate (unchanged). After a reboot the daemon restarts both without migrate. That is correct, because the schema has not changed.
 - Graceful stop: tini, then SIGTERM, then Nest shutdown hooks, then the DB is closed. Grace periods are 30 s and 20 s (unchanged).
 - Logs: json-file, 5 × 10 MB per container (unchanged). Logs stay on the host (`docker compose logs`). No shipper.
-- Resources: keep the memory limits, and **add `cpus:` limits only after one week of `docker stats` evidence** (I-6). Proposed starting values: api 1.0, dashboard 0.5, migrate 0.5. **Implemented:** these values are already set as provisional limits (implementation notes above); the week of evidence is still open. If the measured api RSS stays far below 2 g, lower its limit to protect production on the shared 8 GiB host.
+- Resources: keep the memory limits, and **add `cpus:` limits only after one week of `docker stats` evidence** (I-6). Proposed starting values: api 1.0, dashboard 0.5, migrate 0.5. **Implemented:** these values are already set as provisional limits (implementation notes above); the week of evidence is still open. If the measured api RSS stays far below 2 g, lower its limit to protect production on the shared 8 GiB host. **D2 (I-21):** `memswap_limit` equals `mem_limit` on every service, so no container swaps on top of its limit; CI checks memory, swap, CPU, PID limit and restart policy on the running containers, not only in the file. The evidence procedure is runbook R-1.
 
 ### 8. Backup and restore
 

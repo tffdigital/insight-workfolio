@@ -33,7 +33,7 @@ x-api-env: &api-env
   # The desktop app's fixed origins are added here: Hostinger may split values at commas.
   CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS to the https dashboard origin},tauri://localhost,http://tauri.localhost
   DASHBOARD_URL: ${DASHBOARD_URL:?set DASHBOARD_URL to the https dashboard origin}
-  SCREENSHOT_STORAGE: ${SCREENSHOT_STORAGE:?set SCREENSHOT_STORAGE (onedrive, graph or google-drive)}
+  SCREENSHOT_STORAGE: ${SCREENSHOT_STORAGE:?set SCREENSHOT_STORAGE (onedrive or graph)}
   # Passed through when set, absent otherwise; migrate validates them first. Deliberately not passed:
   # GRAPH_FOLDER_ID, DATABASE_AUTH_TOKEN, SCREENSHOT_LOCAL_DIR (guide, section 7).
   ONEDRIVE_TENANT_ID:
@@ -93,11 +93,14 @@ services:
       WORKFOLIO_DATA_VOLUME: ${WORKFOLIO_DATA_VOLUME}
       WORKFOLIO_MIGRATE_COMMIT: ${WORKFOLIO_MIGRATE_COMMIT:-}
       WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
+      API_HOST_PORT: ${API_HOST_PORT:-4100}
+      DASHBOARD_HOST_PORT: ${DASHBOARD_HOST_PORT:-3100}
     # Identity, placeholders, storage isolation, volume marker, then migrate or check (apps/api/docker/preflight.sh).
     entrypoint: ["/app/apps/api/docker/preflight.sh"]
     volumes: [workfolio-data:/var/lib/workfolio]
     tmpfs: ["/tmp:size=64m,mode=1777"]
     mem_limit: 512m
+    memswap_limit: 512m
     cpus: 0.5
 
   api:
@@ -119,6 +122,7 @@ services:
       start_period: 60s
       retries: 3
     mem_limit: 2g
+    memswap_limit: 2g
     cpus: 1.0
     stop_grace_period: 30s
 
@@ -152,6 +156,7 @@ services:
       start_period: 30s
       retries: 3
     mem_limit: 1536m
+    memswap_limit: 1536m
     cpus: 0.5
     stop_grace_period: 20s
 

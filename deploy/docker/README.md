@@ -26,8 +26,9 @@ export WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD)
 docker compose -p workfolio-local --env-file deploy/docker/local.env \
   -f compose.yaml -f deploy/docker/compose.build.yaml -f deploy/docker/compose.local.yaml up -d --build
 # dashboard http://localhost:3200, API http://localhost:4200; first admin:
-docker compose -p workfolio-local exec api node dist/cli/create-admin.js --email you@example.com --super-admin
-docker compose -p workfolio-local down        # keeps the local volume; add -v to delete it (local only)
+# every later command needs the same --env-file and -f flags as the first one (shown as …):
+docker compose -p workfolio-local … exec api node dist/cli/create-admin.js --email you@example.com --super-admin
+docker compose -p workfolio-local … down      # keeps the local volume; add -v to delete it (local only)
 ```
 
 Images are built from the repo root and contain no secrets:

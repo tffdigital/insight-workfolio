@@ -48,7 +48,7 @@ export DISK_WARN_PERCENT=101 DISK_FAIL_PERCENT=101
 mkdir -p "$tmp/data/db" "$tmp/data/secrets" "$tmp/data/tmp/timelapses" "$tmp/backups"
 sed -e "s#^PORT=.*#PORT=$port#" \
     -e "s#^DATABASE_URL=.*#DATABASE_URL=file:$WORKFOLIO_DB#" \
-    -e "s#^JWT_SECRET=.*#JWT_SECRET=selftest-only-$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')#" \
+    -e "s#^JWT_SECRET=.*#JWT_SECRET=$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')#" \
     -e "s#^ONEDRIVE_TOKEN_FILE=.*#ONEDRIVE_TOKEN_FILE=$tmp/data/secrets/onedrive.json#" \
     -e "s#^ONEDRIVE_TOKEN_KEY=.*#ONEDRIVE_TOKEN_KEY=$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')#" \
     -e "s#^TIMELAPSE_DIR=.*#TIMELAPSE_DIR=$tmp/data/tmp/timelapses#" \
