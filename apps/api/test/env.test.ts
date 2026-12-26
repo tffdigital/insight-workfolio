@@ -271,6 +271,8 @@ test("an empty value never turns a feature off: it is the default (disk guard, r
   assert.equal(env.TIMELAPSE_MIN_FREE_MB, 1024);
   assert.equal(env.REPORT_SCHEDULER_SECONDS, 300);
   assert.equal(validateEnv({ ...production, REPORT_SCHEDULER_SECONDS: "0" }).REPORT_SCHEDULER_SECONDS, 0); // an explicit 0 still means off
+  // Digits only, as for the rate limit: no other spelling of zero turns the disk guard or the scheduler off.
+  for (const name of ["TIMELAPSE_MIN_FREE_MB", "REPORT_SCHEDULER_SECONDS"]) for (const bad of ["0x0", "0e0", "+0", " 0", "1e2", "0.0"]) refused({ [name]: bad }, name);
 });
 
 test("settings the deploy gate relies on the schema to refuse", () => {

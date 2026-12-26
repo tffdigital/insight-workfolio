@@ -304,6 +304,10 @@ A failed `migrate` during a deploy leaves the stack down (F-13). `deploy/docker/
 - the live api is the same running container afterwards;
 - no secret value appears in its output.
 
+Two limits of the pre-check:
+- It reads `predeploy.env` as Docker Compose reads a `.env` file: a space at the end of a value and an inline ` # note` are dropped. If Docker Manager hands the same text over unchanged, the gate refuses it during the deploy, after the api is removed (`JWT_SECRET`, `API_RATE_LIMIT_PER_MINUTE`, `TIMELAPSE_MIN_FREE_MB` and `REPORT_SCHEDULER_SECONDS` accept no space). Keep every value free of trailing spaces and inline notes.
+- Use the `compose.yaml` of the **same commit** as the image. The gate needs `API_HOST_PORT` and `DASHBOARD_HOST_PORT`, which only this commit's file (or a later one) passes to `migrate`; an older file with a newer image is refused.
+
 [STATE: pulls the two images and runs one temporary container. That container reads the DB with SELECTs only and is removed afterwards. It never stops, recreates or migrates anything.]
 
 ```bash

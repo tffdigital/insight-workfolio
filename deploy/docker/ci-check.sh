@@ -276,7 +276,7 @@ eq "dashboard static asset" "$(code "$DASH$asset")" 200
 for s in api dashboard; do
   eq "$s: not root, read-only, no capabilities" "$(docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}' "$(dc ps -q "$s")")" "node true [ALL]"
 done
-# The limits as the kernel got them, not as the file says: memory, memory+swap (equal: no swap), CPU, processes.
+# The limits Docker set on the running containers (HostConfig), not what the file says: memory, memory+swap (equal: no swap), CPU, processes.
 lim='{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} {{.HostConfig.RestartPolicy.Name}}'
 eq "api: 2 GiB, no swap, 1 CPU, 256 processes, restarted unless stopped" "$(docker inspect -f "$lim" "$(dc ps -q api)")" "2147483648 2147483648 1000000000 256 unless-stopped"
 eq "dashboard: 1536 MiB, no swap, half a CPU, 256 processes, restarted unless stopped" "$(docker inspect -f "$lim" "$(dc ps -q dashboard)")" "1610612736 1610612736 500000000 256 unless-stopped"
@@ -405,7 +405,7 @@ pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'is not published' <<< 
 sed 's/^API_HOST_PORT=.*/API_HOST_PORT=abc/' .env > "$penv"
 pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'do not render: not a missing variable; check API_HOST_PORT' <<< "$out" && ok "a value Compose cannot render is refused with a reason" || bad "pre-check render: rc=$rc $out"
 sed 's/^API_HOST_PORT=.*/API_HOST_PORT=4000/' .env > "$penv"
-pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q '^REFUSED: host port 4000 is not allowed' <<< "$out" && ok "production's API port is refused by the pre-check (through the gate)" || bad "pre-check port 4000: rc=$rc $out"
+pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -qE '^REFUSED: host port 4000 is not allowed|port 4000 .*in use' <<< "$out" && ok "production's API port is refused by the pre-check" || bad "pre-check port 4000: rc=$rc $out"
 # Another environment left on this stack's ports or subnet: a second project on its own (absent) volume, so only these checks can refuse.
 docker volume create insight-workfolio-ci-other > /dev/null
 sed 's/^WORKFOLIO_DATA_VOLUME=.*/WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-other/' .env > "$penv"

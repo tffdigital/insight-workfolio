@@ -44,6 +44,8 @@ const isProxyAddress = (p: string) => {
 
 /** For numeric settings where 0 means "off": an empty value is unset (the default applies), never "off". */
 const emptyIsUnset = (v: unknown) => (typeof v === "string" && !v.trim() ? undefined : v);
+/** Digits only: "0" (or "00") is the one way to write "off"; 0x0, 0e0, +0 or " 0" would otherwise turn a guard off unnoticed. */
+const wholeNumber = (max: number) => z.string().regex(/^\d+$/, "must be a whole number, digits only").transform(Number).pipe(z.number().int().min(0).max(max));
 /**
  * The placeholders and example secrets of this repository's templates, test and check scripts, and values with
  * almost no variety: anyone could sign tokens with them. A denylist of known strings, not a measure of randomness.
@@ -94,8 +96,7 @@ export const envSchema = z
      */
     API_RATE_LIMIT_PER_MINUTE: z.preprocess(
       emptyIsUnset,
-      // Digits only: "0" is the one way to write "off" (0x0, 0e0, +0 or " 0" would otherwise turn the limits off unnoticed).
-      z.string().regex(/^\d{1,6}$/, "must be a whole number, digits only").transform(Number).pipe(z.number().int().min(0).max(100_000)).optional(),
+      wholeNumber(100_000).optional(),
     ),
     CORS_ORIGINS: z
       .string()
@@ -216,13 +217,13 @@ export const envSchema = z
     /** A finished video is deleted after this many hours (it can be made again from the screenshots). */
     TIMELAPSE_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
     /** Videos are refused (not queued, not encoded) while the TIMELAPSE_DIR filesystem has less free space than this. 0 disables. */
-    TIMELAPSE_MIN_FREE_MB: z.preprocess(emptyIsUnset, z.coerce.number().int().min(0).max(1_000_000).default(1024)),
+    TIMELAPSE_MIN_FREE_MB: z.preprocess(emptyIsUnset, wholeNumber(1_000_000).default(1024)),
     // Email reports (docs/email-reports.md). "none" generates and records reports without emailing them; "mock"
     // keeps messages in memory (development and tests only); "graph-delegated" sends with the OneDrive connection's
     // delegated Mail.Send token, as invitations do (same settings and rule as INVITATION_MAIL_PROVIDER=graph-delegated).
     REPORT_MAIL_PROVIDER: z.enum(["none", "mock", "graph-delegated"]).default("none"),
     /** How often the report scheduler checks for due reports and retries; 0 turns it off. */
-    REPORT_SCHEDULER_SECONDS: z.preprocess(emptyIsUnset, z.coerce.number().int().min(0).max(86_400).default(300)),
+    REPORT_SCHEDULER_SECONDS: z.preprocess(emptyIsUnset, wholeNumber(86_400).default(300)),
     // Website tracking (docs/website-usage.md). In production, collection stays blocked until the
     // operator sets this after HR/Legal approved the policy and the employee notice; an admin
     // turning the policy on in the dashboard is not that approval.
@@ -298,7 +299,7 @@ export const envSchema = z
     path: ["REPORT_MAIL_PROVIDER"],
   })
   .refine((env) => env.NODE_ENV !== "production" || env.SCREENSHOT_STORAGE !== "local", {
-    message: "SCREENSHOT_STORAGE must be onedrive or graph (or google-drive for testing) in production; local storage is for development only",
+    message: "SCREENSHOT_STORAGE must be onedrive or graph in production (google-drive passes here but the api cannot start with it yet: the database schema cannot record it); local storage is for development only",
     path: ["SCREENSHOT_STORAGE"],
   })
   .refine(
