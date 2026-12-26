@@ -160,9 +160,11 @@ jobs:
   # Intel hardware by CI.
   # Skipped on a pull request from a branch of this repository (issue #26): the push run of that commit runs this
   # job in full and shows on the pull request, and macOS runners are the scarce ones. A fork has no push run
-  # here, so its pull requests keep the job. Every push (main included), and every manual run, runs it: the
-  # publishing gate needs it green on main. This job is not a required check; never copy this condition to
-  # `checks` or `docker-stack`, where a skip would count as a pass.
+  # here, so its pull requests keep the job. (A branch cut before pushes to every
+  # branch ran CI has no push run until it is updated from main, which main's up-to-date rule demands before a
+  # merge.) Every push (main included), and every manual run, runs it: the publishing gate of pull request #24
+  # needs it green on main. This job is not a required check; never copy this condition to `checks` or
+  # `docker-stack`, where a skip would count as a pass.
   # runs-on stays macos-latest (issue #27): no other free label draws on a better-supplied pool.
   macos-desktop:
     name: macOS desktop (cargo test + clippy, unsigned universal DMG)

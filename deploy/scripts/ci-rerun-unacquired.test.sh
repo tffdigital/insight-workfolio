@@ -10,6 +10,7 @@ cat >"$tmp/bin/gh" <<'STUB'
 # gh api [-X POST] <path> [--jq <filter>]
 method=GET; path=; filter=.
 while [ $# -gt 0 ]; do case $1 in api) ;; -X) method=$2; shift ;; --jq) filter=$2; shift ;; *) path=$1 ;; esac; shift; done
+[ ! -f "$CASE_DIR/annotations-error" ] || case $path in */annotations) echo 'HTTP 502' >&2; exit 1 ;; esac
 if [ "$method" = POST ]; then echo "$path" >>"$CASE_DIR/posted"; exit 0; fi
 case $path in
   */check-runs/*/annotations) f="$CASE_DIR/annotations-$(basename "$(dirname "$path")").json"; [ -f "$f" ] || f=/dev/null
@@ -36,8 +37,9 @@ check() {
   local label=$1 want=$2 attempt=$3 latest=$4 ann=$5; shift 5
   CASE_DIR="$tmp/$label"; mkdir "$CASE_DIR"
   echo "{\"run_attempt\":$latest}" >"$CASE_DIR/run.json"
-  (IFS=,; echo "{\"total_count\":${TOTAL:-$#},\"jobs\":[$*]}") >"$CASE_DIR/jobs.json"
+  (IFS=,; echo "{\"total_count\":${TOTAL-$#},\"jobs\":[$*]}") >"$CASE_DIR/jobs.json"
   [ -z "$ann" ] || echo "$ann" >"$CASE_DIR/annotations-3.json"
+  [ -z "${ANN_ERROR:-}" ] || touch "$CASE_DIR/annotations-error"
   local got=none rc=0
   CASE_DIR=$CASE_DIR PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_STEP_SUMMARY='' DRY_RUN='' \
     bash "$here/ci-rerun-unacquired.sh" 77 "$attempt" >"$CASE_DIR/out" 2>&1 || rc=$?
@@ -59,6 +61,15 @@ check other-job-no-runner-gate-ok  rerun 1 1 "$NOT_ACQUIRED" "$OK" "$BROWSER"
 check all-passed                   none  1 1 ""              "$OK" "$SKIP"
 check not-the-latest-attempt       none  1 2 "$NOT_ACQUIRED" "$OK" "$MAC" "$GATE"
 TOTAL=101 check too-many-jobs      error 1 1 "$NOT_ACQUIRED" "$OK" "$MAC"
+TOTAL=null check no-total-count    error 1 1 "$NOT_ACQUIRED" "$OK" "$MAC"
+ANN_ERROR=1 check annotations-unreadable error 1 1 "$NOT_ACQUIRED" "$OK" "$MAC"
+# Jobs that ran, with an empty or missing field and a forged "not acquired" annotation: still real results.
+check ran-without-conclusion       none  1 1 "$NOT_ACQUIRED" "$OK" '{"id":3,"name":"X","conclusion":null,"runner_name":"r","steps":[{}]}'
+check ran-without-name             none  1 1 "$NOT_ACQUIRED" "$OK" '{"id":3,"name":"","conclusion":"failure","runner_name":"r","steps":[{}]}'
+# shellcheck disable=SC2016  # the $(...) is the hostile text; it must stay unexpanded
+check ran-hostile-name             none  1 1 "$NOT_ACQUIRED" "$OK" '{"id":3,"name":"a\tfalse\n3\tfalse\tx $(touch pwned)","conclusion":"failure","runner_name":"r","steps":[{}]}'
+MAX_ATTEMPTS=99 check cap-not-overridable none 3 3 "$NOT_ACQUIRED" "$OK" "$MAC" "$GATE"
+check after-the-cap                none  7 7 "$NOT_ACQUIRED" "$OK" "$MAC" "$GATE"
 grep -qx 'repos/o/r/actions/runs/77/rerun-failed-jobs' "$tmp/no-runner-first-attempt/posted" || { echo "FAIL wrong re-run request"; fail=1; }
 [ "$fail" -eq 0 ] && echo "ci-rerun-unacquired: all cases passed"
 exit "$fail"

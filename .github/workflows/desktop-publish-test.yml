@@ -15,6 +15,7 @@ on:
       - deploy/caddy/**
       - apps/dashboard/src/app/my/_components/desktop-downloads.tsx
       - .github/workflows/desktop-*.yml
+      - rust-toolchain.toml
   pull_request:
     paths:
       - deploy/scripts/desktop-*
@@ -23,6 +24,7 @@ on:
       - deploy/caddy/**
       - apps/dashboard/src/app/my/_components/desktop-downloads.tsx
       - .github/workflows/desktop-*.yml
+      - rust-toolchain.toml
   workflow_dispatch:
 
 permissions:
