@@ -66,10 +66,19 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      # Rust version, clippy and both macOS targets: rust-toolchain.toml at the repository root (the one place to
+      # bump). rustup is preinstalled on the runner image and reads that file from the working directory upward.
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version --verbose
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
+          # Key on the pinned toolchain file and the lockfile, not on every toolchain the runner image happens to
+          # ship (the switch below also drops the action's own lockfile hash, so it is named here).
+          key: ${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+          add-rust-environment-hash-key: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:packages
       - run: pnpm --filter @workfolio/desktop build
@@ -77,7 +86,7 @@ jobs:
         env:
           WORKFOLIO_API_URL: https://api.example.invalid
           WORKFOLIO_DASHBOARD_URL: https://app.example.invalid
-        run: pnpm --filter @workfolio/desktop package -- --bundles nsis
+        run: pnpm --filter @workfolio/desktop package -- --bundles nsis -- --locked
       - name: verify-windows-installer.ps1 accepts the real build and rejects wrong ones
         shell: pwsh
         run: |

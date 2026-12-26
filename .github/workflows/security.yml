@@ -23,8 +23,11 @@ on:
 permissions:
   contents: read
 
+# A newer run on the same branch or pull request cancels the older one. Not on main: every commit there keeps
+# its own run (the Docker publishing gate reads the Security run of the exact commit, and a scheduled or manual
+# run must not cancel the run of a merge).
 concurrency:
-  group: security-${{ github.ref }}
+  group: security-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
