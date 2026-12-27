@@ -404,6 +404,32 @@ must include the desktop origins (see above).
 
 `.github/workflows/ci.yml` builds both desktop installers on every push to any branch and on a manual
 run, never on a tag. Pull requests get the same checks and tests but no installers (validation only).
+The macOS job runs once per commit: on the push, and on a pull request only when it comes from a fork
+(a branch of this repository already has the push run, which shows on the pull request).
+The Rust version for every desktop job and for local builds is the one in `rust-toolchain.toml` at the
+repository root; change it there, in a commit of its own. In CI, Cargo runs with `--locked`: a stale
+`Cargo.lock` fails the build.
+
+#### When the macOS job gets no runner
+
+Since 2026-12-15 GitHub's hosted macOS machines are short: about one macOS job in three is cancelled by
+GitHub after 15 minutes with no runner, no steps and the note "The job was not acquired by Runner of type
+hosted even after multiple attempts". Nothing was tested, so it is not a test failure, but the run is red.
+The cause is on GitHub's side (not this repository's limits, labels or billing) and cannot be removed by a
+workflow change. What the repository does about it:
+
+- One macOS job per commit instead of two (above): with two jobs at least one got no runner on 55 % of
+  commits, against 35 % for one job.
+- `.github/workflows/ci-rerun-unacquired.yml` re-runs the failed jobs of a CI run when every job that did
+  not pass was never started (or is the installers gate that waited for it), up to three attempts per run.
+  A job that ran and failed is never re-run. Whether GitHub starts this workflow again after a re-run that a
+  workflow asked for is not known before the merge; if it does not, there is one automatic re-run, not two. It works only from the default branch, so it starts once merged.
+- A run that is still red after three attempts needs a person: use "Re-run failed jobs" later, ideally
+  between 03:00 and 09:00 UTC, when almost every job gets a runner.
+
+Removing the dependency on GitHub's macOS pool needs an account or infrastructure decision (a paid managed
+macOS runner or an own Mac used for pushes to this repository only). Evidence, options and prices:
+`docs/deployment/DOCKER-IMPLEMENTATION-TRACKER.md`, "CI runner reliability".
 There is no path filter: a documentation-only push builds both installers too. A push runs the `ci.yml`
 of the pushed branch, so a branch gets this only once it contains this `ci.yml` (merge or rebase it in).
 
@@ -484,7 +510,7 @@ spctl -a -vv apps/desktop/src-tauri/target/release/bundle/macos/Insight\ Workfol
 codesign -dv --verbose=4 apps/desktop/src-tauri/target/release/bundle/macos/Insight\ Workfolio.app   # flags=0x10000(runtime)
 ```
 
-Universal binary (Apple silicon + Intel): `rustup target add x86_64-apple-darwin`, then add
+Universal binary (Apple silicon + Intel): both targets come with `rust-toolchain.toml`; add
 `--target universal-apple-darwin` to the `package` command. Built this way on the build Mac
 (0.2.1, 2026-11-18: `lipo` shows arm64 and x86_64), and the CI `macos-desktop` job builds the same
 target. The Intel half has not been launched on Intel hardware.

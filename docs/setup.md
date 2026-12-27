@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Node.js | 26.7.0 (≥ 24.7 required) | Argon2id comes from `node:crypto` (added in 24.7) |
 | pnpm | 11.9.0 (≥ 10) | `corepack enable` or `npm i -g pnpm` |
-| Rust / Cargo | 1.98.1 stable | via `rustup` |
+| Rust / Cargo | 1.101.0 (pinned in `rust-toolchain.toml`; `rustup` installs it on first use) | via `rustup` |
 | macOS | Xcode Command Line Tools | `xcode-select --install` |
 | Windows | Microsoft C++ Build Tools + WebView2 | WebView2 ships with Windows 10 (1803+) / 11 |
 | FFmpeg (optional) | 8.1.2 (Homebrew) | Only for screenshot timelapse videos: needs libx264 (`brew install ffmpeg`). Without it the feature shows "unavailable"; see docs/timelapse.md |

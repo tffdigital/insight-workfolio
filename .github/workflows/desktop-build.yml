@@ -63,19 +63,26 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.os == 'macos-latest' && inputs.macos_universal && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # Rust version, clippy and both macOS targets: rust-toolchain.toml at the repository root (the one place to
+      # bump). rustup is preinstalled on the runner image and reads that file from the working directory upward.
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version --verbose
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
+          # Key on the pinned toolchain file and the lockfile, not on every toolchain the runner image happens to
+          # ship (the switch below also drops the action's own lockfile hash, so it is named here).
+          key: ${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+          add-rust-environment-hash-key: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:packages
       - run: pnpm --filter @workfolio/desktop build
       - name: Tests
         run: |
           pnpm --filter @workfolio/desktop exec node --test
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: macOS notarization key (if configured)
         if: matrix.os == 'macos-latest'
         env:
@@ -92,7 +99,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: pnpm --filter @workfolio/desktop package -- --bundles app,dmg ${{ inputs.macos_universal && '--target universal-apple-darwin' || '' }}
+        run: pnpm --filter @workfolio/desktop package -- --bundles app,dmg ${{ inputs.macos_universal && '--target universal-apple-darwin' || '' }} -- --locked
       - name: Build signed packages (Windows)
         if: matrix.os == 'windows-latest'
         env:
@@ -102,7 +109,7 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-        run: pnpm --filter @workfolio/desktop package -- --bundles nsis
+        run: pnpm --filter @workfolio/desktop package -- --bundles nsis -- --locked
       # Stable, space-free names. Renaming does not affect the signature (it covers the bytes). Tauri's own
       # names carry version and target, so matching them exactly is the first version/architecture check.
       - name: Collect packages
