@@ -492,6 +492,13 @@ for f in damaged truncated empty; do
 done
 eq "damaged, truncated and empty backups are refused and the database is untouched" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
 
+echo "-- a marked volume whose database is gone (a restore cut off half way): even an approved deploy refuses, and creates none"
+vmv() { docker run --rm --network none -v "$V:/v" --entrypoint /bin/sh "$IMG" -c "$1"; }
+vmv 'mv /v/db /v/db.held'
+gate -e WORKFOLIO_MIGRATE_COMMIT="$commit"; [ "$rc" = 1 ] && grep -q "^REFUSED: volume $V is marked 'ci' but has no database" <<< "$out" && ! grep -q APPLIED <<< "$out" \
+  && ok "refused, naming the restore" || bad "marked volume without a database: rc=$rc $out"
+eq "no database was created" "$(vmv '[ -e /v/db/workfolio.db ] && echo created; rm -rf /v/db; mv /v/db.held /v/db')$(sql "$live" 'SELECT count(*) FROM users')" "$users"
+
 echo "-- an older backup: the deploy refuses until it is approved, and only a start without migrate crash-loops"
 # Every migration of this build except the last, recorded as the real runner records them.
 docker run --rm --network none -v "$V:/var/lib/workfolio" --entrypoint node "$IMG" --input-type=module -e "

@@ -5,8 +5,8 @@
 # on an older commit would bring that commit's older gates. This file replaces docker-images.yml, which stays DISABLED
 # in the Actions settings so that no old tag, old branch or old run can start it. Never enable it, never reuse its name.
 # Gates, all before anything is pushed:
-#   - CI and Security passed on main for exactly this commit: CI with its lint/test, docker-stack, desktop and
-#     installer jobs, Security within 24 hours. Only push and schedule runs count, never a manually started one
+#   - CI and Security passed on main for exactly this commit: CI in every job except the desktop and installer ones,
+#     which build nothing that is in an image, Security within 24 hours. Only push and schedule runs count, never a manually started one
 #     (deploy/docker/publish-gate.sh). Checked before the approval, and again directly before the push;
 #   - the commit is on main, and a manual run was started from main (a run on another branch would use that branch's
 #     copy of this file and its gates);

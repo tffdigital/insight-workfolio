@@ -21,6 +21,7 @@ set -euo pipefail
 die() { echo "DO NOT DEPLOY: $*" >&2; exit 1; }
 project=${1:-} envfile=${2:-} file=${3:-compose.yaml}
 [ -n "$project" ] && [ -n "$envfile" ] || { echo "usage: predeploy-check.sh <project> <env file> [compose file]" >&2; exit 2; }
+command -v jq > /dev/null || die "jq is not installed on this host"
 [ -r "$envfile" ] || die "cannot read $envfile"
 [ -r "$file" ] || die "cannot read $file"
 # Only the env file counts: the caller's own exported variables never leak into the rendering.
@@ -70,7 +71,7 @@ done
 
 rc=0
 out=$(dc run --rm --no-deps -T -e WORKFOLIO_MIGRATE_COMMIT= migrate 2>&1) || rc=$?
-echo "$out" | grep -E '^(preflight:|REFUSED:|WARNING:|PENDING|Applied:|Migration failed|Check failed)' || true
+echo "$out" | grep -E '^(preflight:|REFUSED:|WARNING:|PENDING|UNKNOWN|EDITED|Applied:|Migration failed|Check failed)' || true
 
 after=$(running_api)
 [ "$before" = "$after" ] || die "the running api changed during the check; investigate before deploying"

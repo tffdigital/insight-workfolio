@@ -76,6 +76,9 @@ fi
 if [ -f "$marker" ]; then
   have=$(cat "$marker")
   [ "$have" = "$e" ] || fail "volume $vol belongs to environment '$have', not WORKFOLIO_ENVIRONMENT=$e. Check WORKFOLIO_DATA_VOLUME and WORKFOLIO_ENVIRONMENT."
+  # A marked volume always had a database. Without one, but with copies in backups/ (a restore that was cut off leaves
+  # exactly this), an approved deploy would start the api on a new, empty database.
+  [ -e "$db" ] || [ -z "$(ls -A "$root/backups" 2>/dev/null)" ] || fail "volume $vol is marked '$have' but has no database, while its backups/ folder holds earlier copies. Restore one (deploy/docker/volume-backup.sh restore), never deploy over it."
 elif [ -e "$db" ]; then
   fail "volume $vol has a database but no environment marker. If it is $e's volume, mark it once (guide, section 8): docker run --rm --network none -v $vol:/var/lib/workfolio --entrypoint /app/apps/api/docker/preflight.sh <api image> adopt-volume $e"
 fi

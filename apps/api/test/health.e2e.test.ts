@@ -14,6 +14,7 @@ const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { FILE_STORAGE } = await import("../dist/screenshots/storage.js");
 const { ConfigService } = await import("@nestjs/config");
+const { HealthController } = await import("../dist/health/health.controller.js");
 
 let app: INestApplication;
 let base: string;
@@ -23,6 +24,7 @@ before(async () => {
   configureApp(app);
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
+  app.get(HealthController).storageCacheMs = 0; // the tests below change the storage between two requests
 });
 after(() => app.close());
 
@@ -109,6 +111,36 @@ test("GET /api/v1/ready returns 503 when the storage provider is unusable, witho
     storage.stat = original;
   }
   assert.equal((await fetch(`${base}/api/v1/ready`)).status, 200);
+});
+
+test("GET /api/v1/ready asks the storage provider once, however often it is called", async () => {
+  const controller = app.get(HealthController);
+  assert.equal((await NestFactory.createApplicationContext(AppModule, { logger: false }).then(async (fresh) => {
+    const ms = fresh.get(HealthController).storageCacheMs;
+    await fresh.close();
+    return ms;
+  })), 10_000);
+  const storage = app.get(FILE_STORAGE);
+  const original = storage.stat;
+  let calls = 0;
+  storage.stat = async (key: string) => {
+    calls++;
+    return original.call(storage, key);
+  };
+  const ready = async () => assert.equal((await fetch(`${base}/api/v1/ready`)).status, 200);
+  try {
+    await ready();
+    calls = 0;
+    controller.storageCacheMs = 60_000;
+    await Promise.all(Array.from({ length: 20 }, ready));
+    assert.equal(calls, 0, "answered from the check just made");
+    controller.storageCacheMs = 0;
+    await ready();
+    assert.equal(calls, 1, "an expired check is made again");
+  } finally {
+    controller.storageCacheMs = 0;
+    storage.stat = original;
+  }
 });
 
 test("Strict-Transport-Security is sent in production mode only", async () => {

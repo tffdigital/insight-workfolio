@@ -4,10 +4,10 @@
 #
 # - Uses sqlite3's online backup API (`.backup`): a consistent snapshot read through the WAL while the API
 #   keeps writing. NEVER `cp` the .db file: without its -wal sidecar the copy can be inconsistent.
-# - The copy is one self-contained file (no -wal/-shm), integrity-checked, gzip'd, optionally gpg-encrypted,
+# - The copy is one self-contained file (no -wal/-shm), integrity-checked, gzip'd, gpg-encrypted,
 #   mode 600, then handed to BACKUP_UPLOAD_CMD for the off-site copy (deploy/env/backup.env.example).
 # - Exit code != 0 on any failure; the partial file is removed. Settings: BACKUP_KEEP_DAYS,
-#   BACKUP_GPG_PASSPHRASE_FILE, BACKUP_UPLOAD_CMD, DISK_WARN_PERCENT (all optional).
+#   BACKUP_GPG_PASSPHRASE_FILE (required; read from backup.env when unset), BACKUP_UPLOAD_CMD, DISK_WARN_PERCENT.
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 need "$SQLITE3"
@@ -15,6 +15,19 @@ need gzip
 [ -f "$WORKFOLIO_DB" ] || die "no database at $WORKFOLIO_DB"
 : "${BACKUP_KEEP_DAYS:=30}"
 : "${DISK_WARN_PERCENT:=80}"
+
+# The nightly unit loads backup.env (EnvironmentFile=); deploy.sh --migrate and runs by hand did not, so their backups
+# were written unencrypted (B-20). Read that one setting here for every caller, then fail closed: the database holds personal data.
+if [ -z "${BACKUP_GPG_PASSPHRASE_FILE:-}" ] && [ -r "$WORKFOLIO_ENV_DIR/backup.env" ]; then
+  # Read, never sourced: the file is written for systemd, where a value with spaces needs no quotes.
+  BACKUP_GPG_PASSPHRASE_FILE=$(sed -n "s/^BACKUP_GPG_PASSPHRASE_FILE=//p" "$WORKFOLIO_ENV_DIR/backup.env" | tail -1 | sed "s/^[\"']//; s/[\"'[:space:]]*\$//")
+fi
+if [ -n "${BACKUP_GPG_PASSPHRASE_FILE:-}" ]; then
+  need gpg
+  [ -r "$BACKUP_GPG_PASSPHRASE_FILE" ] || die "BACKUP_GPG_PASSPHRASE_FILE is not readable: refusing to write an unencrypted backup"
+elif [ "${BACKUP_ALLOW_PLAINTEXT:-0}" != 1 ]; then # selftest.sh only
+  die "BACKUP_GPG_PASSPHRASE_FILE is not set (nor in $WORKFOLIO_ENV_DIR/backup.env): refusing to write an unencrypted backup"
+fi
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$WORKFOLIO_BACKUP_DIR"
@@ -32,8 +45,6 @@ version=$(schema_version "$copy")
 gzip -9 "$copy"
 file="$copy.gz"
 if [ -n "${BACKUP_GPG_PASSPHRASE_FILE:-}" ]; then
-  need gpg
-  [ -r "$BACKUP_GPG_PASSPHRASE_FILE" ] || die "BACKUP_GPG_PASSPHRASE_FILE is not readable"
   # Private gpg home inside the work directory: the unit runs with ProtectHome (no ~/.gnupg), and symmetric
   # encryption needs no keyring. gpg >= 2.1 only reads --passphrase-file with --pinentry-mode loopback.
   export GNUPGHOME="$work/gnupg"

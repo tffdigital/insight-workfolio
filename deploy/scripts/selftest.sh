@@ -43,6 +43,8 @@ export WORKFOLIO_API_DIR="$api"
 export WORKFOLIO_API_ENV="$tmp/api.env"
 export WORKFOLIO_API_URL="http://127.0.0.1:$port"
 export SYSTEMCTL=:
+# Never the VPS's own /etc/workfolio/backup.env. Plaintext backups are allowed only because this database is a test one.
+export WORKFOLIO_ENV_DIR="$tmp/env" BACKUP_ALLOW_PLAINTEXT=1
 # The developer machine's disk usage must not decide these checks (this Mac sits at 95 %).
 export DISK_WARN_PERCENT=101 DISK_FAIL_PERCENT=101
 mkdir -p "$tmp/data/db" "$tmp/data/secrets" "$tmp/data/tmp/timelapses" "$tmp/backups"
@@ -225,6 +227,19 @@ run_monitor
 check "API down: FAIL with the health failure named" bash -c "[ $rc = 1 ] && grep -q 'FAIL: health: api health' '$tmp/monitor.log'"
 unset MONITOR_STATE_DIR ALERT_CMD TIMELAPSE_DIR
 debug_file=""
+
+echo "6b. backups are encrypted or refused (B-20): also for deploy.sh --migrate, which does not load backup.env itself"
+mkdir -p "$tmp/env" "$tmp/enc"; openssl rand -base64 32 > "$tmp/pass"; chmod 600 "$tmp/pass"
+enc() { env BACKUP_ALLOW_PLAINTEXT=0 WORKFOLIO_BACKUP_DIR="$tmp/enc" "$here/backup-db.sh" > "$tmp/enc.log" 2>&1; }
+files() { (cd "$tmp/enc" && ls | sed 's/[0-9]*T[0-9]*Z/X/' | tr '\n' ' '); }
+rc=0; enc || rc=$?; check "no backup.env: refused, nothing written" test "$rc $(files)$(grep -c "refusing to write an unencrypted backup" "$tmp/enc.log")" = "1 1"
+echo "BACKUP_GPG_PASSPHRASE_FILE=$tmp/missing" > "$tmp/env/backup.env"
+rc=0; enc || rc=$?; check "backup.env names an unreadable passphrase file: refused, nothing written" test "$rc $(files)" = "1 "
+if command -v gpg > /dev/null; then
+  echo "BACKUP_GPG_PASSPHRASE_FILE=$tmp/pass" > "$tmp/env/backup.env"
+  rc=0; enc || rc=$?; check "backup.env read by the script itself: only an encrypted file is written" test "$rc $(files)" = "0 workfolio-X.db.gz.gpg "
+fi
+rm -f "$tmp/env/backup.env"
 
 echo "7. verify-backup.sh (restore rehearsal on a copy; the live file is untouched)"
 live_hash=$(shasum -a 256 "$WORKFOLIO_DB" 2>/dev/null | cut -d' ' -f1 || sha256sum "$WORKFOLIO_DB" | cut -d' ' -f1)

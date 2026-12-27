@@ -160,9 +160,10 @@ esac
     const approvals = (...list: { login?: string; state?: string; environment?: string; type?: string }[]) =>
       JSON.stringify(list.map((a) => ({ state: a.state ?? "approved", user: { login: a.login ?? "owner", ...(a.type === undefined ? {} : { type: a.type }) }, environments: [{ name: a.environment ?? "docker-publish" }] })));
     // The jobs of a push run of CI, by their names in ci.yml (the last test checks them against it).
-    const DESKTOP = ["Lint, typecheck, tests, dashboard smoke", "macOS desktop (cargo test + clippy, unsigned universal DMG)", "Windows desktop (cargo test + clippy, unsigned NSIS installer)", "Installers (Windows + macOS present and verified)"];
+    const LINT = "Lint, typecheck, tests, dashboard smoke";
+    const DESKTOP = ["macOS desktop (cargo test + clippy, unsigned universal DMG)", "Windows desktop (cargo test + clippy, unsigned NSIS installer)", "Installers (Windows + macOS present and verified)"];
     const ciJobs = (...change: { name: string; conclusion?: string | null }[]) => jobs(
-      ...[{ name: "stack" }, ...DESKTOP.map((name) => ({ name })), { name: "Browser suites (manual)", conclusion: "skipped" }]
+      ...[{ name: "stack" }, { name: LINT }, ...DESKTOP.map((name) => ({ name })), { name: "Browser suites (manual)", conclusion: "skipped" }]
         .map((entry) => change.find((c) => c.name === entry.name) ?? entry).filter((entry) => entry.conclusion !== "absent"));
     const base = {
       PATH: `${dir}${delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", DOCKER_STACK_JOB: "stack", GITHUB_RUN_ID: "77", GITHUB_ACTOR: "dev", GITHUB_TRIGGERING_ACTOR: "dev",
@@ -259,6 +260,10 @@ esac
       ["an older run that was re-run last, and passed", { FAKE_CI: runs(10, failed, { run_started_at: ago(0) }) }],
       ["a failed pull request run next to a passed run on main", { FAKE_CI: runs(10, { ...failed, event: "pull_request" }, {}) }],
       ["a manually started run next to a passed push run: it is not looked at", { FAKE_CI: runs(10, { ...failed, event: "workflow_dispatch" }, {}) }],
+      // Nothing the desktop jobs build is in an image: whatever became of them, the run is red and the images may be published.
+      ...DESKTOP.flatMap((name) => ["skipped", "failure", "cancelled", "absent"].map((conclusion) =>
+        [`${name}: ${conclusion}`, { FAKE_CI: runs(10, failed), FAKE_CI_JOBS: ciJobs({ name, conclusion }) }] as [string, Record<string, string>])),
+      ["no macOS runner: macOS cancelled, installers failed", { FAKE_CI: runs(10, failed), FAKE_CI_JOBS: ciJobs({ name: DESKTOP[0]!, conclusion: "cancelled" }, { name: DESKTOP[2]!, conclusion: "failure" }) }],
       ["the browser suites ran and passed", { FAKE_CI_JOBS: ciJobs({ name: "Browser suites (manual)" }) }],
       // A full page is still the whole list when the API counts no more than it holds.
       ["exactly 100 runs and 100 jobs, each list complete", {
@@ -271,16 +276,20 @@ esac
     const never = /missing, unfinished or not successful/;
     // Each case is refused before the approval and again after it.
     for (const [what, runsKey, jobsKey, first] of [["CI", "FAKE_CI", "FAKE_CI_JOBS", 10], ["Security", "FAKE_SECURITY", "FAKE_SECURITY_JOBS", 20]] as const) {
+      // A red CI run is refused by its jobs, not by its conclusion. The id shows which run decided.
+      const red: Record<string, string> = what === "CI" ? { FAKE_CI_JOBS: ciJobs({ name: "stack", conclusion: "failure" }) } : {};
+      const redRun = (id: number) => (what === "CI" ? new RegExp(`CI run ${id} for ${SHA}: .*did not pass`) : never);
       for (const [why, env, message] of [
         ["no run", { [runsKey]: runs(first) }, never],
-        ...["failure", "cancelled", "skipped", "timed_out", "neutral", "action_required", "stale", "startup_failure"].map(
+        ["conclusion failure", { [runsKey]: runs(first, failed), ...red }, redRun(first)],
+        ...["cancelled", "skipped", "timed_out", "neutral", "action_required", "stale", "startup_failure"].map(
           (conclusion) => [`conclusion ${conclusion}`, { [runsKey]: runs(first, { conclusion }) }, never] as const),
         ...["queued", "in_progress", "waiting"].map((status) => [`status ${status}`, { [runsKey]: runs(first, { status }) }, never] as const),
-        ["a later failed run after a pass", { [runsKey]: runs(first, failed, {}) }, never],
-        ["an older run that was re-run last, and failed", { [runsKey]: runs(first, {}, { ...failed, run_started_at: ago(0) }) }, never],
+        ["a later failed run after a pass", { [runsKey]: runs(first, failed, {}), ...red }, redRun(first)],
+        ["an older run that was re-run last, and failed", { [runsKey]: runs(first, {}, { ...failed, run_started_at: ago(0) }), ...red }, redRun(first + 1)],
         ["a pull request run only", { [runsKey]: runs(first, { event: "pull_request" }) }, never],
         ["a manually started run only", { [runsKey]: runs(first, { event: "workflow_dispatch" }) }, never],
-        ["a manually started pass after a failed push run", { [runsKey]: runs(first, { event: "workflow_dispatch" }, failed) }, never],
+        ["a manually started pass after a failed push run", { [runsKey]: runs(first, { event: "workflow_dispatch" }, failed), ...red }, redRun(first + 1)],
         ["a run on another branch only", { [runsKey]: runs(first, { head_branch: "feature/x" }) }, never],
         ["a run of another commit", { [runsKey]: runs(first, { head_sha: "f".repeat(40) }) }, never],
         ["an API error", { [runsKey]: "error" }, new RegExp(`could not read the ${what} runs`)],
@@ -309,8 +318,8 @@ esac
         assert.equal(resolve(env).result, "", `${what}, ${why}: no output for the publishing jobs`);
       }
     }
-    // CI: every job of the run counts, and the Docker, desktop and installer jobs must be there.
-    for (const name of ["stack", ...DESKTOP]) {
+    // CI: every job but the desktop ones counts, and the Docker and the lint/test job must be there. Also when the desktop jobs are red.
+    for (const name of ["stack", LINT]) {
       for (const conclusion of ["skipped", "failure", "cancelled", null, "absent"]) {
         for (const [when, r] of [["before", resolve({ FAKE_CI_JOBS: ciJobs({ name, conclusion }) })], ["after", recheck({ FAKE_CI_JOBS: ciJobs({ name, conclusion }) })]] as const) {
           assert.equal(r.ok, false, `CI job ${name} ${conclusion}, ${when} the approval`);
@@ -320,6 +329,8 @@ esac
     }
     for (const [why, FAKE_CI_JOBS] of [
       ["the browser suites failed", ciJobs({ name: "Browser suites (manual)", conclusion: "failure" })],
+      ["the stack failed and so did macOS", ciJobs({ name: "stack", conclusion: "failure" }, { name: DESKTOP[0]!, conclusion: "cancelled" })],
+      ["another job failed", jobs(...(JSON.parse(ciJobs()) as { jobs: object[] }).jobs, { name: "Something new", conclusion: "failure" })],
       ["another job was skipped", jobs(...(JSON.parse(ciJobs()) as { jobs: object[] }).jobs, { name: "Lint", conclusion: "skipped" })],
     ] as const) {
       for (const r of [resolve({ FAKE_CI_JOBS }), recheck({ FAKE_CI_JOBS })]) assert.match(r.out, /is missing, or a job did not pass/, why);
@@ -423,7 +434,7 @@ test("publishing waits for the approval, and the required Docker check can never
   const name = "Docker images build and compose stack runs (no push)";
   assert.ok(stack.startsWith(`    name: ${name}\n`));
   assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
-  // publish-gate.sh names the other jobs it requires, and the one it lets be skipped; ci.yml must have each under that name.
+  // publish-gate.sh names the lint/test job it requires, the three it ignores and the one it lets be skipped; ci.yml must have each under that name.
   const named = [...read("deploy/docker/publish-gate.sh").matchAll(/^ {4}"([^"]+)"|\.name != "([^"]+)"/gm)].map((m) => m[1] ?? m[2]!);
   assert.equal(named.length, 5);
   for (const job of named) assert.ok(read(".github/workflows/ci.yml").includes(`\n    name: ${job}\n`), job);
@@ -731,8 +742,8 @@ createServer((request, response) => {
 // gate itself is being changed.
 test("the publishing workflow and its scripts are byte for byte the reviewed files", () => {
   const reviewed: Record<string, string> = {
-    ".github/workflows/docker-publish.yml": "f597e2b637360f89470fa45dabcc397aa02d80022ac482a1ae3a7cce21fa3deb",
-    "deploy/docker/publish-gate.sh": "bcc2a2469ae04f1c5873ed273eebd1e14824a42efbc1b2c083df749d96c2e08e",
+    ".github/workflows/docker-publish.yml": "46c5ac6166a487c1f1b31e2f505da9aae179a93f826856b105e663a3fe5816b2",
+    "deploy/docker/publish-gate.sh": "2170eaa854a2479a1fdfcc65a34d48c0ee9616c49549472afa89900825beabc9",
     "deploy/docker/tag-absent.sh": "1bcec5faee4737b741b81d8e9ef2d803b5780357d90280d8d32c859a6e26c377",
     "deploy/docker/version-tag.sh": "6053a0cf9994ba0e1e1c4b92e4f83b92a78a6a765c556adebb4044f58d950a19",
     "deploy/docker/check-dashboard-image.sh": "999e19545bc4744c19bb48fc155f04d9a771dcc034e1b7fe0669341b43b32bfa",

@@ -36,6 +36,12 @@ const IMAGE_COMMIT_FILE = new URL("../../BUILD_COMMIT", import.meta.url);
 @Controller({ version: "1" })
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);
+  /**
+   * /ready is public and has no rate limit, and each storage lookup is a request to Microsoft. One answer, also while
+   * it is still on its way, serves everybody for this long, so nobody can use it to get the storage account throttled.
+   */
+  storageCacheMs = 10_000;
+  private storageCheck?: { at: number; result: Promise<ReadinessCheck> };
 
   constructor(
     @Inject(DATABASE) private readonly db: DatabaseClient,
@@ -59,11 +65,7 @@ export class HealthController {
   async ready(@Res({ passthrough: true }) res: Response): Promise<ReadinessResponse> {
     const [database, storage] = await Promise.all([
       this.check("database", () => pingDatabase(this.db)),
-      this.check("storage", async () => {
-        const started = Date.now();
-        await this.storage.stat(STORAGE_PROBE_KEY);
-        return Date.now() - started;
-      }),
+      this.checkStorage(),
     ]);
     const ready = database.status === "up" && storage.status === "up";
     res.status(ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE);
@@ -72,6 +74,19 @@ export class HealthController {
       checks: { database, storage: { ...storage, provider: this.storage.provider } },
       timestamp: new Date().toISOString(),
     };
+  }
+
+  private checkStorage(): Promise<ReadinessCheck> {
+    const now = performance.now();
+    if (!this.storageCheck || now - this.storageCheck.at >= this.storageCacheMs) {
+      const result = this.check("storage", async () => {
+        const started = Date.now();
+        await this.storage.stat(STORAGE_PROBE_KEY);
+        return Date.now() - started;
+      });
+      this.storageCheck = { at: now, result };
+    }
+    return this.storageCheck.result;
   }
 
   private async check(name: string, probe: () => Promise<number>): Promise<ReadinessCheck> {

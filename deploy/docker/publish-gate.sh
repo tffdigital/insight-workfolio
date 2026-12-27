@@ -7,8 +7,10 @@
 # Counted: push and schedule runs on main for exactly this commit. A manually started run never counts, nor does a pull
 # request run (it tests the merge result). Of several runs the one that started last decides, re-runs included; a re-run
 # keeps its event.
-#   CI        that run succeeded, and so did every job of it, with $DOCKER_STACK_JOB and the lint/test, desktop and
-#             installer jobs among them. Only the manual browser suites may be skipped;
+#   CI        every job of that run succeeded, with $DOCKER_STACK_JOB and the lint/test job among them. Four names are
+#             the exceptions. The macOS, Windows and installer jobs do not count: nothing they build or test is in an
+#             image (both Dockerfiles copy only apps/desktop/package.json, for the lockfile), and desktop-publish.yml has
+#             its own tests. The manual browser suites may be skipped. A job added to ci.yml later counts by itself;
 #   Security  that run succeeded, with every job successful and started in the last 24 hours: advisories appear without
 #             a code change. Too old: re-run all jobs of that Security run (GitHub allows it for 30 days).
 #   approved  somebody other than whoever started or re-ran this workflow approved it.
@@ -30,7 +32,7 @@ for who in "${GITHUB_ACTOR:-}" "${GITHUB_TRIGGERING_ACTOR:-}"; do
 done
 api="repos/$GITHUB_REPOSITORY/actions"
 
-# Id of the deciding run of workflow file $1 (shown as $2), only if it succeeded.
+# Id of the deciding run of workflow file $1 (shown as $2), only if it finished with one of the conclusions $3.
 passed_run() {
   local id
   id=$(gh api "$api/workflows/$1/runs?head_sha=$SHA&branch=main&per_page=100" --jq '
@@ -39,7 +41,7 @@ passed_run() {
     [.workflow_runs[] | select(.head_sha == env.SHA and .head_branch == "main"
       and (.event == "push" or .event == "schedule"))]
     | max_by(.run_started_at | fromdateiso8601)
-    | select(.status == "completed" and .conclusion == "success") | .id end') || die "could not read the $2 runs for $SHA"
+    | select(.status == "completed" and (.conclusion | IN('"$3"'))) | .id end') || die "could not read the $2 runs for $SHA"
   [ "$id" != truncated ] || die "more than 100 $2 runs on main for $SHA; cannot decide which one is the latest"
   [[ "$id" =~ ^[0-9]+$ ]] || die "the latest $2 run on main for $SHA is missing, unfinished or not successful"
   echo "$id"
@@ -53,16 +55,17 @@ jobs_ok() {
   [ "$ok" = true ] || die "$3"
 }
 
-ci=$(passed_run ci.yml CI)
-# Names as in ci.yml; a rename there refuses here. The one exception: the browser suites run only on a manual CI run.
-jobs_ok "$ci" '[.jobs[] | select(.name != "Browser suites (manual)" or .conclusion != "skipped")]
-  | all(.[]; .conclusion == "success") and [env.DOCKER_STACK_JOB,
-    "Lint, typecheck, tests, dashboard smoke",
+# A run is also "failure" when only a desktop job failed or got no runner: the job check below decides, never this line.
+ci=$(passed_run ci.yml CI '"success", "failure"')
+# Names as in ci.yml; a rename there refuses here.
+jobs_ok "$ci" '[.jobs[] | select((.name | IN(
     "macOS desktop (cargo test + clippy, unsigned universal DMG)",
     "Windows desktop (cargo test + clippy, unsigned NSIS installer)",
-    "Installers (Windows + macOS present and verified)"] - map(.name) == []' \
-  "CI run $ci for $SHA: job '$DOCKER_STACK_JOB', the lint and test job, a desktop job or the installers job is missing, or a job did not pass"
-security=$(passed_run security.yml Security)
+    "Installers (Windows + macOS present and verified)") | not) and (.name != "Browser suites (manual)" or .conclusion != "skipped"))]
+  | all(.[]; .conclusion == "success") and [env.DOCKER_STACK_JOB,
+    "Lint, typecheck, tests, dashboard smoke"] - map(.name) == []' \
+  "CI run $ci for $SHA: job '$DOCKER_STACK_JOB' or the lint and test job is missing, or a job did not pass (desktop jobs do not count)"
+security=$(passed_run security.yml Security '"success"')
 jobs_ok "$security" '(.jobs | length > 0) and all(.jobs[]; .conclusion == "success" and (.started_at | fromdateiso8601) > now - 86400)' \
   "Security run $security for $SHA: a job did not pass or is older than 24 hours; re-run all its jobs"
 
