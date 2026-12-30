@@ -10,7 +10,7 @@
 # (OneDrive not connected) -> healthcheck.sh reports that as exit 2 -> monitor.sh (WARN, alert once, FAIL
 # after the API stops) -> verify-backup.sh (restorable / pending / corrupt) -> backup-db.sh refuses to run an
 # upload command for an unencrypted backup -> backup-upload CLI refuses an unencrypted file before any network.
-# gpg encryption and a real OneDrive upload are not exercised here (no gpg on every developer machine, no tenant).
+# The encrypted backup case runs only where gpg is installed (CI checks that it is). A real OneDrive upload is not exercised.
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -24,7 +24,7 @@ holder=""
 # `|| true`: under set -e a kill of an already-exited process inside the trap would turn a clean run into exit 1.
 cleanup() { [ -z "$api_pid" ] || kill "$api_pid" 2>/dev/null || true; [ -z "$holder" ] || kill "$holder" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
-port=$((20000 + RANDOM % 20000))
+port=$((20000 + RANDOM % 10000)) # below Linux's outgoing ports (from 32768)
 pass=0; fail=0
 ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "  FAIL: $*" >&2; fail=$((fail + 1)); [ -n "${SELFTEST_DEBUG:-}" ] && [ -n "${debug_file:-}" ] && [ -f "$debug_file" ] && sed 's/^/      | /' "$debug_file" >&2; return 0; }

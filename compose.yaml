@@ -2,7 +2,8 @@
 # Guide: docs/deployment-hostinger-docker.md. Hostinger: no build:, at most 8192 bytes (CI enforces). Settings come
 # from the project's environment variables (docs/deployment/hostinger-environment-template.txt); only the ones
 # named here reach the containers. WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME have no default: the volume's
-# ENVIRONMENT marker must match, or migrate refuses. Images are pinned to ONE commit. One api per volume.
+# ENVIRONMENT marker must match, or migrate refuses. Images are pinned to ONE commit and to
+# their approved digests: Docker starts exactly those bytes, whoever deploys. One api per volume.
 
 x-hardening: &hardening
   read_only: true
@@ -82,7 +83,7 @@ services:
   # A deploy starts the api only if it exits 0.
   migrate:
     <<: *hardening
-    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}@${WORKFOLIO_API_DIGEST:?set WORKFOLIO_API_DIGEST (publish run summary)}
     # A fixed name per environment: a second project for the same environment cannot start (single writer).
     container_name: insight-workfolio-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT (staging or production)}-migrate
     restart: "no"
@@ -91,6 +92,8 @@ services:
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
       WORKFOLIO_ENVIRONMENT: ${WORKFOLIO_ENVIRONMENT}
       WORKFOLIO_DATA_VOLUME: ${WORKFOLIO_DATA_VOLUME}
+      WORKFOLIO_API_DIGEST: ${WORKFOLIO_API_DIGEST}
+      WORKFOLIO_DASHBOARD_DIGEST: ${WORKFOLIO_DASHBOARD_DIGEST}
       WORKFOLIO_MIGRATE_COMMIT: ${WORKFOLIO_MIGRATE_COMMIT:-}
       WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE: ${WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE:-false}
       API_HOST_PORT: ${API_HOST_PORT:-4100}
@@ -105,7 +108,7 @@ services:
 
   api:
     <<: *hardening
-    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}
+    image: ghcr.io/tffdigital/insight-workfolio-api:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}@${WORKFOLIO_API_DIGEST:?set WORKFOLIO_API_DIGEST (publish run summary)}
     container_name: insight-workfolio-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT (staging or production)}-api
     restart: unless-stopped
     depends_on:
@@ -129,7 +132,7 @@ services:
   dashboard:
     <<: *hardening
     # The API origin is baked in, so each environment has its own image (docker-publish.yml).
-    image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT}
+    image: ghcr.io/tffdigital/insight-workfolio-dashboard:sha-${WORKFOLIO_BUILD_COMMIT:?set WORKFOLIO_BUILD_COMMIT to the 40-hex commit to deploy}-${WORKFOLIO_ENVIRONMENT:?set WORKFOLIO_ENVIRONMENT}@${WORKFOLIO_DASHBOARD_DIGEST:?set WORKFOLIO_DASHBOARD_DIGEST (publish run summary)}
     restart: unless-stopped
     depends_on:
       api: { condition: service_healthy }
@@ -137,12 +140,14 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: "3000"
       WORKFOLIO_DEPLOY_COMMIT: ${WORKFOLIO_BUILD_COMMIT}
+      WORKFOLIO_ENVIRONMENT: ${WORKFOLIO_ENVIRONMENT}
     entrypoint: ["/usr/bin/tini", "--", "/bin/sh", "-c"]
     command:
       - |
         c=$$WORKFOLIO_DEPLOY_COMMIT image=$$(cat /app/apps/dashboard/BUILD_COMMIT 2>/dev/null)
         printf %s "$$c" | grep -Eqx '[0-9a-f]{40}' || { echo "REFUSED: WORKFOLIO_BUILD_COMMIT='$$c' is not a full 40-hex commit." >&2; exit 1; }
         [ "$$image" = "$$c" ] || { echo "REFUSED: the dashboard image was built from '$$image', not WORKFOLIO_BUILD_COMMIT=$$c." >&2; exit 1; }
+        [ "$$(cat BUILD_ENVIRONMENT)" = "$$WORKFOLIO_ENVIRONMENT" ] || { echo "REFUSED: this dashboard image is not $$WORKFOLIO_ENVIRONMENT's." >&2; exit 1; }
         exec node server.js
     ports: ["127.0.0.1:${DASHBOARD_HOST_PORT:-3100}:3000"]
     tmpfs:

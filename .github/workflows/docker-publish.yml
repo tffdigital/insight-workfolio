@@ -251,6 +251,7 @@ jobs:
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
             NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
+            WORKFOLIO_ENVIRONMENT=${{ needs.resolve.outputs.environment }}
           cache-from: type=gha,scope=${{ matrix.image }}${{ env.SUFFIX }}
 
       - name: Dashboard bundle calls only the approved origin
@@ -259,7 +260,8 @@ jobs:
           IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}
           API_URL: ${{ needs.resolve.outputs.api_url }}
           SHA: ${{ needs.resolve.outputs.sha }}
-        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"
+          ENVIRONMENT: ${{ needs.resolve.outputs.environment }}
+        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA" "$ENVIRONMENT"
 
       # The only credential that can write the packages. It is the environment's, so no other job, workflow or branch
       # holds it. Unset, or not a login: nothing is pushed. The token is never printed.
@@ -297,6 +299,7 @@ jobs:
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
             NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
+            WORKFOLIO_ENVIRONMENT=${{ needs.resolve.outputs.environment }}
           cache-from: type=gha,scope=${{ matrix.image }}${{ env.SUFFIX }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}${{ env.SUFFIX }}
           provenance: mode=max
@@ -337,7 +340,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          rows=
+          rows='' digests=''
           # The api image is shared: for production it is the one a staging run published for this commit.
           for i in api dashboard; do
             ref="ghcr.io/tffdigital/insight-workfolio-$i:sha-$SHA"
@@ -354,6 +357,7 @@ jobs:
             [ "$baked" = "$SHA" ] || { echo "::error::$ref BUILD_COMMIT is '$baked', not $SHA"; exit 1; }
             echo "$i: $digest (revision label and BUILD_COMMIT = $SHA)"
             rows+="| $i | \`$ref\` | \`$digest\` |"$'\n'
+            digests+="WORKFOLIO_${i^^}_DIGEST=$digest"$'\n'
           done
           {
             echo "## Verified: both images belong to \`$SHA\`"
@@ -369,6 +373,6 @@ jobs:
             echo
             echo "Environment variables to set (or change) in the project. WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME never change once set:"
             case $ENVIRONMENT in production) vol=insight-workfolio-prod-data ;; *) vol=insight-workfolio-data ;; esac
-            echo '```'; echo "WORKFOLIO_BUILD_COMMIT=$SHA"; echo "WORKFOLIO_ENVIRONMENT=$ENVIRONMENT"; echo "WORKFOLIO_DATA_VOLUME=$vol"; echo '```'
+            echo '```'; echo "WORKFOLIO_BUILD_COMMIT=$SHA"; printf '%s' "$digests"; echo "WORKFOLIO_ENVIRONMENT=$ENVIRONMENT"; echo "WORKFOLIO_DATA_VOLUME=$vol"; echo '```'
             echo "Only for a deploy that must apply migrations, after a backup: \`WORKFOLIO_MIGRATE_COMMIT=$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -76,7 +76,7 @@ Changing the origin means building new images. These are repository variables. T
    - **production** builds **only the dashboard**, tagged `sha-<commit>-production`, with `DOCKER_PUBLIC_API_URL_PRODUCTION` baked in. The api image is the same for every environment, so publish staging for the commit first. Job verify fails if `sha-<commit>` of the api does not exist.
 2. Job **resolve** checks these things:
    - the SHA is 40 hex characters and exists in the repository;
-   - the latest CI run on `main` for it passed, with every job passed: lint/test, docker-stack, both desktop jobs and the installers (only the manual browser suites may be skipped);
+   - the latest CI run on `main` for it passed, with every job passed that says something about a server image: lint/test, docker-stack and any job added later. The desktop jobs and the installers do not decide (no desktop code is in an image), and the manual browser suites may be skipped;
    - the latest Security run on `main` for it passed, every job within the last 24 hours. Too old: open that run and use *Re-run all jobs* (possible for 30 days after the run first started);
    - only runs started by a push or by the schedule count. A CI or Security run started by hand (*Run workflow*) does not count, so re-run the existing run instead;
    - the API URL passes the guard;
@@ -96,7 +96,7 @@ Changing the origin means building new images. These are repository variables. T
    - its `org.opencontainers.image.revision` label must equal the commit;
    - the read-only `BUILD_COMMIT` file baked into it must equal the commit.
 
-   It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=`, `WORKFOLIO_ENVIRONMENT=` and `WORKFOLIO_DATA_VOLUME=` lines to use.
+   It then writes the run summary: both digests, the compose URL pinned to the commit, and the exact `WORKFOLIO_BUILD_COMMIT=`, `WORKFOLIO_API_DIGEST=`, `WORKFOLIO_DASHBOARD_DIGEST=`, `WORKFOLIO_ENVIRONMENT=` and `WORKFOLIO_DATA_VOLUME=` lines to use.
 
 **A run that failed part-way.** The two images are pushed by separate jobs, so a failed run may have pushed one image and not the other.
 - Nothing is deployable until job **verify** is green. `compose.yaml` pulls both images of a commit, and `predeploy-check.sh` refuses when one is missing.
@@ -261,7 +261,7 @@ Until the volume exists, deploys fail with `external volume "insight-workfolio-d
 | `ENVIRONMENT` | The volume's environment marker (`staging`), read-only | Written once. Never edit it. |
 
 **Environment marker.** `migrate` refuses to touch a volume whose `ENVIRONMENT` file names another environment. So a wrong `WORKFOLIO_DATA_VOLUME` can never point production's settings at staging's data, or the other way round. The rules:
-- **A new, empty volume** is marked by the first approved deploy (`new volume: marked as staging` in `migrate`'s log).
+- **A new, empty volume** is marked by the first approved deploy (`new volume: marked as staging` in `migrate`'s log). Not for production: a deploy never creates production's database (§15).
 - **A volume with a database but no marker** (staging's volume, created before the marker existed) is refused until it is marked **once** [changes state: adds one file]. Order (runbook `docs/deployment/DOCKER-DEPLOYMENT-RUNBOOK.md` §6.0): positively identify the volume, take and verify an encrypted baseline backup, publish the images of the new commit, **then** adopt with that **published** api image, then pre-check, then deploy. Images of `bee6046` and older do not contain `adopt-volume`:
   ```bash
   docker run --rm --network none -v insight-workfolio-data:/var/lib/workfolio \
@@ -303,7 +303,7 @@ Each line it prints is a migration that the deploy must approve (§12). No line 
 
 | Situation | Action |
 |---|---|
-| Bad deploy, no migration applied | Redeploy the previous commit: change the URL and `WORKFOLIO_BUILD_COMMIT`. Published `sha-` tags are never overwritten. |
+| Bad deploy, no migration applied | Redeploy the previous commit: change the URL, `WORKFOLIO_BUILD_COMMIT` **and both digests** to that release's values (its publish run's summary), and run the pre-check first (§12). With the new digests left in place, the new image starts, sees the old commit and refuses, after Compose has removed the running api. Going back to `bee6046`, which has no digests: runbook §8. Published `sha-` tags are never overwritten. |
 | Bad deploy after a migration | (1) Restore the encrypted backup taken before the migration (§14, Restore 1 to 3). (2) Deploy the previous commit, without `WORKFOLIO_MIGRATE_COMMIT`. **Do not start `api` between the two.** |
 | Remove the staging stack | Run `docker compose -p $P down` [changes state; **keeps the volume**] and remove the Caddy site blocks. Production was never touched. |
 
@@ -319,7 +319,7 @@ For reference: nothing in this guide changes production. It applies there as wel
 sudo -u workfolio sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations;'
 ```
 
-**Before migrating.** `deploy.sh <ref> --migrate` runs `backup-db.sh` first. As `workfolio`, load the backup settings in that same shell beforehand: `set -a; . /etc/workfolio/backup.env; set +a`. Without it, this backup is unencrypted and stays only on the VPS, because only the nightly service loads that file (`docs/releases/P0-PRE-MERGE-CHECKLIST.md` §3). Check it with `deploy/scripts/verify-backup.sh`, and keep the file name: it is the only way back.
+**Before migrating.** `deploy.sh <ref> --migrate` runs `backup-db.sh` first. It reads the passphrase setting in `/etc/workfolio/backup.env` itself, and refuses to write an unencrypted backup. This backup stays only on the VPS. **The first upgrade is an exception:** `deploy.sh` calls the scripts of the release that is running, and `91d5e3f` does not do this yet. For that one deploy, load the settings in the same shell first, as `workfolio`: `set -a; . /etc/workfolio/backup.env; set +a`. Check it with `deploy/scripts/verify-backup.sh`, and keep the file name: it is the only way back.
 
 **Going back**, in this order:
 1. As root: `deploy/scripts/restore-db.sh <backup taken before the migration>`. An encrypted backup (`.gpg`) needs the passphrase file: `BACKUP_GPG_PASSPHRASE_FILE=/var/lib/workfolio/secrets/backup-passphrase sudo -E deploy/scripts/restore-db.sh <file>.gpg`. It keeps the current database in `pre-restore-<ts>/` and ends with exit 3 and the API stopped, because the current release sees pending migrations. That is expected here. Do **not** run `--migrate-only`.
@@ -442,11 +442,12 @@ The exact sequence:
 2. Check what the new commit will do [read-only]. Its `migrate` will report pending migrations, if any, when you deploy. To find out beforehand, run the `git diff` on `packages/database/src/migrations.ts` from §9. Going from a commit before PR #14 to a later one, it prints `0039_break_cause`.
 3. **Run the pre-check over SSH before every deploy: mandatory in every environment, staging included.** `deploy/docker/predeploy-check.sh` runs the new image's own gate in a one-off container, with migration approval removed, while the current `api` keeps serving. It never stops, recreates or migrates anything. Put the project's variables, exactly as you will deploy them, in a root-only file outside any repository, and delete the file afterwards:
    ```bash
-   umask 077; vi /root/predeploy.env           # the project's KEY=value lines, with the new WORKFOLIO_BUILD_COMMIT
+   umask 077; vi /root/predeploy.env           # the project's KEY=value lines, with the new commit and its two digests
    curl -fsSLo /root/compose.yaml https://raw.githubusercontent.com/tffdigital/insight-workfolio/<new sha>/compose.yaml
    bash predeploy-check.sh insight-workfolio /root/predeploy.env /root/compose.yaml; echo "exit $?"
    shred -u /root/predeploy.env
    ```
+   - `WORKFOLIO_API_DIGEST` and `WORKFOLIO_DASHBOARD_DIGEST` come from the summary of the publish run. `compose.yaml` names both images by them, so a deploy with this file starts exactly these images or none, also when Docker Manager pulls again. The check refuses a missing or wrong one while staging still runs, also one of another environment or commit. An **old compose URL** names images by tag: with a new image `migrate` refuses it; with that old release's own image nothing does, so change the URL only to an approved commit.
    - Exit 0 (`PRE-CHECK PASSED`): deploy as in the next step.
    - Exit 3: migrations are pending. Follow the "new migrations" steps below.
    - Exit 1 (`DO NOT DEPLOY: …`): fix what it names. Nothing was changed, and staging is still up.
@@ -454,9 +455,9 @@ The exact sequence:
    It pulls the images, so the deploy itself is shorter. It also refuses a wrong project name, a volume marked for another environment, and a dashboard image that was not published for this environment.
 4. **No new migrations.** In Docker Manager, in **one** save (which deploys):
    - the URL of the new commit;
-   - `WORKFOLIO_BUILD_COMMIT` of the new commit, and any other variable change, exactly as pre-checked.
+   - `WORKFOLIO_BUILD_COMMIT`, `WORKFOLIO_API_DIGEST` and `WORKFOLIO_DASHBOARD_DIGEST` of the new commit, and any other variable change, exactly as pre-checked.
 5. **New migrations:**
-   1. Take and verify an encrypted backup (§14). This works whether or not `api` is running.
+   1. Stop `api`, then take and verify an encrypted backup (§14). Downtime starts here. A backup taken while `api` runs is valid, but misses what is written after it, and going back would lose that.
    2. In one save, make the same changes as in step 4, and also set `WORKFOLIO_MIGRATE_COMMIT=<new sha>`. Saving deploys.
    3. Check `migrate`'s log for `APPLIED …`.
    4. **Mandatory follow-up deploy:** pre-check the variable set without `WORKFOLIO_MIGRATE_COMMIT` (exit 0), then remove it and save. `migrate` must print `pending: 0`. The update is not finished before this.
@@ -509,7 +510,7 @@ Prerequisites (runbook `docs/deployment/DOCKER-DEPLOYMENT-RUNBOOK.md`, §6.0 ste
 ```bash
 export WORKFOLIO_ENVIRONMENT=staging WORKFOLIO_DATA_VOLUME=insight-workfolio-data \
   BACKUP_GPG_PASSPHRASE_FILE=/etc/workfolio/docker-backup-staging.pass
-export BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api:sha-<commit of the running api>   # only until insight-workfolio-staging-api exists
+export BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api@<approved digest of the running api>   # only until insight-workfolio-staging-api exists
 ```
 
 | Step | Command | Tag |
@@ -634,17 +635,30 @@ JS
 
 ## 15. Production cutover (future, separate approval)
 
-Not part of this change. It needs separate written approval. Production on Docker is a **separate project** (`insight-workfolio-prod`) using the same `compose.yaml`, with `WORKFOLIO_ENVIRONMENT=production`, `WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data`, ports 4200 and 3200 and subnet `172.31.253.0/24` (template, "Production on Docker"). Its dashboard image is `sha-<commit>-production` (§4). The new volume is empty, so the first approved deploy marks it `production`. The pre-check (§12, step 3) is mandatory before every production deploy, and the backup timer (§14) runs with instance `production`.
+Not part of this change. It needs separate written approval. Production on Docker is a **separate project** (`insight-workfolio-prod`) using the same `compose.yaml`, with `WORKFOLIO_ENVIRONMENT=production`, `WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data`, ports 4200 and 3200 and subnet `172.31.253.0/24` (template, "Production on Docker"). Its dashboard image is `sha-<commit>-production` (§4). A deploy refuses `production` on a volume without a database, with or without approval. Production's data enters a new volume only through `volume-backup.sh import` (step 2 below), which is also the way to recover onto a new volume. The pre-check (§12, step 3) is mandatory before every production deploy, and the backup timer (§14) runs with instance `production`.
 
 Outline only, in a quiet window:
-1. Back up the systemd database (`deploy/scripts/backup-db.sh`), then stop the systemd API. From then on there is one writer.
-2. Bring that backup into the volume and restore it. **Open (P-5):** `volume-backup.sh restore` accepts only its own encrypted format, and this guide has no approved encrypted path from production's backup to the Docker volume. Design and rehearse one in P-5. Do not handle a decrypted production database by hand. Copy the OneDrive token file into `secrets/` and use the same `ONEDRIVE_TOKEN_KEY`.
+1. **Stop first, then back up.** Anything written after the backup would be missing in Docker, and nothing would report it.
+   1. As root, stop and disable both units, so that a reboot cannot start a second writer: `systemctl disable --now workfolio-api workfolio-dashboard`. Downtime starts here.
+   2. Back up with the passphrase setting loaded, as `workfolio`: `set -a; . /etc/workfolio/backup.env; set +a; deploy/scripts/backup-db.sh`. The file must end in `.db.gz.gpg`. One that ends in `.db.gz` is **unencrypted**: import refuses it; load the setting, back up again, and delete the unencrypted file. If only the upload fails, the script exits with an error, but the local file is good once it printed `backup written:`.
+   3. Note the file's sha256, and from the stopped database the last migration and the number of users: as `workfolio`, `sqlite3 /var/lib/workfolio/db/workfolio.db 'SELECT max(id) FROM schema_migrations; SELECT count(*) FROM users;'`. Compare both with what the import prints.
+2. Create the new volume and import the encrypted backup of step 1 [changes state: writes the new volume only]:
+   ```bash
+   f=/var/backups/workfolio/workfolio-<time>.db.gz.gpg; sha256sum "$f"     # note it with the backup of step 1
+   docker volume create insight-workfolio-prod-data
+   WORKFOLIO_ENVIRONMENT=production WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data \
+     BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api@<approved digest> BACKUP_GPG_PASSPHRASE_FILE=<production's passphrase file> \
+     bash volume-backup.sh import "$f" <sha256 noted in step 1>
+   ```
+   It decrypts and checks the copy (integrity, foreign keys, known migrations), writes it, compares the row count of every table, and marks the volume `production` last. It never opens the host's `/var/lib/workfolio`, and only reads the backup file. It refuses a volume that holds any file or that any container uses. `IMPORT FAILED, the volume is empty again`: fix the cause and repeat. If it was killed (power loss), every deploy refuses the volume: use another new one. Afterwards copy the OneDrive token file into `secrets/` and use the same `ONEDRIVE_TOKEN_KEY`.
+
+   **Not yet rehearsed on a server.** P-5 rehearses it first with synthetic data (evidence folder, `upgrade-rehearsal.sh <commit> --import`), then with an explicitly approved copy.
 3. Copy production's policy settings (§7, attendance and monitoring policy), so that overtime is calculated as before.
 4. Set `ONEDRIVE_ROOT_FOLDER=InsightWorkfolio` and `WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true`. Only now, with the systemd API stopped.
 5. Deploy. A database at `0036` shows `0037` and `0039` as pending (§9); one backup taken before covers both. Approve them with `WORKFOLIO_MIGRATE_COMMIT=<sha>`.
-6. Point Caddy at the stack. Keep the systemd units installed but stopped.
+6. Point Caddy at the stack. Keep the systemd units installed, stopped and disabled.
 
-To go back, revert the Caddyfile and start the systemd units. Data written after the cutover stays in the Docker database.
+To go back, stop the Docker api, revert the Caddyfile and run `systemctl enable --now workfolio-api workfolio-dashboard`. Data written after the cutover stays in the Docker database. The import does not change production's own database, so the old release starts on it as it was; no restore is needed.
 
 ## 16. Safe project recreation
 
@@ -682,5 +696,7 @@ Never delete the project and run a prune before redeploying.
 | `Pool overlaps with other one on this address space` | Another Docker network uses `172.31.252.0/24`. Set `DOCKER_NETWORK_SUBNET` / `DOCKER_NETWORK_GATEWAY`. |
 | `env_file … unknown field` / `depends_on condition` not supported | Docker Manager's Compose is older than 2.24. Ask Hostinger, or deploy over SSH with `docker compose -p insight-workfolio -f compose.yaml up -d`, using the same file and variables. |
 | `Conflict. The container name "/insight-workfolio-staging-api" is already in use` | Another project already runs this environment. You are deploying under the wrong project name (§6). Do not remove the other container. |
-| `manifest unknown` for `…-dashboard:sha-<commit>-production` | The production dashboard was not published. Run docker-publish.yml with `environment: production` (§4). |
+| `manifest unknown` for `…-dashboard:sha-<commit>-production@sha256:…` | Images are looked up by digest: `WORKFOLIO_DASHBOARD_DIGEST` is wrong, or the production dashboard was not published. Run docker-publish.yml with `environment: production` (§4). |
+| `REFUSED: this dashboard image is not production's` (or staging's) | `WORKFOLIO_DASHBOARD_DIGEST` is another environment's. Use the one from this environment's publish run. |
+| `REFUSED: WORKFOLIO_API_DIGEST and WORKFOLIO_DASHBOARD_DIGEST must be …` | A digest is missing or malformed, or the compose URL is an older commit's. |
 | Variables seem ignored | Check what Compose received [read-only]: run `docker compose -p $P exec api printenv JWT_SECRET \| wc -c` (it prints a length, never the value), then look at the project directory Docker Manager created on the VPS (Hostinger's API reference names `/docker/<project>/`). |

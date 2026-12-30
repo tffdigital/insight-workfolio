@@ -4,8 +4,8 @@
 # No secrets at build time: every secret comes from the environment at run time (root compose.yaml).
 # Single instance only (API-13): run exactly one API container per database.
 
-# Pinned by multi-arch index digest (node 24.23.0, bookworm-slim, 2026-12-01). Bump deliberately, never implicitly.
-ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+# Pinned by multi-arch index digest (node 24.24.0, bookworm-slim, 2026-12-30). Bump deliberately, never implicitly.
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 # ---- base: pnpm pinned by package.json "packageManager" ------------------------------------------
 FROM ${NODE_IMAGE} AS base
@@ -59,6 +59,8 @@ COPY --from=build /repo/apps/api/package.json apps/api/
 COPY --from=build /repo/apps/api/dist apps/api/dist
 # The compose.yaml deploy gate (service migrate): root-owned, read-only, executable.
 COPY --chmod=0555 apps/api/docker/preflight.sh apps/api/docker/preflight.sh
+# The compose file this image was released with, so the api digest also names it. Nothing in the container reads it.
+COPY --chmod=0444 compose.yaml compose.yaml
 
 # Build identity: the full 40-hex commit, required. Written to a root-owned read-only file (never an ENV, so no
 # runtime variable can change it). GET /api/v1/health reports this file; docker/preflight.sh (compose.yaml migrate) refuses

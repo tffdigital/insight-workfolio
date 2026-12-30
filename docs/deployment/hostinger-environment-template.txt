@@ -19,13 +19,17 @@ How to use
     JWT_SECRET:          node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
     ONEDRIVE_TOKEN_KEY:  openssl rand -base64 32
 - WORKFOLIO_BUILD_COMMIT: the full 40-character commit whose images docker-publish.yml published. The run summary
-  prints it together with the compose URL. Change only this line to deploy another commit.
+  prints it together with the compose URL and the two digests.
+- WORKFOLIO_API_DIGEST and WORKFOLIO_DASHBOARD_DIGEST: the approved images (sha256:...), from the same summary.
+  Required: without them, or with a wrong one, nothing starts. Always change them together with the commit.
 - WORKFOLIO_ENVIRONMENT and WORKFOLIO_DATA_VOLUME have no default. They choose the dashboard image
   (sha-<commit>-<environment>) and the data volume, and the volume's ENVIRONMENT marker must match
   (guide, section 8). Never change them in an existing project.
 
 ------------------------------------------------ 8< ------------------------------------------------
 WORKFOLIO_BUILD_COMMIT=CHANGE_ME
+WORKFOLIO_API_DIGEST=CHANGE_ME
+WORKFOLIO_DASHBOARD_DIGEST=CHANGE_ME
 WORKFOLIO_ENVIRONMENT=staging
 WORKFOLIO_DATA_VOLUME=insight-workfolio-data
 JWT_SECRET=CHANGE_ME

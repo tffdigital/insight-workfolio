@@ -1,2 +1,2 @@
-# Run by Git Bash on the Windows CI runner, whose git checks text files out with CRLF: keep it LF.
-/deploy/scripts/ci-desktop-installer.sh text eol=lf
+# Every text file is checked out with LF, also on Windows: a CRLF preflight.sh in the api image cannot start.
+* text=auto eol=lf

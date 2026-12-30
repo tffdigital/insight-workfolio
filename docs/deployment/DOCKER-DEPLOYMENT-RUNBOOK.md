@@ -27,7 +27,10 @@ Every command is tagged:
 P=insight-workfolio
 V=insight-workfolio-data
 C=<40-hex commit currently deployed>          # staging today: bee6046069e7e26418a7c0f54d4d6ed6b018e463
-IMG=ghcr.io/tffdigital/insight-workfolio-api:sha-$C
+# The image of staging's api container (running or stopped), pinned. By container, not by tag: an image deployed by digest has
+# no local tag. bee6046 gives …@sha256:de043f46623e1ba55dece8148c1fab6ea2c7650f9c0a47bbf2d446e3ba7357fb. No container: type the approved digest.
+A=$(docker ps -aq --filter "volume=$V" --filter label=com.docker.compose.service=api | head -1)
+IMG=$(docker image inspect -f '{{index .RepoDigests 0}}' "$(docker inspect -f '{{.Image}}' "$A")"); echo "$IMG"
 D=/docker/$P                                  # project directory Docker Manager uses (Hostinger API docs; confirm in R-0)
 ```
 
@@ -62,7 +65,7 @@ docker network ls --format '{{.Name}}' | xargs -n1 docker network inspect --form
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'                   # RAM evidence for I-6 (one sample; the week is R-1)
 free -m; nproc; swapon --show; df -h / /var/lib/docker
 ss -ltnp | grep -E ':(3000|3100|3200|4000|4100|4200)\b'
-docker image ls ghcr.io/tffdigital/insight-workfolio-api --format '{{.Tag}} {{.CreatedSince}}'      # rollback candidates on disk
+docker image ls ghcr.io/tffdigital/insight-workfolio-api --digests      # rollback candidates on disk
 systemctl list-timers --all | grep -E 'workfolio|backup'                                           # which timers really exist (unverified so far)
 command -v gpg gzip sha256sum flock jq realpath                                                    # volume-backup.sh and predeploy-check.sh need all six
 ```
@@ -195,8 +198,8 @@ Docker Manager pulls on deploy. Its **Update** action re-pulls the same tags, wh
 Pre-pull over SSH, to shorten the deploy window [STATE: downloads only, nothing restarts]:
 
 ```bash
-docker pull ghcr.io/tffdigital/insight-workfolio-api:sha-<NEW>
-docker pull ghcr.io/tffdigital/insight-workfolio-dashboard:sha-<NEW>-staging     # the dashboard tag always names its environment
+docker pull ghcr.io/tffdigital/insight-workfolio-api@<approved api digest>
+docker pull ghcr.io/tffdigital/insight-workfolio-dashboard@<approved dashboard digest>
 ```
 
 The pre-check (§6.2) pulls both images itself, so this step is optional.
@@ -207,6 +210,10 @@ The pre-check (§6.2) pulls both images itself, so this step is optional.
 2. `docker compose -p $P logs --no-log-prefix migrate` ends with `pending: 0` / `No pending migrations.` or with `APPLIED …` lines.
 3. `WORKFOLIO_MIGRATE_COMMIT` is **not** in the deployed variables. If this deploy applied migrations, the follow-up deploy of §6.3 step 5 is **mandatory**, and verification is complete only after it.
 4. The production health check returns 200.
+5. The running images are the approved ones. Both digests of the publish run must appear; if not, stop the project and find out why:
+   ```bash
+   for s in api dashboard; do docker image inspect -f '{{join .RepoDigests " "}}' "$(docker inspect -f '{{.Image}}' "$(docker ps -q -f "label=com.docker.compose.project=$P" -f "label=com.docker.compose.service=$s")")"; done
+   ```
 
 ## 6. Update (redeploy) procedure
 
@@ -252,6 +259,7 @@ It makes the same consistent copy as `backup` (`VACUUM INTO`, which reads throug
 ```bash
 export WORKFOLIO_ENVIRONMENT=staging WORKFOLIO_DATA_VOLUME=$V WORKFOLIO_BOOTSTRAP_VOLUME=$V \
   BACKUP_GPG_PASSPHRASE_FILE=/etc/workfolio/docker-backup-staging.pass
+unset BACKUP_IMAGE                           # it takes the running api's own image and refuses another name for it
 workfolio-volume-backup bootstrap-backup     # BACKUP OK /var/backups/workfolio-docker/staging/staging-bootstrap-<ts>.db.gz.gpg (…, sha256 …)
                                              # PRE-ADOPTION BASELINE: insight-workfolio-data is unchanged and still unmarked. …
 unset WORKFOLIO_BOOTSTRAP_VOLUME
@@ -276,12 +284,12 @@ If it refuses, stop and paste its `FAILED:` line into the tracker. Do not work a
 
 ```bash
 docker run --rm --network none -v $V:/var/lib/workfolio --entrypoint /app/apps/api/docker/preflight.sh \
-  ghcr.io/tffdigital/insight-workfolio-api:sha-<NEW> adopt-volume staging        # MARKED this volume as staging
+  ghcr.io/tffdigital/insight-workfolio-api@<NEW's approved api digest> adopt-volume staging        # MARKED this volume as staging
 ```
 
 Without the marker, the pre-check and `migrate` refuse the volume. A refused real deploy also removes the running api (F-13). That is why S6 comes before S7.
 
-**S7: the one deployment.** Prepare the complete variable set first: today's variables, plus `WORKFOLIO_ENVIRONMENT=staging` and `WORKFOLIO_DATA_VOLUME=insight-workfolio-data`, `WORKFOLIO_BUILD_COMMIT=<NEW>`, and **without** `WORKFOLIO_MIGRATE_COMMIT` (this also closes tracker A-2). S6 must have passed on exactly this set. Then, in one Docker Manager save:
+**S7: the one deployment.** Prepare the complete variable set first: today's variables, plus `WORKFOLIO_ENVIRONMENT=staging` and `WORKFOLIO_DATA_VOLUME=insight-workfolio-data`, `WORKFOLIO_BUILD_COMMIT=<NEW>` with its `WORKFOLIO_API_DIGEST` and `WORKFOLIO_DASHBOARD_DIGEST`, and **without** `WORKFOLIO_MIGRATE_COMMIT` (this also closes tracker A-2). S6 must have passed on exactly this set. Then, in one Docker Manager save:
 - URL `https://github.com/tffdigital/insight-workfolio/blob/<NEW>/compose.yaml` (form unverified on Hostinger: see guide §6 for the fallback);
 - all variables;
 - Deploy.
@@ -293,7 +301,7 @@ Compose then gives the containers their new names (`insight-workfolio-staging-ap
 1. [RO] `git diff <C> <NEW> -- packages/database/src/migrations.ts | grep -E '^\+ +id: "'` prints nothing.
 2. Publish `<NEW>` (§1) [STATE, approval].
 3. Run the pre-check (§6.2). It is **mandatory for every deploy, staging included**. Exit 0 is required.
-4. Docker Manager, in **one** save: the URL `https://github.com/tffdigital/insight-workfolio/blob/<NEW>/compose.yaml` and `WORKFOLIO_BUILD_COMMIT=<NEW>` (and any other variable change already pre-checked), then **Deploy** [STATE].
+4. Docker Manager, in **one** save: the URL `https://github.com/tffdigital/insight-workfolio/blob/<NEW>/compose.yaml` and `WORKFOLIO_BUILD_COMMIT=<NEW>` with its two digests (and any other variable change already pre-checked), then **Deploy** [STATE].
 5. Verify (§5).
 
 ### 6.2 Pre-check: the new commit against the live volume, without stopping anything
@@ -302,7 +310,7 @@ Compose then gives the containers their new names (`insight-workfolio-staging-ap
 
 A failed `migrate` during a deploy leaves the stack down (F-13). `deploy/docker/predeploy-check.sh` runs the **new** image's gate first, as a separate one-off container, while the current stack keeps serving. CI (`ci-check.sh`) asserts four things:
 - a good configuration passes;
-- a `CHANGE_ME`, a missing variable, a wrong project name or a missing environment image is refused;
+- a `CHANGE_ME`, a missing variable, a wrong project name or a digest no image has is refused;
 - the live api is the same running container afterwards;
 - no secret value appears in its output.
 
@@ -313,13 +321,14 @@ Two limits of the pre-check:
 [STATE: pulls the two images and runs one temporary container. That container reads the DB with SELECTs only and is removed afterwards. It never stops, recreates or migrates anything.]
 
 ```bash
-umask 077; vi /root/predeploy.env      # the project's variables exactly as they will be deployed (new WORKFOLIO_BUILD_COMMIT)
+umask 077; vi /root/predeploy.env      # the project's variables exactly as they will be deployed (new commit and its two digests)
 curl -fsSLo /root/compose.yaml https://raw.githubusercontent.com/tffdigital/insight-workfolio/<NEW>/compose.yaml
 bash predeploy-check.sh $P /root/predeploy.env /root/compose.yaml; echo "exit $?"
 shred -u /root/predeploy.env
 # 0 = deploy will pass; 3 = migrations pending (back up, then approve); 1 = DO NOT DEPLOY, fix what it names
 ```
 
+- `WORKFOLIO_API_DIGEST` and `WORKFOLIO_DASHBOARD_DIGEST` (`sha256:…`) are in the summary of the publish run. `compose.yaml` names the images by them. A missing one stops every deploy, over SSH and in Docker Manager; one that is not in the repository cannot be pulled, and a dashboard of another environment or commit refuses to start. The check finds all of these while the api still runs. It also refuses a compose file that does not name the digests, which is every release before this change (going back to `bee6046`: §8).
 - The script removes the migration approval itself (`WORKFOLIO_MIGRATE_COMMIT=` empty), so it **only checks**, even if the env file still has an approval line.
 - It reads **only** the env file. The caller's exported variables are dropped, so the result does not depend on the shell.
 - The env file holds secrets. It is root-only and outside any repository, and it is shredded afterwards. The script prints variable names, never values.
@@ -327,9 +336,11 @@ shred -u /root/predeploy.env
 
 ### 6.3 With new migrations
 
-1. Back up and verify (§7) [STATE].
-2. Pre-check (§6.2): expect exit 3 with the expected `PENDING` ids.
-3. Docker Manager, in **one** save: the URL, `WORKFOLIO_BUILD_COMMIT=<NEW>` **plus** `WORKFOLIO_MIGRATE_COMMIT=<NEW>`, then Deploy [STATE, approval].
+Do steps 1 to 4 in one sitting that does not cross 02:15 UTC: the host's nightly `docker image prune -af` deletes unused images older than a day, which includes the previous release you would go back to. Check that `docker pull` of the previous image still works before you start.
+
+1. Pre-check (§6.2): expect exit 3 with the expected `PENDING` ids.
+2. Stop the api (`docker compose -p $P stop api`), then back up and verify (§7) [STATE, downtime starts]. A backup taken while the api runs misses what is written after it, and going back would lose that.
+3. Docker Manager, in **one** save: the URL, `WORKFOLIO_BUILD_COMMIT=<NEW>` with its two digests **plus** `WORKFOLIO_MIGRATE_COMMIT=<NEW>`, then Deploy [STATE, approval].
 4. Check the `APPLIED …` lines in migrate's log.
 5. **Mandatory follow-up deployment** [STATE, approval]: remove `WORKFOLIO_MIGRATE_COMMIT` and save. Saving is a redeploy of the same commit (D3). Run the pre-check on the reduced variable set first: it must exit 0. migrate must then print `pending: 0`. The migration is not finished until this deployment has passed. A stale approval line is never left in place, even though it only works for one commit.
 6. Verify (§5).
@@ -364,7 +375,7 @@ Back up by hand before every migration and every restore, also once the timer be
 
 > **Warning: an interrupted restore.** Restore moves the old database aside and then puts the new one in place. If it is killed between the two (SIGKILL, power loss, Docker stopped), the volume keeps its marker but has **no database**.
 > - **Run `restore <file>` again, before any deploy.** It works on a volume without a database.
-> - **Never set `WORKFOLIO_MIGRATE_COMMIT` in this state.** `migrate` would create a new, empty database and staging would start on it. Without the approval, the deploy and the pre-check stop with exit 3. Here exit 3 does **not** mean "approve the migration".
+> - **Never set `WORKFOLIO_MIGRATE_COMMIT` in this state.** `migrate` would create a new, empty database and staging would start on it. The gate also refuses it: with or without the approval, the deploy and the pre-check stop with exit 1, `is marked '…' but has no database`. Images older than this rule stop with exit 3 instead, which here does **not** mean "approve the migration".
 > - The old data is not lost: it is in `backups/pre-restore-<ts>/` in the volume.
 > - To check [RO]: `docker run --rm --network none -v $V:/v:ro --entrypoint ls $IMG -l /v/db` must list `workfolio.db`.
 
@@ -400,9 +411,22 @@ Installing the timer is a host change that needs approval. It runs `backup` for 
 
 | Situation | Steps |
 |---|---|
-| Bad deploy, no migration applied | Pre-check the previous commit (§6.2), then Docker Manager, in one save: the URL and `WORKFOLIO_BUILD_COMMIT` of the previous commit, then Deploy. First confirm the old tag still exists: `docker manifest inspect ghcr.io/tffdigital/insight-workfolio-api:sha-<OLD> >/dev/null && echo ok` [RO]. |
+| Bad deploy, no migration applied | Pre-check the previous commit (§6.2), then Docker Manager, in one save: the URL, `WORKFOLIO_BUILD_COMMIT` **and both digests** of the previous commit, then Deploy. First confirm the old tag still exists: `docker manifest inspect ghcr.io/tffdigital/insight-workfolio-api:sha-<OLD> >/dev/null && echo ok` [RO]. |
+| Back to `bee6046`, the release before the digest rule, no migration applied | The one exception to the rule, with its own owner approval. Its compose file has no digests, so this pre-check refuses it. Use the block below. |
 | Bad deploy after a migration | (1) Restore the encrypted backup taken before the migration (§7, restore steps 1–3). (2) Pre-check, then deploy the previous commit, **without** `WORKFOLIO_MIGRATE_COMMIT`. Do not start the api in between. |
 | Undo a restore | Stop the volume's users (§7, restore step 2), then run the block below, then deploy (pre-check first). |
+
+**Back to `bee6046`** [STATE]. By then the nightly clean-up may have deleted its images, so fetch them by digest and give them back the tags its compose file uses. `old.env` holds the variables saved before S7; `old.yaml` is that commit's `compose.yaml`.
+
+```bash
+O=bee6046069e7e26418a7c0f54d4d6ed6b018e463 r=ghcr.io/tffdigital/insight-workfolio
+for x in api@sha256:de043f46623e1ba55dece8148c1fab6ea2c7650f9c0a47bbf2d446e3ba7357fb dashboard@sha256:c3ba8c32b6b8430c42e788e467cb457e4fb8f22f49225e47b7dd0cd93177b073; do
+  docker pull "$r-$x" && docker tag "$r-$x" "$r-${x%@*}:sha-$O" || echo "STOP: $x"
+done
+docker compose -p $P --env-file /root/old.env -f /root/old.yaml up -d --no-build --pull never      # only if no STOP was printed
+```
+
+Not rehearsed on a server. The api container then has its old name, so the backup timer does not find its image: until the next deploy, set `BACKUP_IMAGE` in the timer's settings to the api digest above.
 
 **Undo a restore: the move** [STATE]. Only with every user of the volume stopped. It first moves the current database **and** its `-wal` and `-shm` files away together, then moves the old three back. A `-wal` left behind from the other database can damage the one moved in. This block is **not CI-tested** on a volume; rehearse it on a scratch volume first.
 
@@ -429,7 +453,9 @@ Guide §13 and §17 cover the error strings. Additions:
 | API OOM-killed, or production slow during staging work | Memory pressure on the shared 8 GiB host (F-14) | `docker stats --no-stream`, `dmesg -T \| grep -i oom` [RO]. Stop staging (`docker compose -p $P stop`) [STATE] before touching production. |
 | `BACKUP_KEEP_DAILY_DAYS, _WEEKLY_WEEKS and _MONTHLY_MONTHS must be whole numbers …` | A retention setting such as `30d` | Correct the settings file (§7a). Nothing was backed up or deleted: run `backup` again. |
 | `RESTORE FAILED, database not touched: the copy did not arrive complete` | The helper container or the Docker client was cut off | The old database is still in place. Run `restore` again. |
-| Pre-check or deploy exits 3 right after a restore, with every migration pending | The restore was interrupted and the volume has no database | §7 warning. Restore again. Do not approve a migration. |
+| Pre-check or deploy refuses with `is marked '…' but has no database` (older images: exit 3 with every migration pending) | The restore was interrupted and the volume has no database | §7 warning. Restore again. Do not approve a migration. |
+| Refuses with `files are left in db/ or backups/` | The volume has no marker and no database, but is not new | Wrong volume, or a lost database. Find out what the files are. For a new environment use a new volume. |
+| Refuses with `holds a database without any applied migration` (production) | The database file has no tables | Restore a backup. Do not approve a migration. |
 | `/ready` 503, `storage: down` | OneDrive not connected, or the token was revoked | Expected until OAuth. After that, reconnect in Settings. |
 | Browser CORS or 401 on refresh | The dashboard image was built for another origin, or `CORS_ORIGINS` is wrong | Check the workflow summary's baked origin. `CORS_ORIGINS` must equal the app origin exactly. |
 

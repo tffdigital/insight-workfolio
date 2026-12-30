@@ -57,14 +57,20 @@ jobs_ok() {
 
 # A run is also "failure" when only a desktop job failed or got no runner: the job check below decides, never this line.
 ci=$(passed_run ci.yml CI '"success", "failure"')
-# Names as in ci.yml; a rename there refuses here.
-jobs_ok "$ci" '[.jobs[] | select((.name | IN(
+# The jobs that do not count. Names as in ci.yml; a rename there refuses here.
+desktop='
     "macOS desktop (cargo test + clippy, unsigned universal DMG)",
     "Windows desktop (cargo test + clippy, unsigned NSIS installer)",
-    "Installers (Windows + macOS present and verified)") | not) and (.name != "Browser suites (manual)" or .conclusion != "skipped"))]
+    "Installers (Windows + macOS present and verified)"'
+jobs_ok "$ci" '[.jobs[] | select((.name | IN('"$desktop"') | not) and (.name != "Browser suites (manual)" or .conclusion != "skipped"))]
   | all(.[]; .conclusion == "success") and [env.DOCKER_STACK_JOB,
     "Lint, typecheck, tests, dashboard smoke"] - map(.name) == []' \
   "CI run $ci for $SHA: job '$DOCKER_STACK_JOB' or the lint and test job is missing, or a job did not pass (desktop jobs do not count)"
+# Name the desktop jobs that did not pass, so that whoever approves sees that the run is not all green. Any other job
+# here changed since the check above (re-run in between): refuse.
+red=$(gh api "$api/runs/$ci/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "success" and (.name | startswith("Browser suites") | not))
+  | if .name | IN('"$desktop"') then "\(.name): \(.conclusion)" else error("a server job changed") end] | join("; ")') \
+  || die "could not read the jobs of run $ci again, or a server job of it was re-run meanwhile"
 security=$(passed_run security.yml Security '"success"')
 jobs_ok "$security" '(.jobs | length > 0) and all(.jobs[]; .conclusion == "success" and (.started_at | fromdateiso8601) > now - 86400)' \
   "Security run $security for $SHA: a job did not pass or is older than 24 hours; re-run all its jobs"
@@ -78,4 +84,4 @@ if [ "${1:-}" = approved ]; then
     || die "could not read who approved this run"
   [ "$ok" = true ] || die "whoever starts or re-runs a publish cannot approve it; the approval must come from somebody else, a person and not an app"
 fi
-echo "CI run $ci and Security run $security passed for $SHA"
+echo "the server jobs of CI run $ci and Security run $security passed for $SHA${red:+; NOT PASSED, not needed for server images: $red}"

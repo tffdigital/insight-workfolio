@@ -420,12 +420,10 @@ workflow change. What the repository does about it:
 
 - One macOS job per commit instead of two (above): with two jobs at least one got no runner on 55 % of
   commits, against 35 % for one job.
-- `.github/workflows/ci-rerun-unacquired.yml` re-runs the failed jobs of a CI run when every job that did
-  not pass was never started (or is the installers gate that waited for it), up to three attempts per run.
-  A job that ran and failed is never re-run. Whether GitHub starts this workflow again after a re-run that a
-  workflow asked for is not known before the merge; if it does not, there is one automatic re-run, not two. It works only from the default branch, so it starts once merged.
-- A run that is still red after three attempts needs a person: use "Re-run failed jobs" later, ideally
-  between 03:00 and 09:00 UTC, when almost every job gets a runner.
+- A red macOS, Windows or installer job stays visible on the commit but does not stop a Linux server image from
+  being published (`deploy/docker/publish-gate.sh`). Desktop releases still need their own platform jobs.
+- Nothing re-runs by itself. Use "Re-run failed jobs", ideally between 03:00 and 09:00 UTC, when almost every
+  job gets a runner.
 
 Removing the dependency on GitHub's macOS pool needs an account or infrastructure decision (a paid managed
 macOS runner or an own Mac used for pushes to this repository only). Evidence, options and prices:

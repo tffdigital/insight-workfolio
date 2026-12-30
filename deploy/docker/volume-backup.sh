@@ -9,6 +9,8 @@
 #   volume-backup.sh verify <file>     read-only: decrypt, compare the checksum, integrity + foreign-key check
 #   volume-backup.sh restore <file>    verify, then replace the volume's database; refuses while any container uses
 #                                      the volume. The old database is kept in the volume's backups/pre-restore-<time>/
+#   volume-backup.sh import <file> <sha256>  by hand: an encrypted backup into a NEW, empty volume, which it then marks:
+#                                      production's cutover, or disaster recovery. See import_() below.
 #   volume-backup.sh prune-plan        stdin: backup file names → stdout: those retention would delete (no change)
 #   volume-backup.sh bootstrap-backup  ONCE, by hand, staging only: the encrypted baseline of the staging volume BEFORE
 #                                      its adoption (OD-7, runbook §6.0 S3), the only mode that reads a volume without
@@ -20,7 +22,8 @@
 #   BACKUP_GPG_PASSPHRASE_FILE   required for backup/verify/restore; root-only, OUTSIDE the volume. Every backup is
 #                                encrypted: there is no unencrypted mode.
 #   BACKUP_DIR                   default /var/backups/workfolio-docker/<environment> (never production's folder)
-#   BACKUP_IMAGE                 default: the image of container insight-workfolio-<environment>-api
+#   BACKUP_IMAGE                 default: the image of container insight-workfolio-<environment>-api. For staging and
+#                                production it must end in @sha256:<approved digest>.
 #   BACKUP_KEEP_DAILY_DAYS=30 BACKUP_KEEP_WEEKLY_WEEKS=12 BACKUP_KEEP_MONTHLY_MONTHS=6
 #   WORKFOLIO_BOOTSTRAP_VOLUME   bootstrap-backup only: the explicit opt-in, the volume's name typed again
 #   BACKUP_UPLOAD_CMD            empty = no off-server copy. Off-server storage is an owner decision (OD-5): leave it
@@ -72,12 +75,17 @@ setup() {
   need docker; need gpg; need gzip; need sha256sum; need flock
   VOL=${WORKFOLIO_DATA_VOLUME:-}
   [ -n "$VOL" ] || die "set WORKFOLIO_DATA_VOLUME"
-  case $DIR in /var/backups/workfolio | /var/backups/workfolio/) die "BACKUP_DIR is the systemd production backup folder" ;; esac
+  case $(cd "$DIR" 2> /dev/null && pwd -P || echo "$DIR") in /var/backups/workfolio | /var/backups/workfolio/) die "BACKUP_DIR is the systemd production backup folder" ;; esac
   PASS=${BACKUP_GPG_PASSPHRASE_FILE:-}
   [ -n "$PASS" ] && [ -r "$PASS" ] && [ -s "$PASS" ] || die "BACKUP_GPG_PASSPHRASE_FILE must name a readable, non-empty file"
   docker volume inspect "$VOL" > /dev/null 2>&1 || die "volume $VOL does not exist (nothing is created)"
   IMG=${BACKUP_IMAGE:-$(docker inspect -f '{{.Config.Image}}' "insight-workfolio-$ENV-api" 2>/dev/null || true)}
-  [[ $IMG =~ ^ghcr\.io/tffdigital/insight-workfolio-api[:@] ]] || die "no api image: set BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api:sha-<commit> (container insight-workfolio-$ENV-api not found)"
+  [[ $IMG =~ ^ghcr\.io/tffdigital/insight-workfolio-api[:@] ]] || die "no api image: set BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api@<approved digest> (container insight-workfolio-$ENV-api not found)"
+  # This image reads the data and may write the volume: approved bytes only, like compose.yaml's. bootstrap() checks the
+  # running api's image itself. The variable is for tests (ci-check.sh), whose images are built and have no digest.
+  case $ENV in staging | production)
+    [[ $IMG =~ @sha256:[0-9a-f]{64}$ ]] || [ "${1:-}" = bootstrap ] || [ "${BACKUP_IMAGE_BUILT_HERE:-}" = true ] || die "$IMG is not pinned: set BACKUP_IMAGE=ghcr.io/tffdigital/insight-workfolio-api@<approved digest>" ;;
+  esac
   mkdir -p "$DIR"; chmod 700 "$DIR"
   exec 9> "$DIR/.lock"; flock -n 9 || die "another backup or restore of $ENV is running"
   # A run killed without its EXIT trap (SIGKILL, power loss) leaves a plaintext copy in .work-*: removed here, under the lock.
@@ -258,7 +266,7 @@ bootstrap() {
   cname=${cname#/}
   [ "$svc" = api ] || die "the container using $VOL ($cname) is not a Compose api service"
   [[ $(low <<< "$cname") != *prod* ]] || die "the container using $VOL ($cname) is named like production's"
-  [[ $cimg =~ ^ghcr\.io/tffdigital/insight-workfolio-api:sha-([0-9a-f]{40})$ ]] || die "$cname runs $cimg, not ghcr.io/tffdigital/insight-workfolio-api:sha-<40-hex commit>"
+  [[ $cimg =~ ^ghcr\.io/tffdigital/insight-workfolio-api:sha-([0-9a-f]{40})(@sha256:[0-9a-f]{64})?$ ]] || die "$cname runs $cimg, not ghcr.io/tffdigital/insight-workfolio-api:sha-<40-hex commit>"
   c=${BASH_REMATCH[1]}
   [ -z "${BACKUP_IMAGE:-}" ] || [ "$BACKUP_IMAGE" = "$cimg" ] || die "BACKUP_IMAGE must be the running api's image $cimg"
   # One line per mount, '|'-separated: a bind mount has no name, and an empty field must not shift the ones after it.
@@ -284,7 +292,7 @@ bootstrap() {
   [ "$(ev WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE)" != true ] || die "$cname is allowed production's OneDrive folder"
   [ "$(ev ONEDRIVE_ROOT_FOLDER | low)" != insightworkfolio ] || die "$cname uses production's OneDrive folder"
   [ "$(ev SCREENSHOT_STORAGE)" != graph ] || [ "$(ev GRAPH_FOLDER | low)" != workfolioscreenshots ] || die "$cname uses production's Graph folder"
-  BACKUP_IMAGE=$cimg; setup
+  BACKUP_IMAGE=$cimg; setup bootstrap
   [ "$(box -- 'cat /app/apps/api/BUILD_COMMIT' 2>/dev/null)" = "$c" ] || die "the image $cimg was not built from commit $c (build identity)"
   ! compgen -G "$DIR/$ENV-bootstrap-*.db.gz.gpg" > /dev/null || die "a baseline already exists: $(cd "$DIR" && echo "$ENV"-bootstrap-*.db.gz.gpg). It is taken once."
   local ts; ts=$(date -u +%Y%m%dT%H%M%SZ)
@@ -293,11 +301,69 @@ bootstrap() {
   log "PRE-ADOPTION BASELINE: $VOL is unchanged and still unmarked. Next: verify, record the sha256, then adopt (runbook §6.0 S5)."
 }
 
+# import: the data of an encrypted backup into a new volume (guide §15). It takes
+#   - production's own backup, workfolio-<time>.db.gz.gpg (deploy/scripts/backup-db.sh), into production only;
+#   - or a backup this script made for the same environment.
+# <sha256> is that of the encrypted file, noted where the backup was made. The passphrase is the one it was made with.
+# It refuses a volume that holds any file, that any container (running or not) uses, or that is not a plain local volume.
+# The volume gets its marker last; on any failure before that, everything written is removed again. Killed outright
+# (power loss) it leaves files in the volume, and then every deploy and a second import refuse it: use another new volume.
+# The host's /var/lib/workfolio is never opened; the file is only read.
+COUNT_JS='import { createDatabase, enableWal, migrationStatus } from "@workfolio/database";
+const db = createDatabase({ url: `file:${process.env.DB}` }), rows = async (q) => (await db.execute(q)).rows;
+if (process.env.WAL) await enableWal(db);
+const s = await migrationStatus(db);
+if (s.unknown.length || s.edited.length) { console.error(`NOT USABLE with this image: unknown or edited migrations ${[...s.unknown, ...s.edited].join(" ")}`); process.exit(1); }
+for (const { name } of await rows("SELECT name FROM sqlite_master WHERE type = \u0027table\u0027 AND name NOT LIKE \u0027sqlite_%\u0027 ORDER BY name"))
+  console.log(`${name}=${(await rows(`SELECT count(*) FROM "${name}"`))[0][0]}`);
+db.close();'
+IMPORT_SH='v=/var/lib/workfolio; d=$v/db/workfolio.db; t=$d.importing
+  no() { echo "IMPORT FAILED, the volume is empty again: $*" >&2; exit 1; }
+  left=$(find "$v" -mindepth 1 ! -type d -print -quit) || { echo "the volume cannot be read" >&2; exit 1; }
+  [ -z "$left" ] || { echo "the volume is not new: it holds $left" >&2; exit 1; }
+  umask 077; done=
+  trap "[ -n \"\$done\" ] || rm -f $d $d-* $t $v/ENVIRONMENT" EXIT; trap "exit 1" INT TERM HUP
+  mkdir -p "$v/db" && cat > "$t" || no "cannot write"
+  [ "$(sha256sum < "$t" | cut -d" " -f1)" = "$SUM" ] || no "the copy did not arrive complete"
+  sync "$t" && mv "$t" "$d" || no "cannot rename"
+  got=$(DB=$d WAL=1 node --input-type=module -e "$COUNT_JS") || no "cannot count the rows"
+  [ "$got" = "$COUNTS" ] || no "row counts differ from the backup"
+  (set -C; printf "%s\n" "$WANT" > "$v/ENVIRONMENT") && chmod 0444 "$v/ENVIRONMENT" || no "cannot write the marker"
+  done=1'
+import_() {
+  local file=${1:-} want=${2:-} name time='[0-9]{8}T[0-9]{6}Z\.db\.gz\.gpg$' users at sum counts
+  [[ $# = 2 && $want =~ ^[0-9a-f]{64}$ ]] || die "usage: volume-backup.sh import <file> <sha256 of the encrypted file>"
+  name=${file##*/}
+  if [[ $name =~ ^workfolio-$time ]]; then
+    [ "$ENV" = production ] || die "$name is a production backup: only into WORKFOLIO_ENVIRONMENT=production, not $ENV"
+  else
+    [[ $name =~ ^$ENV-(bootstrap-)?$time ]] || die "$name is not an encrypted backup of $ENV (workfolio-<time>.db.gz.gpg or $ENV-<time>.db.gz.gpg)"
+  fi
+  [ -f "$file" ] || die "$file does not exist"
+  need realpath; setup
+  users=$(docker ps -aq --filter "volume=$VOL") || die "cannot list the containers"
+  [ -z "$users" ] || die "containers use $VOL (running or stopped): it is not a new volume"
+  at=$(docker volume inspect -f '{{.Mountpoint}}' "$VOL") || die "cannot read volume $VOL"
+  plain_volume "$VOL" "$at"
+  cp "$file" "$work/in.gpg" # what is checked is what is read
+  [ "$(sha256sum < "$work/in.gpg" | cut -d' ' -f1)" = "$want" ] || die "$name is not the approved sha256 $want"
+  gpg_ --decrypt "$work/in.gpg" 2> "$work/log" | gunzip > "$work/plain.db" || die "cannot decrypt $name: $(cat "$work/log")"
+  sum=$(sha256sum < "$work/plain.db" | cut -d' ' -f1)
+  box -e CHECK_JS="$CHECK_JS" -- 'cat > /tmp/b.db && node --input-type=module -e "$CHECK_JS"' < "$work/plain.db" > "$work/check" 2>&1 || die "$(cat "$work/check")"
+  counts=$(box -e COUNT_JS="$COUNT_JS" -e DB=/tmp/b.db -- 'cat > /tmp/b.db && node --input-type=module -e "$COUNT_JS"' < "$work/plain.db" 2> "$work/log") || die "$(cat "$work/log")"
+  log "$name: $(cat "$work/check"), sha256 $want"
+  box -v "$VOL:/var/lib/workfolio" -e WANT="$ENV" -e SUM="$sum" -e COUNTS="$counts" -e COUNT_JS="$COUNT_JS" -- "$IMPORT_SH" < "$work/plain.db" || die "import of $name into $VOL"
+  log "IMPORTED into $VOL, marked $ENV. Rows per table, the same in the backup and in the volume:"
+  while IFS= read -r at; do log "  $at"; done <<< "$counts"
+  log "Next: predeploy-check.sh (guide §15). Do not start the api by hand."
+}
+
 case ${1:-} in
+  import) shift; import_ "$@" ;;
   backup) backup ;;
   verify) verify "${2:-}" ;;
   restore) restore "${2:-}" ;;
   prune-plan) keep_ok; prune_plan ;;
   bootstrap-backup) bootstrap ;;
-  *) echo "usage: volume-backup.sh backup | verify <file> | restore <file> | prune-plan | bootstrap-backup" >&2; exit 2 ;;
+  *) echo "usage: volume-backup.sh backup | verify <file> | restore <file> | import <file> <sha256> | prune-plan | bootstrap-backup" >&2; exit 2 ;;
 esac

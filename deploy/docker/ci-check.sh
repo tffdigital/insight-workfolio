@@ -18,6 +18,8 @@ set -euo pipefail
 [ "${CI:-}" = true ] || { echo "ci-check.sh runs on CI only" >&2; exit 1; }
 cd "$(dirname "$(readlink -f "$0")")/../.."
 [ ! -e .env ] || { echo ".env exists; refusing to overwrite it" >&2; exit 1; }
+# Compose prefers exported variables to .env: a real volume's name in the caller's shell must never reach `down -v`.
+for v in $(grep -ohE '\$\{[A-Z_]+|^  [A-Z_]+:$' compose.yaml | tr -dc 'A-Z_\n') NEXT_PUBLIC_API_URL COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_PROFILES; do unset "$v"; done
 # Every run starts from an empty throwaway volume (a leftover would hide the first-deploy checks).
 ! docker volume inspect insight-workfolio-ci-check > /dev/null 2>&1 || { echo "leftover volume insight-workfolio-ci-check from an earlier run: docker volume rm it" >&2; exit 1; }
 
@@ -43,17 +45,17 @@ cleanup() {
   dc down -v --remove-orphans > /dev/null 2>&1 || true
   [ -z "$registry" ] || docker rm -f "$registry" > /dev/null 2>&1 || true
   docker image rm "ghcr.io/tffdigital/insight-workfolio-api:sha-$other" "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other" \
-    "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other-ci" "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" "127.0.0.1:15000/tffdigital/insight-workfolio-api:9.9.9" > /dev/null 2>&1 || true
+    "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$other-ci" "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-staging" "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" "127.0.0.1:15000/tffdigital/insight-workfolio-api:9.9.9" > /dev/null 2>&1 || true
   docker compose -p workfolio-ci-local down > /dev/null 2>&1 || true
   # Never down -v here: the second project names the same volume as the main one.
   docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /dev/null 2>&1 || true
   WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external docker compose -p workfolio-ci-external -f compose.yaml down > /dev/null 2>&1 || true
-  docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second insight-workfolio-ci-bs-writer insight-workfolio-ci-stopped > /dev/null 2>&1 || true
+  docker rm -f insight-workfolio-ci-bs-api-1 insight-workfolio-ci-bs-second insight-workfolio-ci-bs-writer insight-workfolio-ci-stopped insight-workfolio-ci-import-user > /dev/null 2>&1 || true
   docker image rm "${IMG_API%:*}:sha-$mis" > /dev/null 2>&1 || true
   docker volume rm insight-workfolio-ci-local insight-workfolio-ci-external insight-workfolio-ci-bootstrap insight-workfolio-ci-labelled insight-workfolio-ci-bs-nodb \
-    insight-workfolio-ci-bs-bind insight-workfolio-ci-bs-hostpath insight-workfolio-ci-bs-tmpfs insight-workfolio-ci-other > /dev/null 2>&1 || true
+    insight-workfolio-ci-bs-bind insight-workfolio-ci-bs-hostpath insight-workfolio-ci-bs-tmpfs insight-workfolio-ci-other insight-workfolio-ci-import > /dev/null 2>&1 || true
   rmhost
-  rm -f .env .env.ci
+  rm -f .env .env.ci "${nopin:-}" "${pin:-}"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -74,6 +76,11 @@ bash deploy/docker/check-compose.sh compose.yaml
 
 # Placeholders, generated per run. Nothing here is a credential of anything. Kept to check that logs never show them.
 jwt=$(openssl rand -hex 32) tokenkey=$(openssl rand -base64 32)
+# The images are built here and have no registry digest: compose.build.yaml names them without one. nopin is compose.yaml
+# itself, only without the digests, for the checks that need the file on its own. No image has nodigest.
+nodigest=sha256:$(printf '0%.0s' {1..64}) nopin=$(mktemp)
+sed -E 's/@\$\{WORKFOLIO_(API|DASHBOARD)_DIGEST:[^}]*\}//' compose.yaml > "$nopin"
+eq "the digest-free copy differs in the three image lines only" "$(diff compose.yaml "$nopin" | grep -c '^<')$(grep -c '@' "$nopin" || true)" "3$(grep -v 'image:' compose.yaml | grep -c '@' || true)"
 cat > .env <<ENV
 NEXT_PUBLIC_API_URL=$API_ORIGIN
 API_HOST_PORT=14100
@@ -81,6 +88,8 @@ DASHBOARD_HOST_PORT=13100
 DOCKER_NETWORK_SUBNET=172.31.249.0/24
 DOCKER_NETWORK_GATEWAY=172.31.249.1
 WORKFOLIO_BUILD_COMMIT=$commit
+WORKFOLIO_API_DIGEST=$nodigest
+WORKFOLIO_DASHBOARD_DIGEST=$nodigest
 WORKFOLIO_ENVIRONMENT=ci
 WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-check
 JWT_SECRET=$jwt
@@ -119,8 +128,11 @@ ok "api build refuses an empty, branch, tag, short, long, non-hex, upper-case or
 docker build -q -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL="$API_ORIGIN" --build-arg WORKFOLIO_BUILD_COMMIT=main . > /dev/null 2>&1 \
   && bad "dashboard image built with WORKFOLIO_BUILD_COMMIT=main" || ok "dashboard build refuses WORKFOLIO_BUILD_COMMIT=main"
 echo "-- the dashboard image, offline: build identity and the API origin baked into the browser bundle"
-bash deploy/docker/check-dashboard-image.sh "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-ci" "$API_ORIGIN" "$commit" && ok "dashboard image" || bad "dashboard image"
+bash deploy/docker/check-dashboard-image.sh "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-ci" "$API_ORIGIN" "$commit" ci && ok "dashboard image" || bad "dashboard image"
 eq "api image BUILD_COMMIT (root-owned, read-only)" "$(docker run --rm --network none --entrypoint /bin/sh "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" -c 'stat -c %a:%U /app/apps/api/BUILD_COMMIT; cat /app/apps/api/BUILD_COMMIT' | tr '\n' ' ')" "444:root $commit "
+
+eq "the api image carries this commit's compose.yaml" "$(docker run --rm --network none --entrypoint sha256sum "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" /app/compose.yaml | cut -d' ' -f1)" "$(openssl dgst -sha256 -r compose.yaml | cut -d' ' -f1)"
+docker run --rm --network none --entrypoint ffmpeg "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" -hide_banner -encoders 2> /dev/null | grep -c libx264 > /dev/null && ok "the api image's FFmpeg has libx264 (timelapses)" || bad "FFmpeg without libx264"
 
 echo "== 3. migrate gates, on an empty volume"
 # Exit 3 = preflight passed, the schema check refused (pending migrations): the api would not start.
@@ -145,8 +157,8 @@ ok "CHANGE_ME is caught anywhere in a value, with spaces, in lower case and on a
 for name in InsightWorkfolio insightworkfolio; do
   gate -e ONEDRIVE_ROOT_FOLDER="$name"; [ "$rc" = 1 ] && grep -q '^REFUSED: ONEDRIVE_ROOT_FOLDER' <<< "$out" && ok "production OneDrive folder '$name' is refused" || bad "rc=$rc $out"
 done
-gate -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio -e WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true -e WORKFOLIO_ENVIRONMENT=production; [ "$rc" = 3 ] && grep -q '^preflight:' <<< "$out" \
-  && ok "allowed only with the explicit cutover switch, in production" || bad "cutover switch: rc=$rc $out"
+gate -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio -e WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true -e WORKFOLIO_ENVIRONMENT=production; [ "$rc" = 1 ] && grep -q '^REFUSED: volume insight-workfolio-ci-check has no database. A deploy never creates production' <<< "$out" \
+  && ok "the cutover switch in production passes the folder check, and stops at the volume without a database" || bad "cutover switch: rc=$rc $out"
 gate -e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio -e WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true; [ "$rc" = 1 ] && grep -q '^REFUSED: WORKFOLIO_ALLOW_PRODUCTION_ONEDRIVE=true is only for WORKFOLIO_ENVIRONMENT=production' <<< "$out" \
   && ok "the cutover switch is refused outside production" || bad "cutover switch outside production: rc=$rc $out"
 for e in "" Staging "staging prod" "../x"; do
@@ -206,6 +218,15 @@ done
 ok "a CORS origin with a trailing slash, a path or a wildcard is refused (it would match no browser)"
 gate -e JWT_SECRET=local-development-only-not-a-secret-0000000000; [ "$rc" = 1 ] && grep -q 'Invalid environment configuration: JWT_SECRET' <<< "$out" && ! grep -q 'not-a-secret' <<< "$out" \
   && ok "a JWT_SECRET published in this repository is refused, and not printed" || bad "weak JWT_SECRET: rc=$rc $out"
+gate -e WORKFOLIO_ENVIRONMENT=production -e WORKFOLIO_MIGRATE_COMMIT="$commit"; [ "$rc" = 1 ] && grep -q "A deploy never creates production's" <<< "$out" && ! grep -q APPLIED <<< "$out" \
+  && ok "production never starts on a new database, even with migration approval" || bad "production on an empty volume: rc=$rc $out"
+gate -e WORKFOLIO_MIGRATE_COMMIT="$commit" -e ONEDRIVE_CLIENT_SECRET=; [ "$rc" = 1 ] && grep -q '^Migration failed: Invalid environment configuration' <<< "$out" && ! grep -q 'new volume' <<< "$out" \
+  && ok "an approved first deploy with a bad setting is refused before the volume is marked" || bad "approved, bad setting: rc=$rc $out"
+vci() { docker run --rm --network none -v insight-workfolio-ci-check:/v --entrypoint /bin/sh "$IMG_API" -c "$1"; }
+vci 'mkdir -p /v/db && : > /v/db/workfolio.db-wal'
+gate -e WORKFOLIO_MIGRATE_COMMIT="$commit"; [ "$rc" = 1 ] && grep -q 'files are left in db/ or backups/' <<< "$out" && ! grep -q APPLIED <<< "$out" \
+  && ok "an unmarked volume with only a write-ahead log is not taken for a new one" || bad "leftover -wal: rc=$rc $out"
+vci 'rm -f /v/db/workfolio.db-wal'
 eq "none of these refusals wrote a file to the volume (no database, no marker)" "$(docker run --rm --network none -v insight-workfolio-ci-check:/v --entrypoint /bin/sh "$IMG_API" -c 'find /v -type f | wc -l')" 0
 
 echo "-- build identity, checked before any database access"
@@ -223,6 +244,12 @@ grep -q "^REFUSED: the api image was built from '$commit', not WORKFOLIO_BUILD_C
 if out=$(WORKFOLIO_BUILD_COMMIT=$other timeout 60 docker compose "${dcargs[@]}" run --rm --no-deps -T dashboard 2>&1); then bad "dashboard served another commit's image"; fi
 grep -q "^REFUSED: the dashboard image was built from '$commit'" <<< "$out" && ok "dashboard refuses a tag that holds another commit's image" || bad "$out"
 
+docker tag "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-ci" "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-staging"
+if out=$(WORKFOLIO_ENVIRONMENT=staging timeout 60 docker compose "${dcargs[@]}" run --rm --no-deps -T dashboard 2>&1); then bad "dashboard served another environment's image"; fi
+grep -q "^REFUSED: this dashboard image is not staging's" <<< "$out" && ok "dashboard refuses another environment's image" || bad "$out"
+docker image rm "ghcr.io/tffdigital/insight-workfolio-dashboard:sha-$commit-staging" > /dev/null
+gate -e WORKFOLIO_API_DIGEST=; [ "$rc" = 1 ] && grep -q '^REFUSED: WORKFOLIO_API_DIGEST and' <<< "$out" && ok "migrate refuses a compose file that does not pass the digests" || bad "no digest: rc=$rc $out"
+
 echo "== 2b. write-once tags: deploy/docker/tag-absent.sh and version-tag.sh against a throwaway local registry"
 registry=$(docker run -d -p 127.0.0.1:15000:5000 registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2)
 for _ in $(seq 1 30); do curl -fs http://127.0.0.1:15000/v2/ > /dev/null && break; sleep 1; done
@@ -231,6 +258,18 @@ docker tag "ghcr.io/tffdigital/insight-workfolio-api:sha-$commit" "127.0.0.1:150
 docker push -q "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" > /dev/null
 rc=0; out=$(bash deploy/docker/tag-absent.sh http://127.0.0.1:15000 tffdigital/insight-workfolio-api "sha-$commit" 2>&1) || rc=$?
 [ "$rc" = 1 ] && grep -q 'ALREADY EXISTS (sha256:' <<< "$out" && ok "re-publishing an existing sha tag is refused" || bad "existing tag: rc=$rc $out"
+# compose.yaml's own image form, <repository>:<tag>@<digest>, really pulled: the tag alone must not be enough.
+pin=$(mktemp); sed 's#ghcr.io/#127.0.0.1:15000/#' compose.yaml > "$pin"
+real=$(curl -fsI -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+  "http://127.0.0.1:15000/v2/tffdigital/insight-workfolio-api/manifests/sha-$commit" | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')
+docker image rm "127.0.0.1:15000/tffdigital/insight-workfolio-api:sha-$commit" > /dev/null # so that it must come from the registry
+docker volume create insight-workfolio-ci-external > /dev/null
+pinned() { rc=0; out=$(WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external WORKFOLIO_API_DIGEST=$1 DOCKER_NETWORK_SUBNET=172.31.247.0/24 DOCKER_NETWORK_GATEWAY=172.31.247.1 \
+  docker compose -p workfolio-ci-external --project-directory . -f "$pin" run --rm --no-deps -T --entrypoint cat migrate /app/apps/api/BUILD_COMMIT 2>&1) || rc=$?; }
+pinned "$nodigest"; [ "$rc" != 0 ] && ! grep -qx "$commit" <<< "$out" && ok "a wrong digest starts nothing, although the tag exists in the registry" || bad "wrong digest: rc=$rc $out"
+pinned "$real"; [ "$rc" = 0 ] && grep -qx "$commit" <<< "$out" && ok "the approved digest starts exactly this image" || bad "right digest '$real': rc=$rc $out"
+DOCKER_NETWORK_SUBNET=172.31.247.0/24 DOCKER_NETWORK_GATEWAY=172.31.247.1 WORKFOLIO_DATA_VOLUME=insight-workfolio-ci-external docker compose -p workfolio-ci-external --project-directory . -f "$pin" down > /dev/null 2>&1
+docker volume rm insight-workfolio-ci-external > /dev/null; rm -f "$pin"
 rc=0; bash deploy/docker/tag-absent.sh http://127.0.0.1:15999 tffdigital/insight-workfolio-api "sha-$commit" > /dev/null 2>&1 || rc=$?
 eq "an unreachable registry fails closed" "$rc" 2
 # A version names one commit (deploy/docker/version-tag.sh): one push writes both tags, so a real registry gives them one digest.
@@ -397,7 +436,8 @@ docker compose -p workfolio-ci-second "${dcargs[@]:2}" down --remove-orphans > /
 eq "the first project's api is the same container" "$(dc ps -q api)" "$before"
 
 echo "-- the SSH pre-check (deploy/docker/predeploy-check.sh) against the live stack"
-pre() { rc=0; out=$(bash deploy/docker/predeploy-check.sh "$@" 2>&1) || rc=$?; }
+# pre <project> <env file> [compose file]
+pre() { rc=0; out=$(bash deploy/docker/predeploy-check.sh "$1" "$2" "${3:-$nopin}" 2>&1) || rc=$?; }
 penv=$(mktemp); cp .env "$penv"
 pre workfolio-ci-check "$penv"; [ "$rc" = 0 ] && grep -q '^PRE-CHECK PASSED' <<< "$out" && grep -q 'running api untouched' <<< "$out" && ok "a good deploy passes" || bad "pre-check: rc=$rc $out"
 sed 's/^ONEDRIVE_TOKEN_KEY=.*/ONEDRIVE_TOKEN_KEY=CHANGE_ME/' .env > "$penv"
@@ -410,7 +450,11 @@ pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'do not render: require
 cp .env "$penv"
 pre workfolio-ci-staging "$penv"; [ "$rc" = 1 ] && grep -q 'used by containers outside project workfolio-ci-staging' <<< "$out" && ok "a wrong project name is refused (F-01)" || bad "pre-check project: rc=$rc $out"
 sed 's/^WORKFOLIO_ENVIRONMENT=.*/WORKFOLIO_ENVIRONMENT=production/' .env > "$penv"
-pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'is not published' <<< "$out" && ok "a missing dashboard image for the environment is refused" || bad "pre-check image: rc=$rc $out"
+pre workfolio-ci-check "$penv" compose.yaml; [ "$rc" = 1 ] && grep -q "insight-workfolio-api@$nodigest is not available" <<< "$out" && ok "a digest no image has is refused, although the tag exists here" || bad "pre-check image: rc=$rc $out"
+for e in production staging; do
+  sed "s/^WORKFOLIO_ENVIRONMENT=.*/WORKFOLIO_ENVIRONMENT=$e/" .env > "$penv"
+  pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'is not pinned to an approved digest' <<< "$out" || bad "pre-check without digests, $e: rc=$rc $out"
+done; ok "staging and production are refused without the approved digests"
 sed 's/^API_HOST_PORT=.*/API_HOST_PORT=abc/' .env > "$penv"
 pre workfolio-ci-check "$penv"; [ "$rc" = 1 ] && grep -q 'do not render: not a missing variable; check API_HOST_PORT' <<< "$out" && ok "a value Compose cannot render is refused with a reason" || bad "pre-check render: rc=$rc $out"
 sed 's/^API_HOST_PORT=.*/API_HOST_PORT=4000/' .env > "$penv"
@@ -497,6 +541,10 @@ vmv() { docker run --rm --network none -v "$V:/v" --entrypoint /bin/sh "$IMG" -c
 vmv 'mv /v/db /v/db.held'
 gate -e WORKFOLIO_MIGRATE_COMMIT="$commit"; [ "$rc" = 1 ] && grep -q "^REFUSED: volume $V is marked 'ci' but has no database" <<< "$out" && ! grep -q APPLIED <<< "$out" \
   && ok "refused, naming the restore" || bad "marked volume without a database: rc=$rc $out"
+vmv '[ ! -e /v/backups ] || mv /v/backups /v/backups.held; mkdir -p /v/db; : > /v/db/workfolio.db'
+gate -e WORKFOLIO_MIGRATE_COMMIT="$commit"; [ "$rc" = 1 ] && grep -q "is marked 'ci' but has no database (missing or empty file)" <<< "$out" && ! grep -q APPLIED <<< "$out" \
+  && ok "an empty file in place of the database, and no copies in the volume: refused as well" || bad "empty database file: rc=$rc $out"
+eq "the empty file was not turned into a database" "$(vmv 'wc -c < /v/db/workfolio.db; rm -f /v/db/workfolio.db; [ ! -e /v/backups.held ] || mv /v/backups.held /v/backups' | tr -d ' ')" 0
 eq "no database was created" "$(vmv '[ -e /v/db/workfolio.db ] && echo created; rm -rf /v/db; mv /v/db.held /v/db')$(sql "$live" 'SELECT count(*) FROM users')" "$users"
 
 echo "-- an older backup: the deploy refuses until it is approved, and only a start without migrate crash-loops"
@@ -530,7 +578,7 @@ eq "users" "$(sql "$live" 'SELECT count(*) FROM users')" "$users"
 
 echo "== 5d. scheduled backup script (deploy/docker/volume-backup.sh): encrypted, verified, environment-checked, restorable"
 bk="$work/vb"; mkdir -p "$bk"; openssl rand -base64 48 > "$work/pass"
-vb() { rc=0; out=$(WORKFOLIO_ENVIRONMENT=${VB_ENV:-ci} BACKUP_IMAGE=${VB_IMG:-} WORKFOLIO_DATA_VOLUME=$V BACKUP_DIR=$bk BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
+vb() { rc=0; out=$(BACKUP_IMAGE_BUILT_HERE=true WORKFOLIO_ENVIRONMENT=${VB_ENV:-ci} BACKUP_IMAGE=${VB_IMG:-} WORKFOLIO_DATA_VOLUME=$V BACKUP_DIR=$bk BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
 vb backup; [ "$rc" = 0 ] && grep -q "^BACKUP OK $bk/ci-.*migration=$last users=$users" <<< "$out" && ok "backup while the api runs, with the running api's image" || bad "volume backup: rc=$rc $out"
 f=$(ls "$bk"/ci-*.db.gz.gpg)
 # The database passes through the helper container's stdout: no container of this script may have a Docker log.
@@ -620,7 +668,7 @@ fake() { docker rm -f "$FAKE" > /dev/null 2>&1 || true
     --label com.docker.compose.service="${SVC:-api}" -v "${FVOL:-$S}:/var/lib/workfolio${FOPT:-}" -e SCREENSHOT_STORAGE=onedrive "$@" --entrypoint sleep "${FIMG:-$IMG}" 3600 > /dev/null; }
 staging=(-e ONEDRIVE_ROOT_FOLDER=InsightWorkfolio-Staging)
 bsb() { rc=0; out=$(WORKFOLIO_ENVIRONMENT=${BS_ENV:-staging} WORKFOLIO_DATA_VOLUME=${BS_VOL:-$S} WORKFOLIO_BOOTSTRAP_VOLUME=${BS_OPT-${BS_VOL:-$S}} \
-  BACKUP_IMAGE=${BS_IMG-$IMG} BACKUP_DIR=${BS_DIR:-$bs} BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
+  BACKUP_IMAGE_BUILT_HERE=true BACKUP_IMAGE=${BS_IMG-$IMG} BACKUP_DIR=${BS_DIR:-$bs} BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh "$@" 2>&1) || rc=$?; }
 refused() { [ "$rc" = 1 ] && grep -q "$2" <<< "$out" && ok "bootstrap refuses $1" || bad "bootstrap $1: rc=$rc $out"; }
 
 echo "-- refusals (nothing is written anywhere)"
@@ -795,6 +843,29 @@ read -r n rows total <<< "$(V=$S sql "$live" "SELECT (SELECT n FROM ci_seq) || '
 [ "$n" -gt "${w0% *}" ] && [ "$n" -lt "${w1% *}" ] && ok "it is a snapshot from the middle of the writes (${w0% *} < $n < ${w1% *})" || bad "snapshot $n, writer $w0 -> $w1"
 eq "every transaction is in it completely or not at all; integrity" "$rows $total $(V=$S sql "$live" 'PRAGMA integrity_check')" "$((3 * n)) 0 ok"
 docker volume rm "$S" > /dev/null
+
+echo "== 5f. import: production's own encrypted systemd backup (deploy/scripts/backup-db.sh) into a new volume"
+N=insight-workfolio-ci-import sy="$work/systemd"; mkdir -p "$sy/db"
+docker volume create "$N" > /dev/null
+docker run --rm --network none -v "$V:/src" --entrypoint /bin/sh "$IMG" -c "node --input-type=module -e \"import { createDatabase } from '@workfolio/database'; await createDatabase({ url: 'file:/src/db/workfolio.db' }).execute('VACUUM INTO \'/tmp/s.db\'')\" && cat /tmp/s.db" > "$sy/db/workfolio.db"
+WORKFOLIO_DB=$sy/db/workfolio.db WORKFOLIO_ENV_DIR=$sy WORKFOLIO_BACKUP_DIR=$sy/out BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/scripts/backup-db.sh > "$sy/log" 2>&1 || bad "systemd backup: $(cat "$sy/log")"
+i=$(ls "$sy"/out/workfolio-*.db.gz.gpg); isum=$(sha256sum "$i" | cut -d' ' -f1)
+imp() { rc=0; out=$(WORKFOLIO_ENVIRONMENT=${IM_ENV:-production} WORKFOLIO_DATA_VOLUME=${IM_VOL:-$N} BACKUP_IMAGE=$IMG BACKUP_IMAGE_BUILT_HERE=${IM_BUILT-true} BACKUP_DIR=$work/imp BACKUP_GPG_PASSPHRASE_FILE=$work/pass bash deploy/docker/volume-backup.sh import "$@" 2>&1) || rc=$?; }
+nstate=$(vstate "$N")
+IM_BUILT='' imp "$i" "$isum"; [ "$rc" = 1 ] && grep -q 'is not pinned' <<< "$out" && ok "an image without its digest may not touch production's data" || bad "import, unpinned: rc=$rc $out"
+IM_ENV=staging imp "$i" "$isum"; [ "$rc" = 1 ] && grep -q 'only into WORKFOLIO_ENVIRONMENT=production' <<< "$out" && ok "production's backup is refused for staging" || bad "import into staging: rc=$rc $out"
+imp "$i" "$(printf '0%.0s' $(seq 64))"; [ "$rc" = 1 ] && grep -q 'not the approved sha256' <<< "$out" && ok "another checksum is refused" || bad "import checksum: rc=$rc $out"
+IM_VOL=$V imp "$i" "$isum"; [ "$rc" = 1 ] && grep -qE 'containers use|is not new' <<< "$out" && ok "a volume with data is refused" || bad "import over data: rc=$rc $out"
+docker create --name insight-workfolio-ci-import-user -v "$N:/v" --entrypoint true "$IMG" > /dev/null
+imp "$i" "$isum"; [ "$rc" = 1 ] && grep -q 'containers use' <<< "$out" && ok "a volume a stopped container uses is refused" || bad "import, container: rc=$rc $out"
+docker rm insight-workfolio-ci-import-user > /dev/null
+PATH="$work/cut:$PATH" imp "$i" "$isum"; [ "$rc" = 1 ] && grep -q 'did not arrive complete' <<< "$out" && ok "a copy that arrives incomplete is refused" || bad "cut import: rc=$rc $out"
+eq "after every refusal the volume is as it was" "$(vstate "$N")" "$nstate"
+imp "$i" "$isum"; [ "$rc" = 0 ] && grep -q "^IMPORTED into $N" <<< "$out" && grep -qx "  users=$users" <<< "$out" && ok "import into the new volume; every table has the same row count" || bad "import: rc=$rc $out"
+eq "marker, users, mode" "$(docker run --rm --network none -v "$N:/v:ro" --entrypoint /bin/sh "$IMG" -c 'cat /v/ENVIRONMENT; stat -c %a /v/db/workfolio.db' | tr '\n' ' ')$(V=$N sql "$live" 'SELECT count(*) FROM users')" "production 600 $users"
+nstate=$(vstate "$N"); imp "$i" "$isum"; [ "$rc" = 1 ] && grep -q 'is not new' <<< "$out" && ok "a second import is refused" || bad "second import: rc=$rc $out"
+eq "... and changed nothing" "$(vstate "$N")" "$nstate"
+docker volume rm "$N" > /dev/null
 rmhost; hostdirs=
 rm -rf "$work"; unset V IMG B
 
@@ -802,9 +873,18 @@ echo "== 5c. the external volume survives down -v, and an image without a build 
 ext=insight-workfolio-ci-external
 docker volume create "$ext" > /dev/null
 # compose.yaml itself (external: true), on another volume named the way a project names it.
-dcx() { WORKFOLIO_DATA_VOLUME=$ext docker compose -p workfolio-ci-external -f compose.yaml "$@"; }
+dcx() { WORKFOLIO_DATA_VOLUME=$ext docker compose -p workfolio-ci-external --project-directory . -f "$nopin" "$@"; }
 eq "external volume under test" "$(dcx config --format json | jq -r '.volumes["workfolio-data"] | "\(.external) \(.name)"')" "true $ext"
 dc down > /dev/null 2>&1 # frees the ports and the subnet
+# Production, marked, with a file that has a database header and no tables (a first migration that was cut off).
+docker run --rm --network none -v "$ext:/var/lib/workfolio" --entrypoint /bin/sh "$IMG_API" -c "mkdir -p /var/lib/workfolio/db && echo production > /var/lib/workfolio/ENVIRONMENT &&
+  node --input-type=module -e \"import { createDatabase } from '@workfolio/database'; await createDatabase({ url: 'file:/var/lib/workfolio/db/workfolio.db' }).execute('PRAGMA user_version=1')\""
+for approval in "" "$commit"; do
+  rc=0; out=$(WORKFOLIO_ENVIRONMENT=production WORKFOLIO_MIGRATE_COMMIT=$approval dcx run --rm --no-deps -T migrate 2>&1) || rc=$?
+  [ "$rc" = 1 ] && grep -q 'holds a database without any applied migration' <<< "$out" && ! grep -q APPLIED <<< "$out" || bad "production, no tables, approval '$approval': rc=$rc $out"
+done
+ok "production refuses a database without tables, with and without approval"
+docker run --rm --network none -v "$ext:/var/lib/workfolio" --entrypoint /bin/sh "$IMG_API" -c 'rm -rf /var/lib/workfolio/db/* /var/lib/workfolio/ENVIRONMENT'
 WORKFOLIO_MIGRATE_COMMIT=$commit dcx up -d migrate > /dev/null 2>&1
 docker wait "$(dcx ps -aq migrate)" > /dev/null
 dcx down -v --remove-orphans > /dev/null 2>&1

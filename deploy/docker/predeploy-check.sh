@@ -8,6 +8,9 @@
 #     <env file>    the project's variables exactly as they will be deployed (the new WORKFOLIO_BUILD_COMMIT
 #                   included). It holds secrets: create it with umask 077 outside any repository and delete it after.
 #     compose file  default compose.yaml: the file of the commit to deploy (its commit-pinned URL from the run summary)
+# The approved image digests are variables (WORKFOLIO_API_DIGEST, WORKFOLIO_DASHBOARD_DIGEST, from the publish run's
+# summary) and compose.yaml names the images by them. A compose file that does not is refused, except for the
+# environment named ci, whose images are built and never pulled.
 #
 # Checks, in order: the variables render (none missing); the project owns the containers on this volume (a wrong
 # project name, guide F-01, would start a second stack on it); no other project holds its host ports or its subnet
@@ -20,7 +23,7 @@
 set -euo pipefail
 die() { echo "DO NOT DEPLOY: $*" >&2; exit 1; }
 project=${1:-} envfile=${2:-} file=${3:-compose.yaml}
-[ -n "$project" ] && [ -n "$envfile" ] || { echo "usage: predeploy-check.sh <project> <env file> [compose file]" >&2; exit 2; }
+if [ -z "$project" ] || [ -z "$envfile" ] || [ $# -gt 3 ]; then echo "usage: predeploy-check.sh <project> <env file> [compose file]" >&2; exit 2; fi
 command -v jq > /dev/null || die "jq is not installed on this host"
 [ -r "$envfile" ] || die "cannot read $envfile"
 [ -r "$file" ] || die "cannot read $file"
@@ -36,6 +39,15 @@ cfg=$(dc config --format json 2> "$errs") || {
 q() { jq -r "$1" <<< "$cfg"; }
 env=$(q '.services.migrate.environment.WORKFOLIO_ENVIRONMENT') vol=$(q '.volumes["workfolio-data"].name')
 echo "project $project, environment $env, volume $vol"
+# pinned <service>: the image the deploy starts, as <repository>@<approved digest>.
+pinned() { local i; i=$(q ".services.$1.image")
+  if [[ $i =~ ^([^:@]+):sha-[0-9a-z-]+@(sha256:[0-9a-f]{64})$ ]]; then echo "${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
+  elif [ "$env" = ci ] && [[ $i != *@* ]]; then echo "$i"
+  else die "$1: '$i' is not pinned to an approved digest (WORKFOLIO_API_DIGEST and WORKFOLIO_DASHBOARD_DIGEST: sha256: and 64 hex characters, from the publish run's summary)"; fi; }
+img_migrate=$(pinned migrate) || exit 1
+img_api=$(pinned api) || exit 1
+img_dashboard=$(pinned dashboard) || exit 1
+[ "$img_migrate" = "$img_api" ] || die "migrate and api do not use the same image"
 
 docker volume inspect "$vol" > /dev/null 2>&1 || die "volume $vol does not exist (a first deploy needs it created by hand: guide, section 8)"
 others=$(docker ps -a --filter "volume=$vol" --format '{{.Names}} {{.Label "com.docker.compose.project"}}' | awk -v p="$project" '$2 != p')
@@ -64,10 +76,14 @@ taken=$(docker network ls -q | xargs -r docker network inspect -f '{{.Name}} {{r
 running_api() { docker ps -q --no-trunc --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=api; }
 before=$(running_api)
 
-for i in $(q '[.services.api.image, .services.dashboard.image] | .[]'); do
-  docker image inspect "$i" > /dev/null 2>&1 || docker pull -q "$i" > /dev/null || die "image $i is not published (for production: docker-publish.yml with environment production)"
+for i in "$img_api" "$img_dashboard"; do
+  docker image inspect "$i" > /dev/null 2>&1 || docker pull -q "$i" > /dev/null || die "image $i is not available: not published, or the digest belongs to another image (for production: docker-publish.yml with environment production)"
   echo "image present: $i"
 done
+# Docker ignores the tag once a digest is given: only the image itself says which commit and environment it is for.
+want="$(q '.services.migrate.environment.WORKFOLIO_DEPLOY_COMMIT') $env"
+have=$(docker run --rm --network none --read-only --entrypoint /bin/sh "$img_dashboard" -c 'cat /app/apps/dashboard/BUILD_COMMIT /app/apps/dashboard/BUILD_ENVIRONMENT' 2> /dev/null | tr '\n' ' ') || have='unreadable '
+[ "$have" = "$want " ] || die "WORKFOLIO_DASHBOARD_DIGEST is an image for '${have% }', not for '$want'"
 
 rc=0
 out=$(dc run --rm --no-deps -T -e WORKFOLIO_MIGRATE_COMMIT= migrate 2>&1) || rc=$?

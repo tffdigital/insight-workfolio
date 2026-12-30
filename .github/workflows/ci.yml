@@ -103,6 +103,12 @@ jobs:
           python3 -c "import openpyxl; print('openpyxl', openpyxl.__version__)"
       - name: Test apps/api
         run: pnpm --filter @workfolio/api test
+      # Backup, restore, monitor and off-site refusal of the systemd scripts, on a temporary database. The tools are
+      # checked first: without gpg the script would skip the encrypted backup case.
+      - name: Deploy scripts self-test (backup, restore, monitor)
+        run: |
+          for t in gpg sqlite3 curl gzip; do command -v "$t"; done
+          bash deploy/scripts/selftest.sh
       - name: Test browser extension
         run: pnpm --filter @workfolio/browser-extension test
       - name: Test desktop (TypeScript only)
@@ -111,10 +117,6 @@ jobs:
         run: |
           shellcheck deploy/scripts/ci-desktop-installer.sh
           bash deploy/scripts/ci-desktop-installer.sh selftest
-      - name: Re-run helper lint and self-test (re-runs only a job that never got a runner)
-        run: |
-          shellcheck deploy/scripts/ci-rerun-unacquired.sh deploy/scripts/ci-rerun-unacquired.test.sh
-          bash deploy/scripts/ci-rerun-unacquired.test.sh
 
       # Next 16.4 intermittently aborts the build with a SecurityFatalError nudge; one retry.
       - name: Build dashboard
@@ -162,8 +164,8 @@ jobs:
   # job in full and shows on the pull request, and macOS runners are the scarce ones. A fork has no push run
   # here, so its pull requests keep the job. (A branch cut before pushes to every
   # branch ran CI has no push run until it is updated from main, which main's up-to-date rule demands before a
-  # merge.) Every push (main included), and every manual run, runs it: the publishing gate of pull request #24
-  # needs it green on main. This job is not a required check; never copy this condition to `checks` or
+  # merge.) Every push (main included), and every manual run, runs it. A red run stays visible, but does not stop a
+  # server image from being published (deploy/docker/publish-gate.sh). This job is not a required check; never copy this condition to `checks` or
   # `docker-stack`, where a skip would count as a pass.
   # runs-on stays macos-latest (issue #27): no other free label draws on a better-supplied pool.
   macos-desktop:

@@ -7,7 +7,7 @@ One `compose.yaml` (repo root) serves every environment. `WORKFOLIO_ENVIRONMENT`
 | `../../compose.yaml` (repo root) | **Hostinger Docker Manager stack** (GHCR images only). Staging = project `insight-workfolio`, volume `insight-workfolio-data`. Production on Docker (future) = `insight-workfolio-prod`, `insight-workfolio-prod-data` |
 | `../../apps/api/docker/preflight.sh` | The deploy gate that `migrate` runs, baked into the api image: build identity, placeholders, storage isolation, **volume environment marker**, then migrations or a check. `adopt-volume <env>` marks an existing volume once |
 | `predeploy-check.sh` | **Run over SSH before every deploy.** Runs the new image's gate in a one-off container, without migration approval and without touching the running api |
-| `volume-backup.sh` | Encrypted backup of one volume (gpg AES-256), plus `verify`, `restore` and retention (30 daily, 12 weekly, 6 monthly). Units: `../systemd/workfolio-docker-backup@.service` / `.timer`. Settings: `../env/docker-backup.env.example` |
+| `volume-backup.sh` | Encrypted backup of one volume (gpg AES-256), plus `verify`, `restore`, `import` into a new volume, and retention (30 daily, 12 weekly, 6 monthly). Units: `../systemd/workfolio-docker-backup@.service` / `.timer`. Settings: `../env/docker-backup.env.example` |
 | `compose.build.yaml` | Overlay: build the root stack's images from this checkout (local and CI) |
 | `compose.local.yaml` + `local.env` | Overlay: local development (environment `local`, own volume, ports 4200/3200, subnet 172.31.248.0/24, development mode, migrations on start) |
 | `compose.ci.yaml` | Overlay: CI only (environment `ci`, throwaway volume, TLS proxy standing in for host Caddy) |

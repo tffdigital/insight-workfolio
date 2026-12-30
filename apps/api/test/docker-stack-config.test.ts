@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -127,7 +128,8 @@ case "$2" in
     case "$2" in
       */actions/workflows/ci.yml/runs"?head_sha=${SHA}&branch=main&per_page=100") json=$FAKE_CI ;;
       */actions/workflows/security.yml/runs"?head_sha=${SHA}&branch=main&per_page=100") json=$FAKE_SECURITY ;;
-      */actions/runs/1[0-9]/jobs"?per_page=100") json=$FAKE_CI_JOBS ;;
+      */actions/runs/1[0-9]/jobs"?per_page=100") json=$FAKE_CI_JOBS
+        case "$4" in *'join("; ")'*) json=\${FAKE_CI_JOBS_LATER:-$json} ;; esac ;; # the second read, for the red desktop jobs
       */actions/runs/2[0-9]/jobs"?per_page=100") json=$FAKE_SECURITY_JOBS ;;
       */actions/runs/77/approvals) json=$FAKE_APPROVALS ;;
       *) echo "unexpected gh call: $2" >&2; exit 1 ;;
@@ -273,6 +275,14 @@ esac
     ] as const) {
       for (const r of [resolve(env), recheck(env)]) assert.ok(r.ok, `${why}: ${r.out}`);
     }
+    // The approver reads this line: it names every desktop job that did not pass, and says nothing when all passed.
+    assert.doesNotMatch(recheck({}).out, /NOT PASSED/);
+    assert.ok(recheck({ FAKE_CI: runs(10, failed), FAKE_CI_JOBS: ciJobs({ name: DESKTOP[0]!, conclusion: "cancelled" }, { name: DESKTOP[2]!, conclusion: "failure" }) })
+      .out.endsWith(`; NOT PASSED, not needed for server images: ${DESKTOP[0]}: cancelled; ${DESKTOP[2]}: failure\n`));
+    // A server job that is re-run between the two reads is never reported as "not needed".
+    const rerun = recheck({ FAKE_CI_JOBS_LATER: ciJobs({ name: "stack", conclusion: null }) });
+    assert.equal(rerun.ok, false);
+    assert.match(rerun.out, /a server job of it was re-run meanwhile/);
     const never = /missing, unfinished or not successful/;
     // Each case is refused before the approval and again after it.
     for (const [what, runsKey, jobsKey, first] of [["CI", "FAKE_CI", "FAKE_CI_JOBS", 10], ["Security", "FAKE_SECURITY", "FAKE_SECURITY_JOBS", 20]] as const) {
@@ -434,10 +444,16 @@ test("publishing waits for the approval, and the required Docker check can never
   const name = "Docker images build and compose stack runs (no push)";
   assert.ok(stack.startsWith(`    name: ${name}\n`));
   assert.ok(workflow.includes(`DOCKER_STACK_JOB: ${name}\n`));
-  // publish-gate.sh names the lint/test job it requires, the three it ignores and the one it lets be skipped; ci.yml must have each under that name.
+  // publish-gate.sh names the lint/test job it requires, the three it ignores and the one it lets be skipped; ci.yml must have each under that name, once.
   const named = [...read("deploy/docker/publish-gate.sh").matchAll(/^ {4}"([^"]+)"|\.name != "([^"]+)"/gm)].map((m) => m[1] ?? m[2]!);
   assert.equal(named.length, 5);
-  for (const job of named) assert.ok(read(".github/workflows/ci.yml").includes(`\n    name: ${job}\n`), job);
+  for (const job of named) assert.equal(read(".github/workflows/ci.yml").split(`\n    name: ${job}\n`).length, 2, job);
+  // Why the desktop jobs may be ignored: nothing of the desktop app but its package.json (for the lockfile) enters an image.
+  for (const file of ["apps/api/Dockerfile", "apps/dashboard/Dockerfile"]) {
+    const copies = read(file).match(/^(COPY|ADD) .*$/gm)!;
+    for (const line of copies.filter((l) => l.includes("desktop"))) assert.match(line, /^COPY (--from=build \/repo\/)?apps\/desktop\/package\.json apps\/desktop\/$/, file);
+    for (const line of copies) assert.doesNotMatch(line, / (\.|\*|\/repo|(\/repo\/)?apps)\/? /, `${file}: copies a whole tree`);
+  }
   assert.doesNotMatch(stack, /^ {4}(if|continue-on-error):/m);
 });
 
@@ -572,8 +588,8 @@ test("docker-publish.yml: one trigger, exact permissions, pinned actions, the ga
   ].join("\n")));
   // The dashboard that is pushed was checked: it calls the approved API origin and nothing else.
   assert.equal(step("name: Dashboard bundle calls only the approved origin"), [
-    "        if: matrix.image == 'dashboard'", "        env:", "          IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}", "          API_URL: ${{ needs.resolve.outputs.api_url }}", "          SHA: ${{ needs.resolve.outputs.sha }}",
-    '        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"', "",
+    "        if: matrix.image == 'dashboard'", "        env:", "          IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}", "          API_URL: ${{ needs.resolve.outputs.api_url }}", "          SHA: ${{ needs.resolve.outputs.sha }}", "          ENVIRONMENT: ${{ needs.resolve.outputs.environment }}",
+    '        run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA" "$ENVIRONMENT"', "",
   ].join("\n"));
 });
 
@@ -742,11 +758,11 @@ createServer((request, response) => {
 // gate itself is being changed.
 test("the publishing workflow and its scripts are byte for byte the reviewed files", () => {
   const reviewed: Record<string, string> = {
-    ".github/workflows/docker-publish.yml": "46c5ac6166a487c1f1b31e2f505da9aae179a93f826856b105e663a3fe5816b2",
-    "deploy/docker/publish-gate.sh": "2170eaa854a2479a1fdfcc65a34d48c0ee9616c49549472afa89900825beabc9",
+    ".github/workflows/docker-publish.yml": "f0286259e01f6dc42c552d65ebaa7aaec533a2a2b16db558eda97bffe69a1886",
+    "deploy/docker/publish-gate.sh": "d34b407e0b0b4843ced1e0ee46332ce4f59c14454f3a83b5bfc763c425a32ee4",
     "deploy/docker/tag-absent.sh": "1bcec5faee4737b741b81d8e9ef2d803b5780357d90280d8d32c859a6e26c377",
     "deploy/docker/version-tag.sh": "6053a0cf9994ba0e1e1c4b92e4f83b92a78a6a765c556adebb4044f58d950a19",
-    "deploy/docker/check-dashboard-image.sh": "999e19545bc4744c19bb48fc155f04d9a771dcc034e1b7fe0669341b43b32bfa",
+    "deploy/docker/check-dashboard-image.sh": "cba08235d34f99b444828169f3afb404a3d42a04dd20c1e6b90e5370c73c6be4",
     "deploy/docker/public_api_url.py": "07580fd1dc0c23345a2fbbbd9e8feb863fb3ff093bdfec72c2e539baeec972c6",
   };
   assert.ok(".github/workflows/docker-publish.yml" in reviewed, "the workflow itself is in the list");
@@ -761,10 +777,12 @@ test("the publishing workflow and its scripts are byte for byte the reviewed fil
 
 test("one compose file per environment: required environment and volume, per-environment dashboard tag, in-image gate", () => {
   for (const name of ["WORKFOLIO_ENVIRONMENT", "WORKFOLIO_DATA_VOLUME"]) assert.match(compose, new RegExp(`\\$\\{${name}:\\?`), `${name} has no default`);
-  assert.match(compose, /insight-workfolio-dashboard:sha-\$\{WORKFOLIO_BUILD_COMMIT:\?[^}]+\}-\$\{WORKFOLIO_ENVIRONMENT:\?[^}]+\}/);
+  assert.match(compose, /insight-workfolio-dashboard:sha-\$\{WORKFOLIO_BUILD_COMMIT:\?[^}]+\}-\$\{WORKFOLIO_ENVIRONMENT:\?[^}]+\}@\$\{WORKFOLIO_DASHBOARD_DIGEST:\?[^}]+\}$/m);
+  assert.equal(compose.match(/insight-workfolio-api:sha-\$\{WORKFOLIO_BUILD_COMMIT:\?[^}]+\}@\$\{WORKFOLIO_API_DIGEST:\?[^}]+\}$/gm)?.length, 2, "migrate and api: the approved digest, no default");
   assert.match(compose, /entrypoint: \["\/app\/apps\/api\/docker\/preflight\.sh"\]/);
   assert.doesNotMatch(compose, /name: insight-workfolio-data$/m, "the staging volume is no longer hard-coded");
   assert.match(read("apps/api/Dockerfile"), /^COPY --chmod=0555 apps\/api\/docker\/preflight\.sh apps\/api\/docker\/preflight\.sh$/m);
+  assert.match(read("apps/api/Dockerfile"), /^COPY --chmod=0444 compose\.yaml compose\.yaml$/m, "the api digest also names its compose file");
   // The staging volume keeps its name (it exists and holds data); production gets its own.
   assert.match(template, /^WORKFOLIO_DATA_VOLUME=insight-workfolio-data$/m);
   assert.match(template, /^ {4}WORKFOLIO_DATA_VOLUME=insight-workfolio-prod-data$/m);
@@ -826,6 +844,26 @@ test("bootstrap-backup (OD-7): explicit opt-in, staging only, refused before Doc
   assert.doesNotMatch(unit, /bootstrap/);
 });
 
+/** realpath -m, and a wc that does not pad, are GNU: macOS gets stand-ins. */
+const gnuTools = (tool: (name: string, text: string) => void) => {
+  if (spawnSync("realpath", ["-m", "/"]).status !== 0) {
+    tool("wc", "#!/bin/sh\n/usr/bin/wc \"$@\" | tr -d ' '\n");
+    tool("realpath", `#!/usr/bin/perl
+use Cwd ();
+my ($flag, undef, $path) = @ARGV;
+my (@out, $rest);
+for (split m{/+}, $path) { next if $_ eq "" || $_ eq "."; if ($_ eq "..") { pop @out } else { push @out, $_ } }
+$path = "/" . join "/", @out;
+if ($flag eq "-m") {
+  $rest = "/" . pop(@out) . ($rest // "") while @out && !-e "/" . join "/", @out;
+  $path = Cwd::realpath("/" . join "/", @out) . ($rest // "");
+  $path =~ s{^//}{/};
+}
+print "$path\\n";
+`);
+  }
+};
+
 // What a real Docker does not produce on demand. The real mounts and volumes are in deploy/docker/ci-check.sh, section 5e.
 test("bootstrap-backup reads mounts and volumes fail-closed: host paths, drivers, options, malformed metadata (stand-in docker)", () => {
   const script = fileURLToPath(new URL("deploy/docker/volume-backup.sh", root));
@@ -849,24 +887,9 @@ case "$*" in
   *) echo "unexpected: docker $*" >&2; exit 99 ;;
 esac
 `);
-    // setup() looks for these after the checks; none may run. realpath -m, and a wc that does not pad, are GNU: macOS gets stand-ins.
+    // setup() looks for these after the checks; none may run.
     for (const name of ["gpg", "flock", "sha256sum"]) tool(name, "#!/bin/sh\nexit 99\n");
-    if (spawnSync("realpath", ["-m", "/"]).status !== 0) {
-      tool("wc", "#!/bin/sh\n/usr/bin/wc \"$@\" | tr -d ' '\n");
-      tool("realpath", `#!/usr/bin/perl
-use Cwd ();
-my ($flag, undef, $path) = @ARGV;
-my (@out, $rest);
-for (split m{/+}, $path) { next if $_ eq "" || $_ eq "."; if ($_ eq "..") { pop @out } else { push @out, $_ } }
-$path = "/" . join "/", @out;
-if ($flag eq "-m") {
-  $rest = "/" . pop(@out) . ($rest // "") while @out && !-e "/" . join "/", @out;
-  $path = Cwd::realpath("/" . join "/", @out) . ($rest // "");
-  $path =~ s{^//}{/};
-}
-print "$path\\n";
-`);
-    }
+    gnuTools(tool);
     symlinkSync("/var/lib", join(dir, "alias"));
     symlinkSync("/srv", join(dir, "unrelated"));
 
@@ -939,6 +962,183 @@ print "$path\\n";
     assert.equal(run({ MOUNTS: "volume|data|/srv/elsewhere|/var/lib/workfolio" }), stored(at("data")), "mounted from another place than its metadata says");
     const inProduction = "/var/lib/workfolio/docker/volumes/data/_data";
     assert.equal(run({ ROOT_DIR: "/var/lib/workfolio/docker", DATA: volume("data", { at: inProduction }), MOUNTS: `volume|data|${inProduction}|/var/lib/workfolio` }), stored(inProduction), "Docker's root inside production's folder");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Real Docker and gpg: deploy/docker/ci-check.sh, section 5f. Here `docker run` runs the script's own container commands on a
+// folder that stands for the volume, with the real @workfolio/database, and "encrypted" is only gzip.
+test("volume-backup.sh import: one encrypted backup into a new volume, checked and counted, or nothing (stand-in docker and gpg)", async () => {
+  const script = fileURLToPath(new URL("deploy/docker/volume-backup.sh", root));
+  const dir = mkdtempSync(join(tmpdir(), "wf-import-"));
+  const tool = (name: string, text: string) => { mkdirSync(join(dir, "bin"), { recursive: true }); writeFileSync(join(dir, "bin", name), text); chmodSync(join(dir, "bin", name), 0o755); };
+  const vol = join(dir, "vol"), marker = join(vol, "ENVIRONMENT"), db = join(vol, "db/workfolio.db");
+  try {
+    tool("docker", `#!/bin/bash
+case "$1 $2" in
+  "volume inspect") case "$*" in *"{{.Name}}|"*) echo "data|local|local|/var/lib/docker/volumes/data/_data|$OPTIONS" ;; *) echo /var/lib/docker/volumes/data/_data ;; esac ;;
+  "info -f") echo /var/lib/docker ;;
+  "ps -aq") printf '%s' "$USERS" ;;
+  "run --rm")
+    [ "$CUT" != copy ] || case "$*" in *SUM=*) exec < <(head -c 5000) ;; esac
+    a=("$@"); script=\${a[\${#a[@]}-1]}
+    for ((n = 0; n < \${#a[@]}; n++)); do [ "\${a[n]}" != -e ] || export "$(here="\${a[n + 1]}"; here=\${here//\\/var\\/lib\\/workfolio/${vol}}; printf %s "\${here//\\/tmp\\/b.db/${dir}/b.db}")"; done
+    script=\${script//\\/var\\/lib\\/workfolio/${vol}}; script=\${script//\\/tmp\\/b.db/${dir}/b.db}
+    [ "$CUT" != counts ] || export COUNTS=other
+    cd "${fileURLToPath(new URL("apps/api", root))}" && exec sh -c "$script" ;;
+  *) echo "unexpected: docker $*" >&2; exit 99 ;;
+esac
+`);
+    tool("gpg", `#!/bin/bash\nfor a; do :; done; cat "$a"\n`);
+    tool("flock", "#!/bin/sh\nexit 0\n");
+    if (spawnSync("sha256sum", ["/dev/null"]).status !== 0) tool("sha256sum", "#!/bin/sh\nexec shasum -a 256 \"$@\"\n");
+    gnuTools(tool);
+
+    const { createDatabase, MIGRATIONS, migrate } = await import("@workfolio/database");
+    const make = async (name: string, change: string[] = []) => {
+      const file = join(dir, `${name}.db`), source = createDatabase({ url: `file:${file}` });
+      await migrate(source);
+      for (const sql of ["INSERT INTO users (id, email, role) VALUES ('00000000-0000-4000-8000-000000000001', 'a@example.com', 'EMPLOYEE')", ...change]) await source.execute(sql);
+      source.close();
+      return gzipSync(readFileSync(file));
+    };
+    const good = await make("good");
+    const newer = await make("newer", ["UPDATE schema_migrations SET id = '9999_future' WHERE id = (SELECT max(id) FROM schema_migrations)"]);
+    const time = "20261230T023000Z.db.gz.gpg";
+    const run = (data: Buffer, o: { name?: string; sum?: string | null; env?: Record<string, string>; before?: () => void } = {}) => {
+      rmSync(vol, { recursive: true, force: true }); mkdirSync(join(vol, "db"), { recursive: true }); mkdirSync(join(vol, "secrets"));
+      rmSync(join(dir, "b.db"), { force: true });
+      o.before?.();
+      const file = join(dir, o.name ?? `workfolio-${time}`); writeFileSync(file, data);
+      const sum = o.sum === undefined ? createHash("sha256").update(data).digest("hex") : o.sum;
+      const r = spawnSync("bash", [script, "import", file, ...(sum === null ? [] : [sum])], { encoding: "utf8", env: {
+        PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}`, HOME: dir, WORKFOLIO_ENVIRONMENT: "production", WORKFOLIO_DATA_VOLUME: "data", BACKUP_DIR: join(dir, "work"),
+        BACKUP_GPG_PASSPHRASE_FILE: script, BACKUP_IMAGE: `ghcr.io/tffdigital/insight-workfolio-api@sha256:${"a".repeat(64)}`, OPTIONS: "null", USERS: "", CUT: "", ...o.env } });
+      return { rc: r.status, out: r.stdout + r.stderr };
+    };
+
+    for (const [name, env] of [[`workfolio-${time}`, "production"], [`production-${time}`, "production"], [`staging-bootstrap-${time}`, "staging"]] as const) {
+      const r = run(good, { name, env: { WORKFOLIO_ENVIRONMENT: env } });
+      assert.equal(r.rc, 0, r.out);
+      assert.match(r.out, new RegExp(`^IMPORTED into data, marked ${env}`, "m"));
+      assert.match(r.out, /^ {2}users=1$/m);
+      assert.match(r.out, new RegExp(`^ {2}schema_migrations=${MIGRATIONS.length}$`, "m"));
+      assert.equal(readFileSync(marker, "utf8"), `${env}\n`);
+      const target = createDatabase({ url: `file:${db}` });
+      assert.equal((await target.execute("PRAGMA journal_mode")).rows[0]![0], "wal");
+      assert.equal((await target.execute("SELECT email FROM users")).rows[0]![0], "a@example.com");
+      target.close();
+      assert.deepEqual(readdirSync(join(dir, "work")).filter((f) => f !== ".lock"), [], "no plaintext stays on the host");
+    }
+
+    const put = (path: string) => () => { mkdirSync(join(vol, "backups"), { recursive: true }); writeFileSync(join(vol, path), "x"); };
+    for (const [why, data, o, message] of [
+      ["no checksum", good, { sum: null }, /usage: volume-backup\.sh import/],
+      ["an image by tag", good, { env: { BACKUP_IMAGE: "ghcr.io/tffdigital/insight-workfolio-api:latest" } }, /is not pinned/],
+      ["another checksum", good, { sum: "0".repeat(64) }, /is not the approved sha256/],
+      ["production's backup into staging", good, { env: { WORKFOLIO_ENVIRONMENT: "staging" } }, /only into WORKFOLIO_ENVIRONMENT=production/],
+      ["another environment's backup", good, { name: `staging-${time}` }, /is not an encrypted backup of production/],
+      ["an unencrypted file", good, { name: "workfolio-20261230T023000Z.db.gz" }, /is not an encrypted backup/],
+      ["a file that is not a backup", Buffer.from("hello"), {}, /cannot decrypt/],
+      ["not a database", gzipSync("hello".repeat(2000)), {}, /NOT USABLE/],
+      ["a schema newer than the image", newer, {}, /unknown or edited migrations 9999_future/],
+      ["a container on the volume, also a stopped one", good, { env: { USERS: "c0ffee" } }, /containers use data/],
+      ["a volume backed by a host path", good, { env: { OPTIONS: '{"device":"/var/lib/workfolio"}' } }, /driver options/],
+      ["a copy that is cut short", good, { env: { CUT: "copy" } }, /IMPORT FAILED, the volume is empty again: the copy did not arrive complete/],
+      ["other row counts, found after the database is in place", good, { env: { CUT: "counts" } }, /IMPORT FAILED, the volume is empty again: row counts differ/],
+      ["production's backup folder as work folder", good, { env: { BACKUP_DIR: "/var/backups/workfolio" } }, /systemd production backup folder/],
+      ["a marker", good, { before: put("ENVIRONMENT") }, /not new: it holds .*ENVIRONMENT/],
+      ["a database", good, { before: put("db/workfolio.db") }, /not new: it holds .*workfolio\.db/],
+      ["a write-ahead log", good, { before: put("db/workfolio.db-wal") }, /not new/],
+      ["earlier copies", good, { before: put("backups/x") }, /not new/],
+    ] as const) {
+      const r = run(data, o);
+      assert.equal(r.rc, 1, `${why}: ${r.out}`);
+      assert.match(r.out, message, why);
+      assert.doesNotMatch(r.out, /^IMPORTED/m, why);
+      const left = readdirSync(vol, { recursive: true, withFileTypes: true }).filter((f) => !f.isDirectory());
+      assert.equal(left.length, "before" in o ? 1 : 0, `${why}: nothing is written`);
+      if ("before" in o) assert.equal(readFileSync(join(left[0]!.parentPath, left[0]!.name), "utf8"), "x", why);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The real pre-check against a live stack is in deploy/docker/ci-check.sh, section 5; no CI image has a registry digest.
+test("predeploy-check.sh deploys only images pinned to their approved digests (stand-in docker)", () => {
+  const script = fileURLToPath(new URL("deploy/docker/predeploy-check.sh", root));
+  const dir = mkdtempSync(join(tmpdir(), "wf-digest-"));
+  const repo = "ghcr.io/tffdigital/insight-workfolio-";
+  const [good, dash, other] = ["a", "b", "c"].map((c) => `sha256:${c.repeat(64)}`) as [string, string, string];
+  const [api, dashboard] = [`${repo}api@${good}`, `${repo}dashboard@${dash}`];
+  // <dir>/local and <dir>/registry list the images this host has and those a pull can bring.
+  writeFileSync(join(dir, "docker"), `#!/bin/bash
+echo "$*" >> "${dir}/calls"
+case "$*" in
+  *" config --format json") cat "${dir}/config.json" ;;
+  "volume inspect data" | "ps "* | "network ls -q") ;;
+  "image inspect "*) grep -qxF -- "$3" "${dir}/local" ;;
+  "pull -q "*) grep -qxF -- "$3" "${dir}/registry" ;;
+  "run --rm --network none --read-only --entrypoint /bin/sh ${repo}dashboard"*) cat "${dir}/baked" ;;
+  *" run --rm --no-deps -T -e WORKFOLIO_MIGRATE_COMMIT= migrate") echo "preflight: ok" ;;
+  *) echo "unexpected: docker $*" >&2; exit 99 ;;
+esac
+`);
+  chmodSync(join(dir, "docker"), 0o755);
+  writeFileSync(join(dir, "env"), "");
+  // <pins>: what follows the tag of migrate, api and dashboard in the rendered compose file.
+  const run = (pins: [string, string, string], o: { environment?: string; local?: string[]; registry?: string[]; args?: string[]; baked?: string } = {}) => {
+    const e = o.environment ?? "staging";
+    writeFileSync(join(dir, "baked"), o.baked ?? `1\n${e}\n`);
+    writeFileSync(join(dir, "config.json"), JSON.stringify({
+      services: {
+        migrate: { image: `${repo}api:sha-1${pins[0]}`, environment: { WORKFOLIO_ENVIRONMENT: e, WORKFOLIO_DEPLOY_COMMIT: "1" } },
+        api: { image: `${repo}api:sha-1${pins[1]}`, ports: [] }, dashboard: { image: `${repo}dashboard:sha-1-${e}${pins[2]}`, ports: [] },
+      },
+      volumes: { "workfolio-data": { name: "data" } }, networks: { app: { name: "n", ipam: { config: [{ subnet: "10.0.0.0/24" }] } } },
+    }));
+    writeFileSync(join(dir, "local"), (o.local ?? [api, dashboard]).join("\n") + "\n");
+    writeFileSync(join(dir, "registry"), (o.registry ?? []).join("\n") + "\n");
+    rmSync(join(dir, "calls"), { force: true });
+    const r = spawnSync("bash", [script, "p", join(dir, "env"), join(dir, "config.json"), ...(o.args ?? [])], { encoding: "utf8", env: { PATH: `${dir}${delimiter}${process.env.PATH}`, HOME: dir } });
+    const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "";
+    return { rc: r.status, out: r.stdout + r.stderr, gate: / run --rm /.test(calls), pulls: calls.match(/^pull /gm)?.length ?? 0 };
+  };
+  const pinned: [string, string, string] = [`@${good}`, `@${good}`, `@${dash}`];
+  try {
+    for (const environment of ["staging", "production"]) {
+      const r = run(pinned, { environment });
+      assert.deepEqual([r.rc, r.gate, r.pulls], [0, true, 0], r.out);
+    }
+    // A digest that exists, but of a dashboard for another environment or commit, or from before images said so.
+    for (const baked of ["1\nstaging\n", "2\nproduction\n", "1\n", ""]) {
+      const r = run(pinned, { environment: "production", baked });
+      assert.deepEqual([r.rc, r.gate], [1, false], r.out);
+      assert.match(r.out, /DO NOT DEPLOY: WORKFOLIO_DASHBOARD_DIGEST is an image for '.*', not for '1 production'/);
+    }
+    let r = run(pinned, { local: [dashboard], registry: [api] });
+    assert.deepEqual([r.rc, r.gate, r.pulls], [0, true, 1], `pulled by its digest: ${r.out}`);
+    // The tag exists here and in the registry, but with another digest.
+    r = run(pinned, { local: [`${repo}api@${other}`, `${repo}api:sha-1`, dashboard], registry: [`${repo}api@${other}`] });
+    assert.deepEqual([r.rc, r.gate], [1, false], r.out);
+    assert.match(r.out, /DO NOT DEPLOY: image \S+api@sha256:a+ is not available/);
+    // No digest, half of them, or something that is none: refused before anything is pulled, in every environment but ci.
+    for (const environment of ["staging", "production", "ci2", "CI", ""]) {
+      for (const pins of [["", "", ""], [`@${good}`, `@${good}`, ""], ["", "", `@${dash}`], ["@", "@", "@"], ["@latest", "@latest", `@${dash}`], [`@${good}0`, `@${good}0`, `@${dash}`], [`@${good.slice(0, -1)}`, `@${good}`, `@${dash}`]] as [string, string, string][]) {
+        r = run(pins, { environment, local: [`${repo}api:sha-1`, `${repo}dashboard:sha-1-${environment}`, api, dashboard] });
+        assert.deepEqual([r.rc, r.gate, r.pulls], [1, false, 0], `${environment} ${pins}: ${r.out}`);
+        assert.match(r.out, /DO NOT DEPLOY: \w+: '\S+' is not pinned to an approved digest/);
+      }
+    }
+    r = run([`@${other}`, `@${good}`, `@${dash}`]);
+    assert.equal(r.rc, 1);
+    assert.match(r.out, /migrate and api do not use the same image/);
+    // ci builds its images: no digest exists. A digest that is given still has to be one.
+    assert.equal(run(["", "", ""], { environment: "ci", local: [`${repo}api:sha-1`, `${repo}dashboard:sha-1-ci`] }).rc, 0);
+    assert.equal(run(["@latest", "@latest", ""], { environment: "ci" }).rc, 1);
+    assert.equal(run(pinned, { args: [good, dash] }).rc, 2, "the digests are variables, not arguments");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Insight Workfolio dashboard (Next.js standalone). Build from the repo root:
 #   docker build -f apps/dashboard/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://<api host> \
-#     --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) -t workfolio-dashboard:<sha> .
+#     --build-arg WORKFOLIO_BUILD_COMMIT=$(git rev-parse HEAD) --build-arg WORKFOLIO_ENVIRONMENT=staging -t workfolio-dashboard:<sha> .
 # NEXT_PUBLIC_API_URL is public (it ships in the browser bundle) and baked at build time, so the image is
-# per environment. It is not a secret. WORKFOLIO_BUILD_COMMIT (required) is the only other build-time value.
+# per environment. It is not a secret. WORKFOLIO_BUILD_COMMIT and WORKFOLIO_ENVIRONMENT (both required)
+# are the only other build-time values.
 
-# Pinned by multi-arch index digest (node 24.23.0, bookworm-slim, 2026-12-01). Bump deliberately, never implicitly.
-ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+# Pinned by multi-arch index digest (node 24.24.0, bookworm-slim, 2026-12-30). Bump deliberately, never implicitly.
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 FROM ${NODE_IMAGE} AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true NEXT_TELEMETRY_DISABLED=1
@@ -52,6 +53,12 @@ ARG WORKFOLIO_BUILD_COMMIT
 RUN printf '%s' "$WORKFOLIO_BUILD_COMMIT" | grep -Eqx '[0-9a-f]{40}' \
  || { echo "WORKFOLIO_BUILD_COMMIT must be the full 40-hex commit (got '$WORKFOLIO_BUILD_COMMIT')" >&2; exit 1; } \
  && printf '%s\n' "$WORKFOLIO_BUILD_COMMIT" > apps/dashboard/BUILD_COMMIT && chmod 0444 apps/dashboard/BUILD_COMMIT
+# The environment whose API origin is in the bundle. Compose starts the image by digest, and Docker then ignores the
+# tag, so the tag cannot say it: the dashboard service and predeploy-check.sh compare this file.
+ARG WORKFOLIO_ENVIRONMENT
+RUN printf '%s' "$WORKFOLIO_ENVIRONMENT" | grep -Eqx '[a-z][a-z0-9-]{1,30}' \
+ || { echo "WORKFOLIO_ENVIRONMENT build arg is required (got '$WORKFOLIO_ENVIRONMENT')" >&2; exit 1; } \
+ && printf '%s\n' "$WORKFOLIO_ENVIRONMENT" > apps/dashboard/BUILD_ENVIRONMENT && chmod 0444 apps/dashboard/BUILD_ENVIRONMENT
 ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000 NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app/apps/dashboard
 USER node

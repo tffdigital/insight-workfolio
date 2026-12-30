@@ -18,7 +18,7 @@
 | §5 local subnet 172.31.249.0/24 | Local 172.31.248.0/24; CI 172.31.249.0/24 (and 172.31.247.0/24 for its second stack) | CI already used 249. |
 | §8 "same BACKUP_UPLOAD_CMD hook" | The hook exists, is **off**, and is documented as not approved (OD-5). | No upload until the owner decides. |
 | F-13 SSH pre-check (runbook §6.2) | `deploy/docker/predeploy-check.sh`, CI-tested against a live stack | Replaces a hand-typed command that depended on Docker Manager's unknown env storage. |
-| I-8 digest pinning | Not done (optional). | `BUILD_COMMIT` already proves the commit. compose.yaml has 851 bytes of headroom. |
+| I-8 digest pinning | Done 2026-12-30 (not merged): `compose.yaml` requires `WORKFOLIO_API_DIGEST` and `WORKFOLIO_DASHBOARD_DIGEST`. | Owner decision: a missing digest fails closed. `BUILD_COMMIT` proves the commit, not the bytes. |
 **Principle:** keep the architecture that already works for staging, and close the gaps. Add no services and no dependencies.
 
 ---
@@ -103,7 +103,7 @@ The change is in `docker-images.yml` (named `docker-publish.yml` since PR #24):
 
 A runtime-configurable dashboard origin would remove the per-environment image entirely. That is an application change, so it is out of scope.
 
-Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until the byte budget allows it. `BUILD_COMMIT` already proves which commit an image came from.
+I-8 (2026-12-30): `compose.yaml` pins both images by digest; local and CI builds drop the digest in `compose.build.yaml`.
 
 ### 5. Networking
 
@@ -137,7 +137,7 @@ Optional (I-8): pin by digest with `image: …@${API_DIGEST}`. Defer this until 
 | Encryption | gpg symmetric with a passphrase file owned by root, stored **outside** the volume. Same pattern as production's `BACKUP_GPG_PASSPHRASE_FILE`. |
 | Off-VPS | The same `BACKUP_UPLOAD_CMD` hook as production. The destination must **not** be production's OneDrive account (F-07). |
 | Retention | Proposed: in the volume, 7 days. **Implemented:** on the host, outside the volume, 30 daily / 12 weekly / 6 monthly. Off-VPS: owner decision (OD-5). |
-| Restore | The guide's §14 steps 1–5 (stop the volume's users, restore through a one-off container, then deploy). Known limit: the switch is two renames, not one atomic step. A restore killed between them leaves a marked volume with no database (tracker K-11; runbook §7, warning). |
+| Restore | The guide's §14 steps 1–5 (stop the volume's users, restore through a one-off container, then deploy). Known limit: the switch is two renames, not one atomic step. A restore killed between them leaves a marked volume with no database; the gate then refuses every deploy until a restore (tracker K-11; runbook §7, warning). |
 
 ### 9. Monitoring
 

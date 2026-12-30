@@ -22,7 +22,7 @@ Status labels:
 | `NODE_ENV` | development | production | production | production |
 | `WORKFOLIO_ENVIRONMENT` (required, no default; repo: done) | `local` | `staging` | `production` | n/a |
 | `WORKFOLIO_DATA_VOLUME` (required, no default; repo: done) | `insight-workfolio-local` (not external, disposable) | **`insight-workfolio-data`** (external, preserve) | `insight-workfolio-prod-data` (external, created at cutover) | Host directory `/var/lib/workfolio` |
-| Volume marker `/var/lib/workfolio/ENVIRONMENT` (repo: done) | written on first start | **must be written once** (`adopt-volume staging`, with the **published** image of the new commit) after the encrypted baseline backup and before the pre-check (runbook §6.0) | written by the first approved deploy | n/a |
+| Volume marker `/var/lib/workfolio/ENVIRONMENT` (repo: done) | written on first start | **must be written once** (`adopt-volume staging`, with the **published** image of the new commit) after the encrypted baseline backup and before the pre-check (runbook §6.0) | **not written by a deploy**: production without a database is refused; written by `volume-backup.sh import` (guide §15), rehearsed with synthetic data only | n/a |
 | Fixed container names (repo: done) | `insight-workfolio-local-api` / `-migrate` | `insight-workfolio-staging-api` / `-migrate` | `insight-workfolio-production-api` / `-migrate` | n/a |
 | DB file (inside the container) | `/var/lib/workfolio/db/workfolio.db` | same path, **inside the volume** | same path, inside its own volume | — |
 | DB file (on the host) | Docker VM | `/var/lib/docker/volumes/insight-workfolio-data/_data/db/workfolio.db` | `/var/lib/docker/volumes/insight-workfolio-prod-data/_data/db/workfolio.db` | **`/var/lib/workfolio/db/workfolio.db`** |
