@@ -10,7 +10,8 @@
 # (OneDrive not connected) -> healthcheck.sh reports that as exit 2 -> monitor.sh (WARN, alert once, FAIL
 # after the API stops) -> verify-backup.sh (restorable / pending / corrupt) -> backup-db.sh refuses to run an
 # upload command for an unencrypted backup -> backup-upload CLI refuses an unencrypted file before any network.
-# gpg encryption and a real OneDrive upload are not exercised here (no gpg on every developer machine, no tenant).
+# -> off-site bookkeeping (failed, killed, missed, corrupt) and monitor.sh around a running backup, with a stand-in
+# uploader and systemctl. gpg is the real one when installed, else a stand-in; no real OneDrive upload (no tenant).
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -219,6 +220,136 @@ out=$(cd "$api" && node --env-file="$WORKFOLIO_API_ENV" dist/cli/backup-upload.j
 set -e
 check "backup-upload CLI 'check' without a connection fails cleanly (exit 1, 'not connected', no secret echoed)" bash -c "[ $rc = 1 ] && grep -q 'not connected' <<<'$out' && ! grep -q 'REPLACE_CLIENT_SECRET' <<<'$out'"
 
+echo "8b. off-site bookkeeping: failed, killed and missed uploads"
+debug_file="$tmp/off.log"
+mkdir -p "$tmp/bin" "$tmp/remote" "$tmp/obk"
+if ! command -v gpg >/dev/null; then
+  echo "  (no gpg here: stand-in used)"
+  cat > "$tmp/bin/gpg" <<'SH'
+#!/usr/bin/env bash
+out=""; mode=enc; prev=""
+for a in "$@"; do [ "$prev" = --output ] && out=$a; [ "$a" = --decrypt ] && mode=dec; prev=$a; done
+if [ "$mode" = dec ]; then [ "$(head -c1 "$prev" | od -An -tx1 | tr -d ' ')" = 8c ] && tail -c +2 "$prev"
+else { printf '\214'; [ -n "${GPG_BREAKS:-}" ] || cat "$prev"; } > "$out"; fi
+SH
+fi
+# Stand-in uploader: $OFF = ok | fail | kill; refuses a duplicate so that one would be noticed.
+cat > "$tmp/bin/uploader" <<'SH'
+#!/usr/bin/env bash
+case "$OFF" in fail) exit 1 ;; kill) kill -9 "$PPID"; exit 1 ;; esac
+[ ! -e "$REMOTE/$(basename "$1")" ] || { echo "DUPLICATE $1"; exit 1; }
+cp "$1" "$REMOTE/"
+SH
+# Second stand-in: the first upload of a run works, the next fails; counts the tries.
+mkdir -p "$tmp/bin2"
+cat > "$tmp/bin2/uploader" <<SH
+#!/usr/bin/env bash
+n=\$((\$(cat "$tmp/tries" 2>/dev/null || echo 0) + 1)); echo \$n > "$tmp/tries"
+[ \$n = 1 ] && exec "\$REAL" "\$1"; exit 1
+SH
+chmod 700 "$tmp/bin/"* "$tmp/bin2/"*
+echo selftest-passphrase > "$tmp/pass"
+off() { local mode=$1; shift; sleep 1; set +e; env PATH="$tmp/bin:$PATH" OFF="$mode" REMOTE="$tmp/remote" WORKFOLIO_BACKUP_DIR="$tmp/obk" BACKUP_GPG_PASSPHRASE_FILE="$tmp/pass" BACKUP_UPLOAD_CMD='exec uploader "$1"' "$@" "$here/backup-db.sh" > "$tmp/off.log" 2>&1; rc=$?; set -e; }
+left() { grep -c . "$tmp/obk/.offsite-pending" || true; }
+locals() { find "$tmp/obk" -maxdepth 1 -name 'workfolio-*.gpg' | wc -l | tr -d ' '; }
+remotes() { find "$tmp/remote" -type f | wc -l | tr -d ' '; }
+off ok
+check "encrypted, uploaded, nothing pending" test "$rc/$(left)/$(locals)/$(remotes)" = 0/0/1/1
+off fail
+check "upload fails: exit 1, local backup kept, listed as pending" test "$rc/$(left)/$(locals)/$(remotes)" = 1/1/2/1
+off kill
+check "killed during the upload: still listed as pending" bash -c "[ $rc != 0 ] && [ $(left)/$(locals)/$(remotes) = 2/3/1 ]"
+off ok OFFSITE_CATCHUP_MAX=1
+check "catch-up is bounded: newest and one missed sent, one left, exit 1" test "$rc/$(left)/$(locals)/$(remotes)" = 1/1/4/3
+off ok
+check "next run sends the rest, each file once" bash -c "[ $rc/$(left)/$(locals)/$(remotes) = 0/0/5/5 ] && grep -q 'missed off-site upload recovered' '$tmp/off.log' && ! grep -q DUPLICATE '$tmp/off.log'"
+off fail; off fail
+off ok OFFSITE_CATCHUP_SECONDS=0
+check "catch-up stops starting uploads after its time limit" test "$rc/$(left)" = 1/2
+off ok PATH="$tmp/bin2:$tmp/bin:$PATH" REAL="$tmp/bin/uploader"
+check "catch-up stops at the first failed upload (newest sent, one older tried)" test "$rc/$(left)/$(cat "$tmp/tries")" = 1/2/2
+off ok
+check "and the run after that completes it" test "$rc/$(left)" = 0/0
+sent=$(remotes)
+off fail; off fail
+victim=$(tail -1 "$tmp/obk/.offsite-pending"); printf 'damaged' > "$tmp/obk/$victim"
+expired=workfolio-20200101T000000Z.db.gz.gpg; echo old > "$tmp/obk/$expired"; touch -t 202001010000 "$tmp/obk/$expired" "$tmp/obk/$victim"
+off ok OFFSITE_CATCHUP_MAX=1
+check "retention still runs when an older upload is missing, but keeps a backup that is not off-site" bash -c "[ ! -e '$tmp/obk/$expired' ] && [ -e '$tmp/obk/$victim' ]"
+check "a damaged local file is never sent; the newest and a healthy older one are" bash -c "[ $rc/$(left)/$(remotes) = 1/1/$((sent + 2)) ] && [ ! -e '$tmp/remote/$victim' ] && grep -q 'does not decrypt' '$tmp/off.log'"
+mv "$tmp/obk/$victim" "$tmp/gone"
+off ok
+check "a pending file that is gone locally is reported and dropped" bash -c "[ $rc/$(left) = 0/0 ] && grep -q 'no longer on this server' '$tmp/off.log'"
+mkdir -p "$tmp/bin3" "$tmp/remote3"; printf '#!/usr/bin/env bash\nexit 2\n' > "$tmp/bin3/grep"; chmod 700 "$tmp/bin3/grep"
+off ok PATH="$tmp/bin3:$tmp/bin:$PATH" WORKFOLIO_BACKUP_DIR="$tmp/obk3" REMOTE="$tmp/remote3"
+check "the pending list cannot be updated: exit 1, list intact" bash -c "[ $rc = 1 ] && [ \$(wc -l < '$tmp/obk3/.offsite-pending') = 1 ]"
+old=workfolio-20200102T000000Z.db.gz.gpg; mkdir -p "$tmp/obk4/.offsite-pending" "$tmp/remote4"; echo old > "$tmp/obk4/$old"; touch -t 202001020000 "$tmp/obk4/$old"
+for cmd in 'exec uploader "$1"' ''; do
+  off ok WORKFOLIO_BACKUP_DIR="$tmp/obk4" REMOTE="$tmp/remote4" BACKUP_UPLOAD_CMD="$cmd"
+  check "pending list unreadable (upload command: ${cmd:-none}): exit 1, nothing sent or removed" bash -c "[ $rc = 1 ] && [ -e '$tmp/obk4/$old' ] && [ -z \"\$(ls '$tmp/remote4')\" ]"
+done
+rmdir "$tmp/obk4/.offsite-pending"; printf %s "$old" > "$tmp/obk4/.offsite-pending"
+off ok WORKFOLIO_BACKUP_DIR="$tmp/obk4" REMOTE="$tmp/remote4" BACKUP_UPLOAD_CMD=
+check "list without a final newline: its last backup is kept by retention" test -e "$tmp/obk4/$old"
+off fail WORKFOLIO_BACKUP_DIR="$tmp/obk4" REMOTE="$tmp/remote4"
+check "and stays on the list as a name of its own" grep -qxF "$old" "$tmp/obk4/.offsite-pending"
+if [ -x "$tmp/bin/gpg" ]; then
+  before=$(locals)
+  off ok GPG_BREAKS=1
+  check "encryption that cannot be reversed: exit 1, nothing kept, nothing sent" bash -c "[ $rc/$(locals) = 1/$before ] && grep -q 'does not decrypt to what' '$tmp/off.log'"
+fi
+
+echo "8c. monitor.sh around a backup run (no false RECOVERED)"
+debug_file="$tmp/mon.log"
+cat > "$tmp/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *workfolio-backup*) cat "$UNIT" ;; *is-active*) echo active ;; esac
+SH
+printf '#!/usr/bin/env bash\n' > "$tmp/bin/journalctl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/bin/healthcheck.sh"
+cp "$here/monitor.sh" "$here/lib.sh" "$tmp/bin/"; chmod 700 "$tmp/bin/"*
+: > "$tmp/mon-alerts"
+unit() { printf 'Result=%s\nActiveState=%s\nExecMainExitTimestampMonotonic=%s\nExecMainStatus=%s\n' "$1" "$2" "$3" "${4:-0}" > "$tmp/unit"; }
+mon() { set +e; env UNIT="$tmp/unit" SYSTEMCTL="$tmp/bin/systemctl" JOURNALCTL="$tmp/bin/journalctl" WORKFOLIO_BACKUP_DIR="$tmp/obk" MONITOR_STATE_DIR="$tmp/mon" ALERT_CMD="echo \"\$1\" >> '$tmp/mon-alerts'" "$@" "$tmp/bin/monitor.sh" > "$tmp/mon.log" 2>&1; rc=$?; set -e; }
+alerts() { grep -c "$1" "$tmp/mon-alerts" || true; }
+unit success inactive 0; mon
+check "never run since boot, nothing pending: OK, no alert" test "$rc/$(alerts .)" = 0/0
+unit success activating 0; mon
+check "nightly run in progress after a good one: still OK" test "$rc/$(alerts .)" = 0/0
+unit exit-code failed 5; mon
+check "run failed: FAIL, one critical alert" test "$rc/$(alerts CRITICAL)" = 1/1
+unit success activating 5; mon
+check "retry in progress: stays FAIL, no RECOVERED" test "$rc/$(alerts RECOVERED)" = 1/0
+mon BACKUP_MAX_RUN_MINUTES=0
+check "a run that never ends is a FAIL of its own" grep -q '^FAIL: backup unit: running for' "$tmp/mon.log"
+unit success failed 5; mon
+check "systemctl reset-failed after the failure: stays FAIL, no RECOVERED" test "$rc/$(alerts RECOVERED)" = 1/0
+unit success inactive 0; mon
+check "reboot after the failure: stays FAIL, no RECOVERED" test "$rc/$(alerts RECOVERED)" = 1/0
+unit success inactive 7 1; mon
+check "rerun failed and reset-failed before the next check: stays FAIL" test "$rc/$(alerts RECOVERED)" = 1/0
+mkdir "$tmp/mon-new"; echo "FAIL $(date +%s)" > "$tmp/mon-new/state"
+unit success activating 0; mon MONITOR_STATE_DIR="$tmp/mon-new"
+check "first check of this version falls into a run, alert open: stays FAIL" test "$rc/$(alerts RECOVERED)" = 1/0
+: > "$tmp/unit"; mon MONITOR_STATE_DIR="$tmp/mon-new"
+check "systemctl gives no answer: FAIL, but not remembered" bash -c "[ $rc = 1 ] && [ ! -e '$tmp/mon-new/backup-result' ]"
+# State files that cannot be written (as on a full disk): directories in their place fail the same way, also for root.
+mkdir -p "$tmp/mon-full/backup-result" "$tmp/mon-full/backup-running"; before=$(alerts CRITICAL)
+unit exit-code failed 5; mon MONITOR_STATE_DIR="$tmp/mon-full"
+check "state files not writable: the alert still goes out" test "$rc/$(alerts CRITICAL)" = "1/$((before + 1))"
+mkdir "$tmp/obk2"; cp "$tmp/obk/"workfolio-*.gpg "$tmp/obk2/"; mkdir "$tmp/obk2/.offsite-pending"
+unit success inactive 9; mon MONITOR_STATE_DIR="$tmp/mon-new" WORKFOLIO_BACKUP_DIR="$tmp/obk2"
+check "off-site list unreadable: FAIL, not silence" bash -c "[ $rc = 1 ] && grep -q 'cannot read' '$tmp/mon.log'"
+date -u +workfolio-%Y%m%dT%H%M%SZ.db.gz.gpg > "$tmp/obk/.offsite-pending"; echo >> "$tmp/obk/.offsite-pending"
+unit success activating 5; mon
+check "upload in progress and a blank line are not counted as missing" grep -q '^backup off-site: nothing left over' "$tmp/mon.log"
+echo workfolio-20200101T000000Z.db.gz.gpg > "$tmp/obk/.offsite-pending"
+unit success inactive 9; mon
+check "unit fine but an older backup is not off-site: FAIL, named separately from the local backup" bash -c "[ $rc/$(alerts RECOVERED) = 1/0 ] && grep -q '^FAIL: backup off-site: 1 ' '$tmp/mon.log' && grep -q '^backup: a backup younger' '$tmp/mon.log'"
+: > "$tmp/obk/.offsite-pending"; mon
+check "run finished and nothing pending: RECOVERED once" test "$rc/$(alerts RECOVERED)" = 0/1
+
+debug_file=""
 echo "9. syntax of every script"
 for s in "$here"/*.sh; do check "bash -n $(basename "$s")" bash -n "$s"; done
 

@@ -52,7 +52,34 @@ export interface StoredItem {
 }
 
 /** Storage failed or is unreachable. Message carries no secrets, tokens, paths or response bodies. */
-export class StorageError extends Error {}
+export class StorageError extends Error {
+  /**
+   * `transient`: the same call may succeed later (network, throttling, 5xx); only the backup uploader acts on it.
+   * `retryAfterMs`: how long the provider asked to wait.
+   */
+  constructor(
+    message: string,
+    readonly transient = false,
+    readonly retryAfterMs = 0,
+  ) {
+    super(message);
+  }
+}
+
+/** A request that got no answer. Only the system's error code is kept (ECONNRESET, ENOTFOUND, ...): never the URL. */
+export const noAnswer = (op: string, err: unknown): StorageError => {
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+  const why = timedOut(err) ? "timed out" : `unreachable${typeof code === "string" && /^[A-Z][A-Z0-9_]{2,40}$/.test(code) ? `, ${code}` : ""}`;
+  return new StorageError(`${op} failed (${why})`, true);
+};
+/** Worth another try later: request timeout, throttling, server errors (not 501, nor 507 = storage full). */
+export const transientStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status !== 501 && status !== 507);
+/** Retry-After in ms (seconds or HTTP date); 0 when absent or unusable. */
+export const retryAfterMs = (res: Response) => {
+  const value = res.headers.get("retry-after") ?? "";
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+};
 
 /**
  * Team-separated layout (the same in every provider): screenshots/teams/<team id>/<employee id>/<yyyy-mm>/<id>.webp,
@@ -217,7 +244,7 @@ const retryWait = (res: Response, attempt: number) => {
 /** The Graph error code only, never its message (it can echo request data). */
 const httpFailure = async (op: string, res: Response) => {
   const code = await res.json().then((b) => (b as { error?: { code?: string } }).error?.code, () => undefined);
-  return new StorageError(`Microsoft Graph ${op} failed (HTTP ${res.status}${code ? `, ${code}` : ""})`);
+  return new StorageError(`Microsoft Graph ${op} failed (HTTP ${res.status}${code ? `, ${code}` : ""})`, transientStatus(res.status), retryAfterMs(res));
 };
 
 /**
@@ -323,7 +350,7 @@ export class GraphStorage implements FileStorage {
     for (let attempt = 0; ; attempt++) {
       const authorization = `Bearer ${await this.accessToken(reauthenticated && attempt === 0)}`;
       const res = await this.fetchFn(url, { ...init, headers: { ...init.headers, authorization }, signal: AbortSignal.timeout(timeoutMs) }).catch((err: unknown) => {
-        throw new StorageError(`Microsoft Graph ${op} failed (${timedOut(err) ? "timed out" : "unreachable"})`);
+        throw noAnswer(`Microsoft Graph ${op}`, err);
       });
       if (res.ok || okStatuses.includes(res.status)) return res;
       if (res.status === 401) {
@@ -403,7 +430,7 @@ export class GraphStorage implements FileStorage {
         body: chunk,
         signal: AbortSignal.timeout(this.timeoutMs),
       }).catch((err: unknown) => {
-        throw new StorageError(`Microsoft Graph upload failed (${timedOut(err) ? "timed out" : "unreachable"})`);
+        throw noAnswer("Microsoft Graph upload", err);
       });
       if (res.ok) return res;
       if (TRANSIENT.has(res.status) && attempt < MAX_RETRIES) {
@@ -411,7 +438,10 @@ export class GraphStorage implements FileStorage {
         await this.sleep(retryWait(res, attempt));
         continue;
       }
-      throw await httpFailure("upload", res);
+      const failure = await httpFailure("upload", res);
+      // The upload session is gone (404) or already holds this range (416: the answer to it was lost): a new
+      // session can succeed.
+      throw res.status === 404 || res.status === 416 ? new StorageError(failure.message, true) : failure;
     }
   }
 
@@ -498,7 +528,7 @@ export class GraphStorage implements FileStorage {
 /** A body that is not JSON (truncated, a proxy's HTML page, timed out mid-body) is a storage failure, not a 500. */
 const json = (res: Response, op: string): Promise<unknown> =>
   res.json().catch((err: unknown) => {
-    throw new StorageError(`Microsoft Graph ${op} failed (${timedOut(err) ? "timed out" : "invalid response"})`);
+    throw new StorageError(`Microsoft Graph ${op} failed (${timedOut(err) ? "timed out" : "invalid response"})`, true);
   });
 
 const toItem = (j: unknown): StoredItem => {

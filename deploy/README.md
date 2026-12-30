@@ -149,8 +149,17 @@ through the WAL while the API keeps writing, and produces one self-contained `.d
 sidecars), checked with `PRAGMA integrity_check`, gzip'd, gpg-encrypted (AES-256, symmetric, passphrase in
 `BACKUP_GPG_PASSPHRASE_FILE`), `0600`, then handed to `BACKUP_UPLOAD_CMD`. Local retention: `BACKUP_KEEP_DAYS`
 (30) nightly files; `pre-restore-*` directories are never auto-deleted. Every run is one `systemctl status
-workfolio-backup` result; `monitor.sh` fails when the newest file is older than `BACKUP_MAX_AGE_HOURS` or the
-last run did not succeed.
+workfolio-backup` result. `monitor.sh` reports three things separately: the newest local file is older than
+`BACKUP_MAX_AGE_HOURS`, backups exist that never reached off-site storage, the last **finished** run failed (a run
+in progress or a reboot is not a recovery).
+
+**Failed uploads repair themselves.** The uploader retries temporary failures (no answer, throttling, 5xx) for up to
+20 minutes, honouring `Retry-After`; a revoked sign-in, missing permission or full storage fails at once. A backup
+whose upload did not succeed stays listed in `/var/backups/workfolio/.offsite-pending`; the next run sends its own
+backup first, then up to 7 listed ones (each test-decrypted before). A file already off-site is not sent twice. A
+listed file is exempt from the 30-day retention; one that no longer decrypts keeps the alert on until its line is
+removed from that list by hand.
+The unit's `TimeoutStartSec` (75 min) needs the unit file reinstalled; everything else ships with the release.
 
 **Never copy `workfolio.db` with `cp`/`rsync` while the API runs**: in WAL mode the newest committed
 pages may still be in `workfolio.db-wal`, so the `.db` file alone can be inconsistent. If you must copy the
@@ -179,6 +188,7 @@ Evaluation against the alternatives:
   process refreshed last is followed by the other (`apps/api/test/onedrive.e2e.test.ts` "off-site backups"
   proves the API keeps working after the CLI rotated the token). A refresh by both in the same second is the
   only race (nightly 02:30 vs the API's hourly refresh); the loser fails once and succeeds on its next try.
+  The uploader never writes back a connection that an administrator disconnected or replaced meanwhile.
 - **Retention off-site is opt-in.** `ONEDRIVE_BACKUP_KEEP_DAYS` unset (the default) means the uploader never
   deletes anything in OneDrive. When set, older `workfolio-*.db.gz.gpg` items in that folder go to the OneDrive
   recycle bin after each successful upload (recoverable there for the tenant's retention period).

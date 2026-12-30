@@ -11,6 +11,9 @@ User=workfolio
 Group=workfolio
 EnvironmentFile=-/etc/workfolio/backup.env
 ExecStart=/opt/workfolio/current/deploy/scripts/backup-db.sh
+# Longest legitimate run: a new upload retried for 20 min, then missed ones (last one started within 30 min, retried
+# for 20 min). Without a limit a hung run would block every later one.
+TimeoutStartSec=75min
 UMask=0077
 SyslogIdentifier=workfolio-backup
 Nice=10

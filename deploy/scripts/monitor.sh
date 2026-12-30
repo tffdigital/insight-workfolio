@@ -3,8 +3,11 @@
 #   OK, WARN or FAIL, from these checks, all local (loopback, journal, files):
 #   - healthcheck.sh: API /health (FAIL), /ready (WARN on 503: database or OneDrive storage down),
 #     dashboard, both units active, data filesystem (WARN at DISK_WARN_PERCENT, FAIL at 95 %)
-#   - backups: newest local backup younger than BACKUP_MAX_AGE_HOURS (FAIL), last workfolio-backup run
-#     succeeded (FAIL: covers a failed off-site upload too), backup directory readable
+#   - backups, local: newest local backup younger than BACKUP_MAX_AGE_HOURS (FAIL), backup directory readable
+#   - backups, off-site: none left over from an earlier run (FAIL; backup-db.sh's .offsite-pending)
+#   - backups, unit: last FINISHED workfolio-backup run succeeded (FAIL). systemd reports "success" while a run is
+#     in progress and after a reboot; the last finished result is kept instead, so neither looks like a recovery.
+#     A run longer than BACKUP_MAX_RUN_MINUTES is a FAIL
 #   - OneDrive: storage failures logged by the API in the last LOG_WINDOW_MINUTES (WARN; "Screenshot storage
 #     failed", "Timelapse upload/delete ... failed", "reconnect OneDrive"); needs the workfolio user in the
 #     systemd-journal group (install-vps.sh). While OneDrive is intentionally not connected, set
@@ -37,6 +40,7 @@
 : "${ALERT_NTFY_MIN_LEVEL:=FAIL}"
 : "${ALERT_REPEAT_MINUTES:=360}"
 : "${BACKUP_MAX_AGE_HOURS:=30}"
+: "${BACKUP_MAX_RUN_MINUTES:=90}"
 : "${TIMELAPSE_SCRATCH_WARN_MB:=1024}"
 : "${LOG_WINDOW_MINUTES:=6}"
 : "${TIMELAPSE_DIR:=$WORKFOLIO_DATA/tmp/timelapses}"
@@ -118,13 +122,53 @@ if [ -d "$WORKFOLIO_BACKUP_DIR" ]; then
   newest=$(find "$WORKFOLIO_BACKUP_DIR" -maxdepth 1 -type f -name 'workfolio-*.db.gz*' -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))" 2>/dev/null | head -1 || true)
   if [ -n "$newest" ]; then note "backup: a backup younger than ${BACKUP_MAX_AGE_HOURS}h exists"
   else fail "backup: no backup younger than ${BACKUP_MAX_AGE_HOURS}h in $WORKFOLIO_BACKUP_DIR"; fi
+  # A backup younger than the longest run may still be uploading (if that run failed, the unit check says so).
+  limit=$(($(date +%s) - BACKUP_MAX_RUN_MINUTES * 60))
+  limit=$(date -u -d "@$limit" +%Y%m%dT%H%M%SZ 2>/dev/null || date -u -r "$limit" +%Y%m%dT%H%M%SZ)
+  offsite=0
+  pending="$WORKFOLIO_BACKUP_DIR/.offsite-pending"
+  if [ -f "$pending" ] && [ -r "$pending" ]; then
+    offsite=$(awk -v limit="workfolio-$limit" 'NF && $0 < limit { n++ } END { print n + 0 }' "$pending") || offsite=unreadable
+  elif [ -e "$pending" ]; then offsite=unreadable; fi
+  if [ "$offsite" = 0 ]; then note "backup off-site: nothing left over"
+  elif [ "$offsite" = unreadable ]; then fail "backup off-site: cannot read $pending"
+  else fail "backup off-site: $offsite backup(s) exist only on this server (upload failed; the next run retries)"; fi
 else
   fail "backup: $WORKFOLIO_BACKUP_DIR missing or unreadable"
 fi
 if [ "$SYSTEMCTL" != ":" ] && command -v "$SYSTEMCTL" >/dev/null 2>&1; then
-  result=$("$SYSTEMCTL" show "$BACKUP_SERVICE.service" -p Result --value 2>/dev/null || echo unknown)
+  unit=$("$SYSTEMCTL" show "$BACKUP_SERVICE.service" -p Result -p ActiveState -p ExecMainStatus -p ExecMainExitTimestampMonotonic 2>/dev/null || true)
+  prop() { sed -n "s/^$1=//p" <<<"$unit"; }
+  # Writing these two files must never stop the monitor (full disk): the alert matters more.
+  settled="$MONITOR_STATE_DIR/backup-result"    # "<result> <exit time>" of the last finished run
+  running="$MONITOR_STATE_DIR/backup-running"   # when the current run was first seen; empty = none
+  mkdir -p "$MONITOR_STATE_DIR" 2>/dev/null || true
+  read -r result ended < <(cat "$settled" 2>/dev/null; echo) || true
+  stamp=$(prop ExecMainExitTimestampMonotonic)
+  now_result=$(prop Result)
+  # reset-failed clears Result but not the exit code of the run.
+  code=$(prop ExecMainStatus)
+  if [ "$now_result" = success ] && [ "${code:-0}" != 0 ]; then now_result=exit-code; fi
+  if [ "$(prop ActiveState)" = activating ]; then
+    since=$(cat "$running" 2>/dev/null || true)
+    if ! [[ "$since" =~ ^[0-9]+$ ]]; then since=$(date +%s); { echo "$since" > "$running"; } 2>/dev/null || true; fi
+    minutes=$((($(date +%s) - since) / 60))
+    note "backup unit: running (seen for ${minutes} min)"
+    [ "$minutes" -lt "$BACKUP_MAX_RUN_MINUTES" ] || fail "backup unit: running for ${minutes} min (journalctl -u $BACKUP_SERVICE)"
+    # First check ever falls into a run: the earlier result is not known, so an open alert stays open.
+    if [ -z "$result" ] && grep -q '^FAIL ' "$MONITOR_STATE_DIR/state" 2>/dev/null; then result="unknown until this run ends"; fi
+  else
+    { : > "$running"; } 2>/dev/null || true
+    if [ -z "$now_result" ]; then result="unknown (systemctl gave no answer)"
+    # Exit time 0 = not run since boot. "success" with the exit time of a known failure = systemctl reset-failed.
+    elif [ "$now_result" != success ] || { [ "${stamp:-0}" != 0 ] && [ "$stamp" != "$ended" ]; }; then
+      result=$now_result
+      { echo "$result $stamp" > "$settled"; } 2>/dev/null || true
+    fi
+  fi
+  result=${result:-success}
   case "$result" in
-    success|"") note "backup unit: last run ok" ;;
+    success) note "backup unit: last finished run ok" ;;
     *) fail "backup unit: last run ended with '$result' (journalctl -u $BACKUP_SERVICE; an off-site upload failure ends here too)" ;;
   esac
 fi

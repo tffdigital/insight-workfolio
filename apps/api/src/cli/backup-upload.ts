@@ -16,24 +16,60 @@
  * - Refuses anything that is not a gpg-encrypted backup (name workfolio-<ts>.db.gz.gpg and an OpenPGP
  *   symmetric-key packet as the first byte): the database holds personal data and never leaves the VPS in
  *   the clear.
- * - The size Graph confirms must equal the local size, else the remote item is deleted and the command fails
- *   (backup-db.sh then fails the run: visible in `systemctl status workfolio-backup` and to monitor.sh).
+ * - The size (and QuickXorHash, when reported) Graph confirms must equal the local file's, else the remote item is
+ *   deleted and the command fails (backup-db.sh then fails the run: visible in `systemctl status workfolio-backup`
+ *   and to monitor.sh).
+ * - Safe to repeat: a file already off-site with the same size and hash is not sent again.
+ * - Temporary failures (no answer, throttling, 5xx) are retried with growing, jittered waits for at most
+ *   RETRY_BUDGET_MS, never sooner than Retry-After asks (after GraphStorage's own two short retries). Permanent ones (revoked sign-in, no permission, storage full)
+ *   fail at once.
  * - Off-site retention only when ONEDRIVE_BACKUP_KEEP_DAYS is set: older workfolio-*.db.gz.gpg items in that
  *   folder are moved to the OneDrive recycle bin after a successful upload. Unset: nothing is ever deleted.
  * Exit codes: 0 done, 1 failed, 2 refused (not configured, not connected, not an encrypted backup).
  * Output never contains a token, the client secret or the key file's content.
  */
 import { existsSync } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ConfigService } from "@nestjs/config";
 import { type Env, validateEnv } from "../config/env.js";
-import { GraphStorage, StorageError } from "../screenshots/storage.js";
+import { GraphStorage, quickXorHash, StorageError } from "../screenshots/storage.js";
 import { OneDriveService } from "../storage/onedrive.js";
 
 const BACKUP_NAME = /^workfolio-(\d{4})(\d{2})(\d{2})T\d{6}Z\.db\.gz\.gpg$/;
 const DAY_MS = 86_400_000;
+/** No new attempt starts after this. workfolio-backup.service's TimeoutStartSec leaves room for it. */
+const RETRY_BUDGET_MS = 20 * 60_000;
+const FIRST_WAIT_MS = 30_000;
+const MAX_WAIT_MS = 5 * 60_000;
+
+/** Replaced in tests. */
+export interface Clock {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+const realClock: Clock = { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
+
+/** Repeats `op` while it fails with a transient StorageError and the budget lasts; any other error is final. */
+async function withRetry<T>(op: () => Promise<T>, out: (line: string) => void, clock: Clock): Promise<T> {
+  const deadline = clock.now() + RETRY_BUDGET_MS;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await op();
+    } catch (err) {
+      if (!(err instanceof StorageError) || !err.transient) throw err;
+      const backoff = Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** (attempt - 1));
+      const wait = Math.round(Math.max(backoff / 2, err.retryAfterMs) + (Math.random() * backoff) / 2);
+      if (clock.now() + wait > deadline) {
+        out(`giving up after ${attempt} attempt(s)`);
+        throw err;
+      }
+      out(`attempt ${attempt}: ${err.message}; next try in ${Math.ceil(wait / 1000)} s`);
+      await clock.sleep(wait);
+    }
+  }
+}
 
 /** OpenPGP packet tag 3 (symmetric-key encrypted session key): old format 0x8c–0x8f, new format 0xc3. */
 async function looksEncrypted(file: string): Promise<boolean> {
@@ -52,7 +88,7 @@ const backupDate = (name: string) => {
   return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
 };
 
-export async function run(argv: string[], rawEnv: NodeJS.ProcessEnv, out: (line: string) => void = (l) => process.stdout.write(`${l}\n`)): Promise<number> {
+export async function run(argv: string[], rawEnv: NodeJS.ProcessEnv, out: (line: string) => void = (l) => process.stdout.write(`${l}\n`), clock: Clock = realClock): Promise<number> {
   const [command, file] = argv;
   if (!["upload", "check", "list"].includes(command ?? "")) {
     out("usage: backup-upload.js upload <file.db.gz.gpg> | check | list");
@@ -80,6 +116,12 @@ export async function run(argv: string[], rawEnv: NodeJS.ProcessEnv, out: (line:
   // The API's own OneDrive connection, from the same env and token file; no Nest container needed.
   const config = { get: (key: keyof Env) => env[key] } as unknown as ConfigService<Env, true>;
   const onedrive = new OneDriveService(config);
+  if (command !== "upload") return attempt(command!, "", 0, env, onedrive, folder, out);
+  return withRetry(() => attempt(command, file!, size, env, onedrive, folder, out), out, clock);
+}
+
+/** One attempt, start to finish; repeating it is safe. */
+async function attempt(command: string, file: string, size: number, env: Env, onedrive: OneDriveService, folder: string, out: (line: string) => void): Promise<number> {
   const target = await onedrive.ensureSubfolder(env.ONEDRIVE_BACKUP_FOLDER);
   const { tenantId, clientId } = onedrive.cfg!;
   const storage = new GraphStorage({ tenantId, clientId, driveId: target.driveId, folderId: target.folderId, folder, permanentDelete: false }, undefined, undefined, undefined, {
@@ -96,14 +138,20 @@ export async function run(argv: string[], rawEnv: NodeJS.ProcessEnv, out: (line:
     return 0;
   }
 
-  const name = basename(file!);
-  const stored = await storage.putFile(name, file!);
-  if (stored.size !== size) {
-    await storage.delete(name).catch(() => {});
-    out(`FAILED: OneDrive confirmed ${stored.size} bytes for ${name}, local file is ${size}; remote copy removed`);
-    return 1;
+  const name = basename(file);
+  const hash = quickXorHash(await readFile(file));
+  const same = (s: { size: number; quickXorHash?: string } | null) => s?.size === size && (s.quickXorHash === undefined || s.quickXorHash === hash);
+  if (items.some((i) => i.name === name) && same(await storage.stat(name))) {
+    out(`already off-site: ${name} (${size} bytes) in ${folder}`);
+  } else {
+    const stored = await storage.putFile(name, file);
+    if (!same(stored)) {
+      await storage.delete(name).catch(() => {});
+      out(`FAILED: OneDrive confirmed ${stored.size} bytes for ${name}, local file is ${size}${stored.size === size ? ", content hash differs" : ""}; remote copy removed`);
+      return 1;
+    }
+    out(`uploaded ${name} (${size} bytes) to ${folder}`);
   }
-  out(`uploaded ${name} (${size} bytes) to ${folder}`);
 
   const keep = env.ONEDRIVE_BACKUP_KEEP_DAYS;
   if (keep) {
@@ -125,7 +173,7 @@ async function listBackups(storage: GraphStorage, target: { driveId: string; fol
   while (url) {
     const res = await storage.call("list", url);
     const page = (await res.json().catch(() => null)) as { value?: { name?: unknown; size?: unknown; folder?: unknown }[]; "@odata.nextLink"?: unknown } | null;
-    if (!page || !Array.isArray(page.value)) throw new StorageError("Microsoft Graph list failed (invalid response)");
+    if (!page || !Array.isArray(page.value)) throw new StorageError("Microsoft Graph list failed (invalid response)", true);
     for (const v of page.value) if (typeof v.name === "string" && BACKUP_NAME.test(v.name) && !v.folder) found.push({ name: v.name, size: typeof v.size === "number" ? v.size : 0 });
     url = typeof page["@odata.nextLink"] === "string" ? page["@odata.nextLink"] : undefined;
   }

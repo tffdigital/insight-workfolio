@@ -10,7 +10,7 @@ import { CurrentUser, Public, readCookie, RequirePermission } from "../auth/auth
 import type { AuthContext } from "../auth/auth.service.js";
 import { type Env, ONEDRIVE_CALLBACK_PATH } from "../config/env.js";
 import { DATABASE } from "../database/database.module.js";
-import { type GraphAuth, StorageError, teamFolder } from "../screenshots/storage.js";
+import { type GraphAuth, noAnswer, retryAfterMs, StorageError, teamFolder, transientStatus } from "../screenshots/storage.js";
 
 /**
  * Microsoft OneDrive (the dedicated IT storage account's own OneDrive) through Microsoft Graph, DELEGATED:
@@ -49,7 +49,6 @@ const TIMEOUT_MS = 30_000;
 export const ONEDRIVE_BINDING_COOKIE = "wf_onedrive_oauth";
 const random = () => randomBytes(32).toString("base64url");
 const sha256 = (s: string) => createHash("sha256").update(s).digest();
-const timedOut = (err: unknown) => (err as Error)?.name === "TimeoutError" || (err as Error)?.name === "AbortError";
 
 export interface OneDriveConfig {
   tenantId: string;
@@ -154,25 +153,25 @@ async function tokenRequest(fetchFn: typeof fetch, tenantId: string, form: Recor
     body: new URLSearchParams(form),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   }).catch((err: unknown) => {
-    throw new StorageError(`Microsoft token request failed (${timedOut(err) ? "timed out" : "unreachable"})`);
+    throw noAnswer("Microsoft token request", err);
   });
   const body = (await res.json().catch(() => null)) as (Partial<TokenResponse> & { error?: unknown }) | null;
   if (!res.ok) {
     const code = typeof body?.error === "string" && /^\w{1,64}$/.test(body.error) ? body.error : `HTTP ${res.status}`;
     if (code === "invalid_grant") throw new StorageError("OneDrive authorization expired or was revoked; reconnect OneDrive");
-    throw new StorageError(`Microsoft token request failed (${code})`);
+    throw new StorageError(`Microsoft token request failed (${code})`, transientStatus(res.status) || code === "temporarily_unavailable", retryAfterMs(res));
   }
-  if (typeof body?.access_token !== "string" || typeof body.expires_in !== "number") throw new StorageError("Microsoft token request failed (invalid response)");
+  if (typeof body?.access_token !== "string" || typeof body.expires_in !== "number") throw new StorageError("Microsoft token request failed (invalid response)", true);
   return body as TokenResponse;
 }
 
 async function graphJson(fetchFn: typeof fetch, token: string, op: string, url: string, init: RequestInit = {}, ok: number[] = []): Promise<{ status: number; body: unknown }> {
   const res = await fetchFn(url, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((err: unknown) => {
-    throw new StorageError(`Microsoft Graph ${op} failed (${timedOut(err) ? "timed out" : "unreachable"})`);
+    throw noAnswer(`Microsoft Graph ${op}`, err);
   });
   if (!res.ok && !ok.includes(res.status)) {
     const code = await res.json().then((b) => (b as { error?: { code?: unknown } }).error?.code, () => undefined);
-    throw new StorageError(`Microsoft Graph ${op} failed (HTTP ${res.status}${typeof code === "string" && /^\w{1,64}$/.test(code) ? `, ${code}` : ""})`);
+    throw new StorageError(`Microsoft Graph ${op} failed (HTTP ${res.status}${typeof code === "string" && /^\w{1,64}$/.test(code) ? `, ${code}` : ""})`, transientStatus(res.status), retryAfterMs(res));
   }
   return { status: res.status, body: await res.json().catch(() => null) };
 }
@@ -263,14 +262,20 @@ export class OneDriveService implements GraphAuth {
       grant_type: "refresh_token",
       refresh_token: c.refreshToken,
       scope: oneDriveScopes(cfg.mailSend),
-    }).catch((err: unknown) => {
+    }).catch(async (err: unknown) => {
       this.access = null;
+      // Refused, but the other process renewed the token since it was read: not a lost authorization.
+      const onDisk = await readOneDriveConnection(cfg.tokenFile, cfg.tokenKey).catch(() => null);
+      if (err instanceof StorageError && !err.transient && onDisk && onDisk.refreshToken !== c.refreshToken) throw new StorageError("OneDrive token was renewed by another process meanwhile; try again", true);
       throw err;
     });
     if (t.scope !== undefined && !scopesAcceptable(t.scope)) throw new StorageError("OneDrive token carries a scope beyond Files.ReadWrite and Mail.Send; refusing to use it");
     if (gen !== this.generation) throw new StorageError("OneDrive was reconnected or disconnected meanwhile; try again");
     if (t.scope !== undefined) this.mailSendGranted = /(^|[\s/])mail\.send(\s|$)/i.test(t.scope);
     if (t.refresh_token && t.refresh_token !== c.refreshToken) {
+      // Another process shares this file: never bring back a connection an administrator removed or replaced meanwhile.
+      const onDisk = await readOneDriveConnection(cfg.tokenFile, cfg.tokenKey);
+      if (onDisk?.connectedAt !== c.connectedAt) throw new StorageError("OneDrive was reconnected or disconnected meanwhile; try again");
       const next = { ...c, refreshToken: t.refresh_token };
       await writeOneDriveConnection(cfg.tokenFile, cfg.tokenKey, next).catch(() => {
         throw new StorageError("ONEDRIVE_TOKEN_FILE could not be written");

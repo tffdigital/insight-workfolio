@@ -42,6 +42,8 @@ const ms = {
   subfolders: new Set<string>(), // children of the app folder created by name (id `fld:<name>`)
   calls: [] as { url: string; auth: string | null; body: string }[],
   n: 0,
+  /** Failure injection: called first for every Microsoft request; a Response is the answer, a throw is a dead connection. */
+  fault: null as ((url: string, method: string) => Response | void | Promise<Response | void>) | null,
 };
 const realFetch = globalThis.fetch;
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -51,6 +53,8 @@ globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}
   const method = init.method ?? "GET";
   const auth = new Headers(init.headers).get("authorization");
   ms.calls.push({ url, auth, body: init.body instanceof URLSearchParams || typeof init.body === "string" ? init.body.toString() : "" });
+  const injected = await ms.fault?.(url, method);
+  if (injected) return injected;
   if (url === `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`) {
     const f = init.body as URLSearchParams;
     if (f.get("client_secret") !== SECRET) return json(401, { error: "invalid_client" });
@@ -129,8 +133,8 @@ const { AppModule } = await import("../dist/app.module.js");
 const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { hashPassword } = await import("../dist/auth/crypto.js");
-const { readOneDriveConnection, scopesAcceptable, oneDriveScopes } = await import("../dist/storage/onedrive.js");
-const { SCREENSHOT_STORAGE, ONEDRIVE_AUTH } = await import("../dist/screenshots/storage.js");
+const { readOneDriveConnection, writeOneDriveConnection, scopesAcceptable, oneDriveScopes } = await import("../dist/storage/onedrive.js");
+const { SCREENSHOT_STORAGE, ONEDRIVE_AUTH, quickXorHash } = await import("../dist/screenshots/storage.js");
 const { run: backupUpload } = await import("../dist/cli/backup-upload.js");
 const { TimelapseService } = await import("../dist/screenshots/timelapse.service.js");
 const { TIMELAPSE_ENCODER } = await import("../dist/screenshots/timelapse-encoder.js");
@@ -365,6 +369,150 @@ describe("OneDrive (IT storage account, delegated Files.ReadWrite) — MOCKED Mi
     assert.ok(lines.some((l) => l.includes("removed off-site backup older than 30 days")));
     // the backup folder can never be the screenshot or timelapse folder (env validation)
     for (const bad of ["screenshots", "timelapses", "Timelapses"]) await assert.rejects(upload(["check"], { ONEDRIVE_BACKUP_FOLDER: bad }), /screenshot or timelapse folder/);
+  });
+
+  test("off-site backups under failure: transient ones retried (bounded, Retry-After), permanent ones not, never sent twice", async () => {
+    const NAME = "workfolio-20261229T023839Z.db.gz.gpg";
+    const KEY = `db-backups/${NAME}`;
+    const file = join(DIR, NAME);
+    writeFileSync(file, Buffer.concat([Buffer.from([0x8c]), randomBytes(9000)]));
+    const isChunk = (url: string, method: string) => url.includes("/__upload/") && method === "PUT";
+    const isToken = (url: string) => url.includes("/oauth2/v2.0/token");
+    const dead = (code: string) => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code, message: "https://tenant.example/upload?tempauth=LEAK" } });
+    };
+    let lines: string[] = [];
+    let waits: number[] = [];
+    let puts = 0;
+    /** One uploader run with a fake clock. `fault` gets the 1-based count of requests matching `on`. */
+    const go = async (on: (url: string, method: string) => boolean, fault: (n: number) => Response | void | Promise<Response | void>, target = file) => {
+      lines = [];
+      waits = [];
+      puts = 0;
+      let n = 0;
+      let now = 0;
+      ms.fault = (url, method) => {
+        if (isChunk(url, method)) puts++;
+        return on(url, method) ? fault(++n) : undefined;
+      };
+      const clock = { now: () => now, sleep: async (t: number) => void (waits.push(t), (now += t)) };
+      try {
+        return await backupUpload(["upload", target], process.env, (l) => lines.push(l), clock);
+      } catch (err) {
+        lines.push(String((err as Error).message));
+        return 1;
+      } finally {
+        ms.fault = null;
+        for (const line of lines) for (const leak of [SECRET, ms.refresh!, "tempauth", "at-", "__upload"]) assert.ok(!line.includes(leak), `output never shows ${leak}: ${line}`);
+      }
+    };
+    const reset = () => ms.files.delete(KEY);
+    const stored = () => Buffer.from(ms.files.get(KEY) ?? []).equals(readFileSync(file));
+
+    // The incident of 2026-12-29: the connection for the file itself dies once. Recovered by the next attempt.
+    assert.equal(await go(isChunk, (n) => (n === 1 ? dead("ECONNRESET") : undefined)), 0, lines.join("\n"));
+    assert.ok(stored() && waits.length === 1 && waits[0]! >= 15_000 && waits[0]! <= 30_000, String(waits));
+    assert.ok(lines.some((l) => l.includes("Microsoft Graph upload failed (unreachable, ECONNRESET)")));
+
+    // Already there: nothing is sent, and it still succeeds. Same size but other content is replaced.
+    assert.equal(await go(isChunk, () => {}), 0);
+    assert.ok(puts === 0 && lines.some((l) => l.startsWith("already off-site")));
+    const hashed = (b: Uint8Array) => json(200, { id: "x", size: b.length, file: { hashes: { quickXorHash: quickXorHash(b) } } });
+    assert.equal(await go((u, m) => m === "GET" && u.includes(`${NAME}?`), () => hashed(randomBytes(9001))), 0);
+    assert.equal(puts, 1, "same size, different hash: sent again");
+
+    // The answer to the last chunk is lost after Microsoft stored it: the retry finds the file, no second copy.
+    reset();
+    assert.equal(await go(isChunk, () => (ms.files.set(KEY, readFileSync(file)), dead("UND_ERR_SOCKET"))), 0);
+    assert.ok(puts === 1 && stored() && lines.some((l) => l.startsWith("already off-site")));
+
+    // Upload session lost between chunks: a new session is made.
+    reset();
+    assert.equal(await go(isChunk, (n) => (n === 1 ? json(404, { error: { code: "itemNotFound" } }) : undefined)), 0);
+    assert.ok(stored());
+
+    reset();
+    assert.equal(await go(isChunk, (n) => (n === 1 ? json(416, { error: { code: "invalidRange" } }) : undefined)), 0);
+    assert.ok(stored());
+    // Answers cut off half-way (list, then token).
+    for (const on of [(u: string) => u.includes("/children?"), isToken]) {
+      reset();
+      ms.access.clear();
+      assert.equal(await go(on, (n) => (n === 1 ? new Response('{"val', { status: 200 }) : undefined)), 0, lines.join("\n"));
+      assert.ok(stored() && waits.length === 1);
+    }
+
+    // DNS, token endpoint and 5xx failures anywhere in the run.
+    reset();
+    ms.access.clear();
+    assert.equal(await go(isToken, (n) => (n === 1 ? dead("ENOTFOUND") : n === 2 ? json(503, { error: "temporarily_unavailable" }) : undefined)), 0);
+    assert.ok(stored() && waits.length === 2);
+
+    // 429: never sooner than Retry-After, seconds or date (3 per attempt: GraphStorage's own short retries first).
+    reset();
+    const throttled = (after: string) => new Response("{}", { status: 429, headers: { "retry-after": after } });
+    const isList = (u: string) => u.includes("/children?");
+    ms.access.add("unused");
+    assert.equal(await go((u) => u.includes("/items/fld-app:/db-backups?"), (n) => (n === 1 ? throttled("400") : undefined)), 0);
+    assert.ok(waits[0]! >= 400_000, String(waits));
+    reset();
+    assert.equal(await go((u) => u.includes("/items/fld-app:/db-backups?"), (n) => (n === 1 ? throttled(new Date(Date.now() + 200_000).toUTCString()) : undefined)), 0);
+    assert.ok(waits[0]! >= 190_000, String(waits));
+    // Asked to wait longer than the budget: gives up now instead of ignoring it.
+    reset();
+    assert.equal(await go((u) => u.includes("/items/fld-app:/db-backups?"), () => throttled("7200")), 1);
+    assert.ok(waits.length === 0 && lines.some((l) => l.startsWith("giving up after 1 attempt")));
+
+    // Retries end: waits grow, stay under the budget, and the failure is reported.
+    assert.equal(await go(isChunk, () => dead("ETIMEDOUT")), 1);
+    assert.ok(waits.length >= 4 && waits.length <= 9 && waits.reduce((a, b) => a + b) <= 20 * 60_000 && waits.at(-1)! > waits[0]!, String(waits));
+    assert.ok(waits.some((w) => w % 1000), "waits are jittered");
+    assert.ok(!ms.files.has(KEY) && lines.at(-1)!.includes("ETIMEDOUT"));
+
+    // Permanent: one attempt, no waiting. No permission, storage full, revoked sign-in, bad secret.
+    for (const [on, answer, text] of [
+      [isList, () => json(403, { error: { code: "accessDenied" } }), "accessDenied"],
+      [isChunk, () => json(507, { error: { code: "quotaLimitReached" } }), "quotaLimitReached"],
+      [isToken, () => json(400, { error: "invalid_grant" }), "reconnect OneDrive"],
+      [isToken, () => json(401, { error: "invalid_client" }), "invalid_client"],
+    ] as const) {
+      ms.access.clear();
+      assert.equal(await go(on, answer), 1, text);
+      assert.ok(waits.length === 0 && lines.at(-1)!.includes(text), `${text}: ${lines.join(" | ")}`);
+    }
+    assert.ok(!ms.files.has(KEY));
+
+    // Stored content that does not match is removed and reported.
+    assert.equal(await go(isChunk, () => (ms.files.set(KEY, randomBytes(9001)), json(201, { id: "x", size: 9001, file: { hashes: { quickXorHash: "AAAA" } } }))), 1);
+    assert.ok(!ms.files.has(KEY) && lines.at(-1)!.includes("content hash differs"));
+
+    // The access token is rejected mid-run (expired early): renewed inside the attempt.
+    assert.equal(await go(isList, (n) => (n === 1 ? json(401, { error: { code: "InvalidAuthenticationToken" } }) : undefined)), 0);
+    assert.ok(waits.length === 0 && stored());
+
+    // The API renews the shared token while this process is asking: refused once, then the new token is used.
+    reset();
+    const key = Buffer.from(process.env.ONEDRIVE_TOKEN_KEY!, "base64");
+    const conn = (await readOneDriveConnection(TOKEN_FILE, key))!;
+    assert.equal(
+      await go(isToken, async (n) => {
+        if (n !== 1) return;
+        ms.refresh = "rt-from-api";
+        await writeOneDriveConnection(TOKEN_FILE, key, { ...conn, refreshToken: ms.refresh });
+      }),
+      0,
+      lines.join("\n"),
+    );
+    assert.ok(waits.length === 1 && stored() && lines.some((l) => l.includes("renewed by another process")));
+
+    // An administrator disconnects during the refresh: the uploader must not bring the connection back.
+    const saved = (await readOneDriveConnection(TOKEN_FILE, key))!;
+    const bytes = readFileSync(TOKEN_FILE);
+    assert.equal(await go(isToken, () => rmSync(TOKEN_FILE)), 1);
+    assert.ok(!existsSync(TOKEN_FILE) && lines.at(-1)!.includes("disconnected meanwhile"));
+    writeFileSync(TOKEN_FILE, bytes, { mode: 0o600 });
+    await writeOneDriveConnection(TOKEN_FILE, key, { ...saved, refreshToken: ms.refresh! });
+    reset();
   });
 
   test("revoked authorization: clear 'reconnect' error, nothing marked stored; disconnect forgets the connection", async () => {
