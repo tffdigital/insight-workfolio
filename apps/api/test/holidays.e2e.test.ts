@@ -45,7 +45,8 @@ before(async () => {
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
   adminId = randomUUID();
-  await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [adminId, await hashPassword(PASSWORD)] });
+  // A Super Admin: only that identity decides leave (B10).
+  await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [adminId, await hashPassword(PASSWORD)] });
   admin = (await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } })).res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   const e = await api("/employees", { method: "POST", cookie: admin, body: { email: "hol@example.com", employeeCode: "HOL-1", fullName: "Holiday Worker", timezone: "UTC" } });
   await api("/auth/setup-password", { method: "POST", body: { token: e.body.setup.token, password: PASSWORD } });
@@ -104,15 +105,15 @@ test("the daily view (W18) labels a holiday HOLIDAY, never ABSENT; other workday
   assert.equal(w.items[0].holiday, null);
 });
 
-test("leave days skip holidays: a range over a holiday uses one day less of the balance", async () => {
+test("leave days skip holidays: a range over a holiday uses one day less of the entitlement (B4)", async () => {
   const month = localDate(Date.now(), "UTC").slice(0, 7);
   const d = (n: number) => `${month}-${String(n).padStart(2, "0")}`;
   await api("/holidays", { method: "POST", cookie: admin, body: { date: d(11), name: "Mid-month" } });
-  const t = await api("/leave/types", { method: "POST", cookie: admin, body: { name: "Annual", paid: true, yearlyAllowanceDays: 1, shortHoursPerMonth: null } });
-  const r = await api("/leave", { method: "POST", bearer: worker.bearer, body: { startDate: d(10), endDate: d(11), portion: "FULL_DAY", leaveTypeId: t.body.id } });
+  const r = await api("/leave", { method: "POST", bearer: worker.bearer, body: { startDate: d(10), endDate: d(11), portion: "FULL_DAY" } });
   assert.equal(r.status, 201, r.text);
-  assert.equal((await api(`/leave/${r.body.id}/approve`, { method: "POST", cookie: admin, body: {} })).status, 200, "2 calendar days, 1 is a holiday (every day is a workday here)");
-  const bal = (await api(`/leave/balances/me?month=${month}`, { bearer: worker.bearer })).body.row.balances.find((b: { leaveType: { id: string } }) => b.leaveType.id === t.body.id);
-  assert.equal(bal.approvedDays, 1);
-  assert.equal(bal.remainingDays, 0);
+  const ok = await api(`/leave/${r.body.id}/approve`, { method: "POST", cookie: admin, body: {} });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.body.paidDays + ok.body.unpaidDays, 1, "2 calendar days, 1 is a holiday (every day is a workday here)");
+  const e = (await api(`/leave/balances/me?month=${month}`, { bearer: worker.bearer })).body.row.entitlement;
+  assert.equal(e.monthPaidDays + e.monthUnpaidDays, 1);
 });

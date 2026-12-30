@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { EmployeeRef, Paginated } from "./api.js";
 import type { LeavePortion } from "./leave.js";
 import { SETTINGS_LIMITS } from "./activity.js";
-import { zonedToUtc } from "./timesheet.js";
+import { addDays, zonedToUtc } from "./timesheet.js";
 import { workdaysSchema } from "./schemas.js";
 
 // ---- Work schedule policy (W17/W18) -------------------------------------------------------
@@ -74,8 +74,10 @@ export interface DailyAttendanceRow {
   firstClockInLocal: string | null;
   /** Minutes after expectedStart (not after the grace period), only when LATE. */
   lateMinutes: number | null;
-  /** An approved leave request covering the date (any portion). */
+  /** An approved leave request covering the date (any portion; full day first when there are several). */
   leave: { id: string; portion: LeavePortion; startTime: string | null; endTime: string | null } | null;
+  /** Share of the day on approved leave: 1 (full day or both halves), 0.5 (one half), 0 (none, short leave only, holiday, non-workday). Always set by the API; optional for older clients. */
+  leaveFraction?: number;
   /** The organisation holiday on that local date. */
   holiday: { name: string } | null;
   status: DailyAttendanceStatus;
@@ -98,31 +100,65 @@ export interface DailyAttendanceResponse extends Paginated<DailyAttendanceRow> {
 /** ISO weekday (1 = Monday … 7 = Sunday) of a YYYY-MM-DD date. */
 export const isoWeekday = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
 
+/** One approved leave request covering a local date; times are the employee's local "HH:MM" (SHORT only). */
+export interface DayLeave {
+  portion: LeavePortion;
+  startTime: string | null;
+  endTime: string | null;
+}
+
+/** Share of a day the approved leave covers: FULL_DAY or both halves 1, one half 0.5, otherwise 0 (short leave is time, not days). */
+export function leaveFraction(leave: readonly DayLeave[]): number {
+  const has = (p: LeavePortion) => leave.some((l) => l.portion === p);
+  if (has("FULL_DAY") || (has("FIRST_HALF") && has("SECOND_HALF"))) return 1;
+  return has("FIRST_HALF") || has("SECOND_HALF") ? 0.5 : 0;
+}
+
+/** The expected start, moved to the end of a SHORT leave that covers it (start ≤ expectedStart < end); back-to-back short leaves chain. */
+export function leaveAdjustedStart(expectedStart: string, leave: readonly DayLeave[]): string {
+  let start = expectedStart;
+  for (const l of leave.filter((x) => x.portion === "SHORT" && x.startTime && x.endTime).sort((a, b) => a.startTime!.localeCompare(b.startTime!))) {
+    if (l.startTime! <= start && start < l.endTime!) start = l.endTime!;
+  }
+  return start;
+}
+
 /**
- * Status of one employee on one local date. Precedence: holiday → HOLIDAY; no enabled policy →
- * NO_POLICY (unless on leave); not a workday → NOT_SCHEDULED; approved leave → ON_LEAVE; a clock-in that day → PRESENT or
- * LATE; otherwise ABSENT once expectedStart + grace has passed, else NOT_YET_DUE.
+ * Status of one employee on one local date (IMPLEMENTATION-PLAN §4). Precedence: holiday → HOLIDAY; no enabled
+ * policy → NO_POLICY (ON_LEAVE for a full day of leave); not a workday → NOT_SCHEDULED; then leave and clock-in:
+ * - FULL_DAY or both halves → ON_LEAVE.
+ * - FIRST_HALF: a clock-in is PRESENT (late is not evaluated); without one, ABSENT once the local day has ended.
+ * - SECOND_HALF, or SHORT that does not cover the expected start: PRESENT / LATE / ABSENT as without leave.
+ * - SHORT covering the expected start: due = short end + grace, lateMinutes measured from the short end.
+ * Otherwise a clock-in is PRESENT or LATE, and no clock-in is ABSENT once due has passed, else NOT_YET_DUE.
+ * Only approved leave may be passed in. `onLeave` (deprecated) means one FULL_DAY leave.
  */
 export function dailyAttendanceStatus(input: {
   date: string;
   timeZone: string;
   policy: WorkScheduleSettings | null;
   firstClockInAt: string | null;
-  onLeave: boolean;
+  leave?: readonly DayLeave[];
+  /** @deprecated Pass `leave`; true is read as one FULL_DAY leave. */
+  onLeave?: boolean;
   holiday?: boolean;
   now: number;
-}): Pick<DailyAttendanceRow, "status" | "scheduled" | "dueAt" | "lateMinutes"> {
-  if (input.holiday) return { status: "HOLIDAY", scheduled: false, dueAt: null, lateMinutes: null };
+}): Pick<DailyAttendanceRow, "status" | "scheduled" | "dueAt" | "lateMinutes"> & { leaveFraction: number } {
+  const leave = input.leave ?? (input.onLeave ? [{ portion: "FULL_DAY" as const, startTime: null, endTime: null }] : []);
+  if (input.holiday) return { status: "HOLIDAY", scheduled: false, dueAt: null, lateMinutes: null, leaveFraction: 0 };
+  const fraction = leaveFraction(leave);
   const p = input.policy?.enabled ? input.policy : null;
-  if (!p) return { status: input.onLeave ? "ON_LEAVE" : "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null };
-  if (!p.workdays.includes(String(isoWeekday(input.date)))) return { status: "NOT_SCHEDULED", scheduled: false, dueAt: null, lateMinutes: null };
-  const start = Date.parse(zonedToUtc(`${input.date}T${p.expectedStart}`, input.timeZone));
-  const due = start + p.graceMinutes * 60_000;
-  const base = { scheduled: true, dueAt: new Date(due).toISOString() };
-  if (input.onLeave) return { ...base, status: "ON_LEAVE", lateMinutes: null };
+  if (!p) return { status: fraction === 1 ? "ON_LEAVE" : "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null, leaveFraction: fraction };
+  if (!p.workdays.includes(String(isoWeekday(input.date)))) return { status: "NOT_SCHEDULED", scheduled: false, dueAt: null, lateMinutes: null, leaveFraction: 0 };
+  const firstHalf = fraction < 1 && leave.some((l) => l.portion === "FIRST_HALF");
+  const start = Date.parse(zonedToUtc(`${input.date}T${fraction === 1 || firstHalf ? p.expectedStart : leaveAdjustedStart(p.expectedStart, leave)}`, input.timeZone));
+  // ponytail: the schedule has no half-day boundary, so a first-half absence is only due when the local day ends.
+  const due = firstHalf ? Date.parse(zonedToUtc(`${addDays(input.date, 1)}T00:00`, input.timeZone)) : start + p.graceMinutes * 60_000;
+  const base = { scheduled: true, dueAt: new Date(due).toISOString(), leaveFraction: fraction };
+  if (fraction === 1) return { ...base, status: "ON_LEAVE", lateMinutes: null };
   if (input.firstClockInAt) {
     const at = Date.parse(input.firstClockInAt);
-    return at > due ? { ...base, status: "LATE", lateMinutes: Math.floor((at - start) / 60_000) } : { ...base, status: "PRESENT", lateMinutes: null };
+    return !firstHalf && at > due ? { ...base, status: "LATE", lateMinutes: Math.floor((at - start) / 60_000) } : { ...base, status: "PRESENT", lateMinutes: null };
   }
   return { ...base, status: input.now > due ? "ABSENT" : "NOT_YET_DUE", lateMinutes: null };
 }

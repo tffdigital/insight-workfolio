@@ -29,6 +29,22 @@ test("tallyLeave: calendar days clipped to the range, halves 0.5, short in minut
   assert.equal(leaveTallyLabel(tallyLeave([r("2026-11-11", "2026-11-11", "SHORT", "PENDING", "14:00", "14:30")], "2026-11-01", "2026-11-30").PENDING), "1 short (30 min)");
 });
 
+test("tallyLeave with a calendar (B4, M-6): holidays and non-workdays count 0, the balance day rule", () => {
+  const cal = { holidays: new Set(["2026-11-03"]), workdays: "12345" };
+  const t = tallyLeave(
+    [
+      r("2026-10-30", "2026-11-03", "FULL_DAY", "APPROVED"), // Sun 1, Mon 2 inside; Sun skipped, Tue 3 a holiday → 1 day
+      r("2026-11-07", "2026-11-07", "FIRST_HALF", "APPROVED"), // a Saturday → 0
+      r("2026-11-10", "2026-11-10", "SECOND_HALF", "APPROVED"),
+    ],
+    "2026-11-01",
+    "2026-11-30",
+    cal,
+  );
+  assert.deepEqual([t.APPROVED.requests, t.APPROVED.fullDays, t.APPROVED.halfDays, t.APPROVED.days], [3, 1, 1, 1.5]);
+  assert.equal(tallyLeave([r("2026-11-07", "2026-11-08", "FULL_DAY", "PENDING")], "2026-11-01", "2026-11-30", { holidays: new Set(), workdays: null }).PENDING.days, 2, "no schedule: every day");
+});
+
 test("leave summary queries: ≤ 366 days, from ≤ to; /me takes no employeeId", () => {
   assert.equal(leaveSummaryQuerySchema.safeParse({ from: "2026-01-01", to: "2027-01-01" }).success, true); // 366 dates
   assert.equal(leaveSummaryQuerySchema.safeParse({ from: "2026-01-01", to: "2027-01-02" }).success, false);

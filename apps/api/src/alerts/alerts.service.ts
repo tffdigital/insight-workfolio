@@ -181,12 +181,12 @@ export class AlertsService implements OnModuleInit, OnModuleDestroy {
         else if (r.date === addDays(t, -1)) yesterday.push(r);
       }
     }
-    // Never on a holiday or a day with approved leave (any portion).
+    // Never on a holiday or a day with approved leave (any portion), except LATE: its status already accounts for leave (§4).
     const working = (r: DailyAttendanceRow) => !r.holiday && !r.leave;
     const found: NewAlert[] = [];
     for (const rule of rules) {
       if (rule.kind === "LATE_CLOCK_IN") {
-        for (const r of today.filter(working)) {
+        for (const r of today) {
           if (r.status === "LATE") found.push({ ruleId: rule.id, employeeId: r.employee.id, date: r.date, detail: `Clocked in at ${r.firstClockInLocal!.slice(11)}, ${r.lateMinutes} min after the expected start` });
         }
       } else if (rule.kind === "NOT_CLOCKED_IN_BY") {

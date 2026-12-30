@@ -15,6 +15,7 @@ import {
   type LateArrival,
   type LateArrivalsQuery,
   type LateArrivalsResponse,
+  type LeavePortion,
   type MonthlyAttendanceQuery,
   type MonthlyAttendanceResponse,
   type MonthlyAttendanceRow,
@@ -86,7 +87,7 @@ export class MonthlyService {
           args: [...ids, ...window],
         },
         {
-          sql: `SELECT employee_id, start_date, end_date FROM leave_requests
+          sql: `SELECT employee_id, start_date, end_date, portion, start_time, end_time FROM leave_requests
                 WHERE status = 'APPROVED' AND start_date <= ? AND end_date >= ? AND employee_id IN (${marks})`,
           args: [to, from, ...ids],
         },
@@ -126,7 +127,10 @@ export class MonthlyService {
         to,
         sessions: (sessionsOf.get(e.id) ?? []).map((x) => x.s),
         scheduleFor: (date) => effectiveAt(policies!.rows, own, zonedToUtc(`${date}T00:00`, e.timezone)),
-        onLeave: (date) => mine.some((l) => String(l.start_date) <= date && String(l.end_date) >= date),
+        leave: (date) =>
+          mine
+            .filter((l) => String(l.start_date) <= date && String(l.end_date) >= date)
+            .map((l) => ({ portion: l.portion as LeavePortion, startTime: str(l.start_time), endTime: str(l.end_time) })),
         holiday: (date) => holiday.has(date),
         employedFrom: localDate(e.createdAt, e.timezone),
         policy: this.policy,

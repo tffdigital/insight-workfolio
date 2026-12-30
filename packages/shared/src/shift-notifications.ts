@@ -21,7 +21,7 @@ export const SHIFT_NOTIFICATION_SKIP_REASONS = [
   "NO_SHIFT", // the shift was removed
   "SHIFT_CHANGED", // the shift's start/end/zone/workdays changed: this occurrence no longer exists as queued
   "HOLIDAY",
-  "ON_LEAVE", // approved full-day leave on the occurrence date
+  "ON_LEAVE", // approved leave covering that reminder (portion-aware: full day all; first half clock-in; second half clock-out and missed clock-out) on the occurrence date
   "EMPLOYEE_INACTIVE", // account not ACTIVE or employment status not ACTIVE
   "INVALID_EMAIL",
   "ALREADY_CLOCKED_IN",

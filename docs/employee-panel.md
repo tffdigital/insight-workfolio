@@ -51,7 +51,8 @@ the keepalive already existed (one `devices` UPDATE per minute); the page polls 
   `dailyAttendanceStatus` with the employee's expected window that day; an open shift shows OPEN. Only the
   employee's own endpoints are read (no admin endpoints). Limitation: holidays are admin-only data, so a day without
   an expected window while a schedule exists shows "Day off or holiday" (OFF); without any schedule days show
-  "No schedule". Leave of any portion marks the day On leave.
+  "No schedule". Approved full-day leave (or both halves) marks the day On leave; a half day or short leave
+  does not, and the day is judged by the partial-day rules (docs/leave-management/IMPLEMENTATION-PLAN.md §4).
 
 ## Today KPI row (`/my`)
 

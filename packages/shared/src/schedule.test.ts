@@ -12,13 +12,13 @@ const base = { date: "2026-11-02", timeZone: "Asia/Kolkata", policy, firstClockI
 test("daily status: precedence, grace boundary, absence only with an enabled policy and once due", () => {
   assert.equal(isoWeekday("2026-11-02"), 1);
   assert.equal(isoWeekday("2026-11-08"), 7);
-  assert.deepEqual(dailyAttendanceStatus({ ...base, policy: null }), { status: "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null });
+  assert.deepEqual(dailyAttendanceStatus({ ...base, policy: null }), { status: "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null, leaveFraction: 0 });
   assert.equal(dailyAttendanceStatus({ ...base, policy: { ...policy, enabled: false } }).status, "NO_POLICY", "disabled never labels absence");
   assert.equal(dailyAttendanceStatus({ ...base, policy: null, onLeave: true }).status, "ON_LEAVE");
   assert.equal(dailyAttendanceStatus({ ...base, date: "2026-11-07" }).status, "NOT_SCHEDULED", "Saturday");
   assert.equal(dailyAttendanceStatus({ ...base, onLeave: true, firstClockInAt: "2026-11-02T06:00:00Z" }).status, "ON_LEAVE");
-  assert.deepEqual(dailyAttendanceStatus({ ...base, firstClockInAt: "2026-11-02T04:10:00.000Z" }), { status: "PRESENT", scheduled: true, dueAt: "2026-11-02T04:10:00.000Z", lateMinutes: null });
-  assert.deepEqual(dailyAttendanceStatus({ ...base, firstClockInAt: "2026-11-02T04:10:01.000Z" }), { status: "LATE", scheduled: true, dueAt: "2026-11-02T04:10:00.000Z", lateMinutes: 10 });
+  assert.deepEqual(dailyAttendanceStatus({ ...base, firstClockInAt: "2026-11-02T04:10:00.000Z" }), { status: "PRESENT", scheduled: true, dueAt: "2026-11-02T04:10:00.000Z", lateMinutes: null, leaveFraction: 0 });
+  assert.deepEqual(dailyAttendanceStatus({ ...base, firstClockInAt: "2026-11-02T04:10:01.000Z" }), { status: "LATE", scheduled: true, dueAt: "2026-11-02T04:10:00.000Z", lateMinutes: 10, leaveFraction: 0 });
   assert.equal(dailyAttendanceStatus(base).status, "ABSENT");
   assert.equal(dailyAttendanceStatus({ ...base, now: Date.parse("2026-11-02T04:09:00Z") }).status, "NOT_YET_DUE");
   // Same instant, different zone: 09:30 UTC.

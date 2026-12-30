@@ -16,7 +16,8 @@ emailed); tests and development use `mock`. Real email happens only when the own
 
 LATE and ABSENT reuse `ScheduleService.daily` for each local date, so they follow the same rules as
 `/attendance/daily`: the work schedule (and per-person override) in force on each employee's own
-local date, approved leave and holidays never listed, nobody labelled without an enabled schedule
+local date, approved full-day leave and holidays never listed (half-day and short-leave days follow the
+partial-day rules, docs/leave-management/IMPLEMENTATION-PLAN.md §4), nobody labelled without an enabled schedule
 (a warning names those dates). Team reports with project time include only the team's members' time.
 
 **Due time** (`reportDueAt` / `duePeriod` in `packages/shared/src/reports.ts`): the scheduler runs the

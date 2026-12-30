@@ -1,6 +1,8 @@
 // F10 runtime check: the employee Leave tab in the real desktop front end (Vite on :1420, headless
 // Chrome, no Tauri shell) and the admin Leave page in the dashboard production build (:3102), against
-// a throwaway API (temporary file DB) on :4000. Synthetic employees only.
+// a throwaway API (temporary file DB) on :4000. Synthetic employees only. The admin is a Super Admin (only
+// Super Admins decide leave, B10). Also covers the owner leave policy on the desktop: the entitlement line, the
+// 2-hour short-leave cap in the form, the 2-per-month short-leave cap (B8) and that a team head's list is their own (mine=true).
 // Run after `pnpm build`. Needs Google Chrome (macOS path) and free ports 4000, 1420 and 3102.
 // Usage: pnpm --filter @workfolio/desktop verify:leave [out-dir]
 import { spawn } from "node:child_process";
@@ -52,17 +54,21 @@ const api = async (path, { method = "GET", body, cookie, bearer } = {}) => {
   const text = await res.text();
   return { status: res.status, body: text ? JSON.parse(text) : undefined, res };
 };
-await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
+await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
 const adminCookie = (await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } })).res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 async function employee(n, name) {
   const email = `leave${n}@example.com`;
   const r = await api("/employees", { method: "POST", cookie: adminCookie, body: { email, employeeCode: `LV-${n}`, fullName: name, timezone: TZ } });
   await api("/auth/setup-password", { method: "POST", body: { token: r.body.setup.token, password: PASSWORD } });
   const bearer = (await api("/auth/login", { method: "POST", body: { email, password: PASSWORD, client: "desktop" } })).body.accessToken;
-  return { id: r.body.employee.id, email, bearer };
+  return { id: r.body.employee.id, userId: r.body.employee.userId, email, bearer };
 }
 const ana = await employee(1, "Ana Employee");
 const ben = await employee(2, "Ben Other");
+// Hana heads a team with Ana in it: the API lets her read Ana's leave, but her desktop tab lists only her own.
+const hana = await employee(3, "Hana Head");
+const team = (await api("/teams", { method: "POST", cookie: adminCookie, body: { name: "Leave team", headUserId: hana.userId } })).body;
+await api(`/teams/${team.id}/members`, { method: "PUT", cookie: adminCookie, body: { employeeIds: [ana.id, ben.id] } });
 const today = localDate(Date.now(), TZ);
 const d = addDays(today, 14);
 await api("/leave", { method: "POST", bearer: ben.bearer, body: { startDate: d, endDate: d, portion: "FULL_DAY", reason: "Ben private reason" } });
@@ -162,6 +168,11 @@ try {
   check("desktop: empty state", (await $text("#leave-status")) === "No leave requests yet." && (await items()).length === 0);
   check("desktop: Leave tab selected and labelled (role=tab, aria-selected)", await js(`document.querySelector('#tab-btn-leave').getAttribute('aria-selected') === 'true' && !document.querySelector('#tab-leave').hidden`));
   check("desktop: time zone and sensitive-details hint shown", (await $text("#leave-tz")).includes(TZ) && /do not include medical/.test(await $text("#leave-reason-hint")));
+  const month = today.slice(0, 7);
+  const accrued = Number(today.slice(5, 7)); // B1/B2: 1 day per month so far this year, none used yet
+  await waitFor(`!document.querySelector('#leave-balance').hidden`, "entitlement line");
+  const line = await $text("#leave-balance");
+  check("desktop: entitlement line visible (available days and short leaves left this month)", line === `${accrued} ${accrued === 1 ? "day" : "days"} available · 2 of 2 short leaves left in ${month}`, line);
   check("desktop: no leave types, balances or payroll fields in the form", await js(`[...document.querySelector('#leave-form').elements].every((e) => ['portion','startDate','endDate','startTime','endTime','reason',''].includes(e.name))`));
 
   await fill({ portion: "SHORT" });
@@ -173,14 +184,16 @@ try {
   check("desktop: reversed dates refused before sending, nothing stored", /end date must not be before/.test(reversed.error ?? "") && (await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ?", [ana.id])) === 0, reversed.error);
   const badShort = await submit({ portion: "SHORT", startDate: d, startTime: "15:00", endTime: "14:00" });
   check("desktop: short leave with the end before the start refused", /after the start time/.test(badShort.error ?? ""), badShort.error);
+  const longShort = await submit({ portion: "SHORT", startDate: d, startTime: "09:00", endTime: "11:30" });
+  check("desktop: short leave over 2 hours refused in the form, nothing stored", /at most 2 hours/.test(longShort.error ?? "") && (await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ?", [ana.id])) === 0, longShort.error);
 
   const r1 = await submit({ portion: "FULL_DAY", startDate: addDays(d, 1), endDate: addDays(d, 3), reason: "Family wedding, \"Zoë\" 日本" });
-  check("desktop: full-day request sent, success message", /^Sent: .*full days\. An administrator will approve or reject it/.test(r1.ok ?? ""), r1.ok ?? r1.error);
+  check("desktop: full-day request sent, success message", /^Sent: .*full days\. A Super Admin will approve or reject it/.test(r1.ok ?? ""), r1.ok ?? r1.error);
   check("desktop: form reset after sending", (await js(`document.querySelector('#leave-form').startDate.value`)) === "");
   const r2 = await submit({ portion: "SHORT", startDate: addDays(d, 5), startTime: "14:00", endTime: "15:30" });
   const r3 = await submit({ portion: "SECOND_HALF", startDate: addDays(d, 6) });
   const list1 = await items();
-  check("desktop: short and half-day requests sent; list shows all three as pending, Unicode reason intact", !!r2.ok && !!r3.ok && list1.length === 3 && list1.every((t) => t.includes("pending")) && list1.some((t) => t.includes("14:00–15:30")) && list1.some((t) => t.includes("second half")) && list1.some((t) => t.includes("“Family wedding, \"Zoë\" 日本”")), JSON.stringify(list1));
+  check("desktop: short and half-day requests sent; list shows all three as pending, Unicode reason intact", !!r2.ok && !!r3.ok && list1.length === 3 && list1.every((t) => /pending/i.test(t)) && list1.some((t) => t.includes("14:00–15:30")) && list1.some((t) => t.includes("second half")) && list1.some((t) => t.includes("“Family wedding, \"Zoë\" 日本”")), JSON.stringify(list1));
   const clash = await submit({ portion: "FIRST_HALF", startDate: addDays(d, 2) });
   check("desktop: overlapping request refused by the server, message shown", /overlaps your pending request/.test(clash.error ?? "") && (await items()).length === 3, clash.error);
   check("desktop: only the employee's own requests (not Ben's)", !(await items()).some((t) => t.includes("Ben private reason")) && (await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ?", [ana.id])) === 3);
@@ -190,7 +203,7 @@ try {
   const confirmText = await js(`${cancelBtn}.textContent`);
   const stillPending = await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ? AND status = 'CANCELLED'", [ana.id]);
   await js(`${cancelBtn}.click()`);
-  await waitFor(`[...document.querySelectorAll('#leave-list > li')].some((li) => li.innerText.includes('14:00–15:30') && li.innerText.includes('cancelled'))`, "cancelled");
+  await waitFor(`[...document.querySelectorAll('#leave-list > li')].some((li) => li.innerText.includes('14:00–15:30') && /cancelled/i.test(li.innerText))`, "cancelled");
   check("desktop: cancel asks once more (no blocking dialog), then cancels", confirmText === "Yes, cancel this request" && stillPending === 0 && (await items()).some((t) => t.includes("14:00–15:30") && /Cancelled by you/.test(t)));
   await shot("leave-desktop.png");
 
@@ -218,7 +231,7 @@ try {
   await waitFor(`!${card("Family wedding")}`, "approved card leaves Pending");
   await js(`${button(card("Ben private reason"), "Reject")}.click()`);
   const rejectText = await confirmDialog("Reject Ben Other's leave request?", "Reject request");
-  check("dashboard: reject asks first and says no note will be sent", rejectText.includes("No note will be sent") && rejectText.includes("cannot be undone"), rejectText.replace(/\s+/g, " ").slice(0, 160));
+  check("dashboard: reject asks first and says no note will be kept", rejectText.includes("No note will be kept") && rejectText.includes("cannot be undone"), rejectText.replace(/\s+/g, " ").slice(0, 160));
   await waitFor(`!${card("Ben private reason")}`, "rejected card leaves Pending");
   check("dashboard: approve (with note) and reject (without) recorded", (await count("SELECT count(*) n FROM leave_requests WHERE status = 'APPROVED' AND decision_note = 'Enjoy the wedding'")) === 1 && (await count("SELECT count(*) n FROM leave_requests WHERE status = 'REJECTED' AND decision_note IS NULL")) === 1);
   await js(`${button(card("second half"), "Approve")}.click()`);
@@ -242,7 +255,7 @@ try {
   await openLeave();
   await waitFor(`${listLoaded} && document.querySelectorAll('#leave-list > li').length === 3`, "decisions");
   const decided = await items();
-  check("desktop: decision and note visible to the employee; no cancel on decided requests", decided.some((t) => t.includes("approved") && t.includes("Approved") && t.includes("Enjoy the wedding")) && (await js(`document.querySelectorAll('#leave-list button').length`)) === 0, JSON.stringify(decided));
+  check("desktop: decision and note visible to the employee; no cancel on decided requests", decided.some((t) => t.includes("Approved") && t.includes("Enjoy the wedding")) && (await js(`document.querySelectorAll('#leave-list button').length`)) === 0, JSON.stringify(decided));
 
   // Offline: the request is not sent and the employee is told why.
   await network({ offline: true });
@@ -252,6 +265,28 @@ try {
   await waitFor(`!document.querySelector('#leave-list-error').hidden`, "offline list error");
   check("desktop: offline list shows an error", /Connect to the server/.test(await $text("#leave-list-error")));
   await network({});
+
+  // ---- Desktop: a team head sees only their own requests; short-leave cap (B8) ----
+  await js(`document.querySelector('#logout').click()`);
+  await waitFor(`!document.querySelector('#login-view').hidden`, "signed out");
+  await js(`(() => { const f = document.querySelector('#login-form'); f.email.value = ${JSON.stringify(hana.email)}; f.password.value = ${JSON.stringify(PASSWORD)}; f.requestSubmit(); })()`);
+  await waitFor(`!document.querySelector('#signed-in-view').hidden`, "head signed in");
+  await openLeave();
+  await waitFor(listLoaded, "head list");
+  const teamRead = await api("/leave?pageSize=50", { bearer: hana.bearer });
+  check("desktop: team head's list is only their own (mine=true), although the API lets them read the team's",
+    (await $text("#leave-status")) === "No leave requests yet." && (await items()).length === 0 && teamRead.status === 200 && teamRead.body.items.some((r) => r.employee.id === ana.id),
+    `API team read ${teamRead.status}, ${teamRead.body?.items?.length} items`);
+  const s1 = await submit({ portion: "SHORT", startDate: today, startTime: "09:00", endTime: "10:00" });
+  const s2 = await submit({ portion: "SHORT", startDate: today, startTime: "10:00", endTime: "12:00" });
+  const s3 = await submit({ portion: "SHORT", startDate: today, startTime: "13:00", endTime: "14:00" });
+  check("desktop: third short leave in a month refused with a clear message, nothing stored",
+    !!s1.ok && !!s2.ok && /At most 2 short leaves per month/.test(s3.error ?? "") && (await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ? AND portion = 'SHORT'", [hana.id])) === 2, s3.error ?? s3.ok);
+  const headList = await items();
+  await waitFor(`document.querySelector('#leave-balance').textContent.includes('0 of 2 short leaves left')`, "entitlement after shorts", 5000).catch(() => {});
+  check("desktop: head's list shows exactly their 2 short leaves; entitlement line shows 0 of 2 short leaves left",
+    headList.length === 2 && headList.every((t) => /Pending/.test(t)) && (await $text("#leave-balance")).includes(`0 of 2 short leaves left in ${month}`), `${JSON.stringify(headList)} | ${await $text("#leave-balance")}`);
+  await shot("leave-desktop-team-head.png");
 
   // Server error on the dashboard: the API is gone.
   await app.close();

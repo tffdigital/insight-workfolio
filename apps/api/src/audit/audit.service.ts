@@ -81,6 +81,18 @@ const BRANCHES: Record<AuditSource, string[]> = {
     `SELECT 'SETTINGS', 'app-category:' || id, created_at, 'APP_CATEGORY_' || action, actor_id, NULL, 'APPLICATION_CATEGORY_RULE', rule_id, NULL, details
      FROM activity_category_audit WHERE created_at >= ? AND created_at < ?`,
   ],
+  // Leave (B15, M-3): every leave write. Details are ids, dates, statuses and the paid/unpaid split; never the
+  // employee's own reason (the reason column is the Super Admin's mandatory reason or decision note).
+  LEAVE: [
+    `SELECT 'LEAVE', la.id, la.created_at, 'LEAVE_' || la.action, la.actor_id, p.user_id,
+       CASE WHEN la.leave_request_id IS NOT NULL THEN 'LEAVE_REQUEST' WHEN la.adjustment_id IS NOT NULL THEN 'LEAVE_ADJUSTMENT' ELSE 'LEAVE_TYPE' END,
+       coalesce(la.leave_request_id, la.adjustment_id, la.leave_type_id), la.reason,
+       json_object('employeeId', la.employee_id, 'leaveRequestId', la.leave_request_id, 'leaveTypeId', la.leave_type_id, 'adjustmentId', la.adjustment_id,
+         'status', json_extract(la.after_json, '$.status'), 'startDate', json_extract(la.after_json, '$.startDate'), 'endDate', json_extract(la.after_json, '$.endDate'),
+         'portion', json_extract(la.after_json, '$.portion'), 'paidDays', json_extract(la.after_json, '$.paidDays'), 'unpaidDays', json_extract(la.after_json, '$.unpaidDays'),
+         'days', json_extract(la.after_json, '$.days'), 'previousStatus', json_extract(la.before_json, '$.status'))
+     FROM leave_audit la LEFT JOIN employee_profiles p ON p.id = la.employee_id WHERE la.created_at >= ? AND la.created_at < ?`,
+  ],
 };
 
 /** Keys that could carry a secret, a path or free text are dropped from stored JSON details. */

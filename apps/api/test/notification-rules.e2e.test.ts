@@ -311,6 +311,36 @@ describe("late arrival, absence, productivity alert, missing clock-out", () => {
     assert.equal((await events("LATE_ARRIVAL", absent)).length, 0);
   });
 
+  test("LATE_ARRIVAL / ABSENCE with partial-day leave (§4): short leave elsewhere still late; short covering the start moves due; first half never late or absent by mid-morning", async () => {
+    // Tuesday 2026-11-17 (UTC people, schedule 09:00 + 15 min grace).
+    const day = "2026-11-17";
+    const shortPm = await person("EMPLOYEE");
+    const shortAm = await person("EMPLOYEE");
+    const firstHalf = await person("EMPLOYEE");
+    const secondHalf = await person("EMPLOYEE");
+    const t = await team(null, [shortPm, shortAm, firstHalf, secondHalf]);
+    await rule({ type: "LATE_ARRIVAL", teamId: t, mode: "IMMEDIATE" }, [admin]);
+    await rule({ type: "ABSENCE", teamId: t, mode: "IMMEDIATE" }, [admin]);
+    const leave = (p: { profile: string; id: string }, portion: string, times: [string | null, string | null] = [null, null]) =>
+      db.execute({
+        sql: "INSERT INTO leave_requests (id, employee_id, requested_by, start_date, end_date, portion, start_time, end_time, status, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', ?, '2026-11-01T00:00:00.000Z')",
+        args: [randomUUID(), p.profile, p.id, day, day, portion, ...times, admin.id],
+      });
+    await leave(shortPm, "SHORT", ["15:00", "16:00"]);
+    await leave(shortAm, "SHORT", ["09:00", "10:00"]);
+    await leave(firstHalf, "FIRST_HALF");
+    await leave(secondHalf, "SECOND_HALF");
+    const clockIn = (p: { profile: string; device: string }, at: string) =>
+      db.execute({ sql: "INSERT INTO attendance_sessions (id, employee_id, device_id, clock_in_at, status) VALUES (?, ?, ?, ?, 'OPEN')", args: [randomUUID(), p.profile, p.device, at] });
+    await clockIn(shortPm, `${day}T10:00:00.000Z`); // late 60 min: the short leave is in the afternoon
+    await clockIn(shortAm, `${day}T10:10:00.000Z`); // within short end + grace (10:15)
+    await rules.tick(Date.parse(`${day}T11:00:00.000Z`));
+    assert.equal((await events("LATE_ARRIVAL", shortPm)).length, 1);
+    assert.equal((await events("LATE_ARRIVAL", shortAm)).length, 0);
+    assert.equal((await events("ABSENCE", firstHalf)).length, 0, "first-half leave: absence only after the local day ends");
+    assert.equal((await events("ABSENCE", secondHalf)).length, 1, "second-half leave: absent in the morning");
+  });
+
   test("PRODUCTIVITY_ALERT: one event per created alert; MISSING_CLOCK_OUT producer: once per employee and local date", async () => {
     const e = await person("EMPLOYEE", "Asia/Kolkata");
     const t = await team(null, [e]);

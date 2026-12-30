@@ -1,5 +1,5 @@
-// W36 leave types and balances, W35 short-leave quota (in-process API, in-memory DB, synthetic data).
-// Balances are computed per type and calendar year; approval past the limit is refused (409).
+// Leave types (categories, B16) and the owner entitlement (B1–B8): 1 day accrues per month, carries forward within
+// the year, no borrowing, the excess is unpaid, the split is stored at approval (in-process API, in-memory DB).
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -57,17 +57,19 @@ const ask = async (who: { bearer: string }, body: object) => {
 };
 const approve = (id: string) => api(`/leave/${id}/approve`, { method: "POST", cookie: admin, body: {} });
 const full = (start: string, end = start, leaveTypeId?: string) => ({ startDate: start, endDate: end, portion: "FULL_DAY", ...(leaveTypeId ? { leaveTypeId } : {}) });
-const short = (date: string, startTime: string, endTime: string, leaveTypeId: string) => ({ startDate: date, endDate: date, portion: "SHORT", startTime, endTime, leaveTypeId });
-// Dates well inside the request window, all in one calendar year and month.
+const short = (date: string, startTime: string, endTime: string) => ({ startDate: date, endDate: date, portion: "SHORT", startTime, endTime });
+// Dates in the current calendar month (no schedule, no holidays: every date counts 1). Month m has accrued m days.
 const today = localDate(Date.now(), "UTC");
 const month = today.slice(0, 7);
+const m = Number(month.slice(5, 7));
 const day = (n: number) => `${month}-${String(n).padStart(2, "0")}`;
-type Balance = { leaveType: { id: string }; allowanceDays: number | null; approvedDays: number; pendingDays: number; remainingDays: number | null; shortHoursPerMonth: number | null; shortApprovedHours: number; shortPendingHours: number; shortRemainingHours: number | null };
+type Entitlement = { year: number; month: string; accruedDays: number; adjustmentDays: number; paidUsedDays: number; unpaidDays: number; availableDays: number; pendingDays: number; monthPaidDays: number; monthUnpaidDays: number; shortUsed: number; shortMinutes: number; shortRemaining: number };
 const mine = async (who: { bearer: string }) => {
   const r = await api(`/leave/balances/me?month=${month}`, who);
   assert.equal(r.status, 200, r.text);
-  return r.body as { month: string; row: { employee: { id: string }; balances: Balance[] }; dayRule: string };
+  return (r.body as { row: { entitlement: Entitlement } }).row.entitlement;
 };
+const revoke = (id: string, reason = "Came to work after all") => api(`/leave/${id}/revoke`, { method: "POST", cookie: admin, body: { reason } });
 
 before(async () => {
   app = await NestFactory.create(AppModule, { logger: false });
@@ -75,13 +77,13 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
-  await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
+  await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
   const login = await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } });
   admin = login.res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 });
 after(() => app.close());
 
-test("admins manage types (validated, unique names, deactivate not delete); employees see active types only and cannot manage", async () => {
+test("admins manage types (validated, unique names, deactivate not delete, audited with before/after); employees see active types only", async () => {
   const e = await employee();
   const t = await createType({ name: "Sick", paid: true, yearlyAllowanceDays: 10 });
   assert.equal((await api("/leave/types", { method: "POST", cookie: admin, body: { name: "sick", paid: false, yearlyAllowanceDays: null, shortHoursPerMonth: null } })).status, 409, "unique name, any case");
@@ -93,78 +95,87 @@ test("admins manage types (validated, unique names, deactivate not delete); empl
   assert.deepEqual({ ...changed.body, id: undefined }, { id: undefined, name: "Sick", paid: true, yearlyAllowanceDays: 12, shortHoursPerMonth: null, active: false });
   assert.equal((await api(`/leave/types/${DEFAULT_LEAVE_TYPE_ID}`, { method: "PATCH", cookie: admin, body: { active: false } })).status, 400, "the default type stays active");
   assert.equal((await api(`/leave/types/${randomUUID()}`, { method: "PATCH", cookie: admin, body: { paid: false } })).status, 404);
+  // M-2: every type write is audited with who, before and after.
+  const audit = (await db.execute({ sql: "SELECT action, before_json, after_json FROM leave_audit WHERE leave_type_id = ? ORDER BY created_at, rowid", args: [t.id] })).rows;
+  assert.deepEqual(audit.map((r) => r.action), ["TYPE_CREATED", "TYPE_CHANGED"]);
+  assert.equal(JSON.parse(String(audit[1]!.before_json)).yearlyAllowanceDays, 10);
+  assert.deepEqual([JSON.parse(String(audit[1]!.after_json)).yearlyAllowanceDays, JSON.parse(String(audit[1]!.after_json)).active], [12, false]);
 
   const adminList = (await api("/leave/types", { cookie: admin })).body as { id: string; active: boolean }[];
   assert.ok(adminList.some((x) => x.id === t.id && !x.active));
   const empList = (await api("/leave/types", { bearer: e.bearer })).body as { id: string; name: string }[];
   assert.ok(empList.some((x) => x.id === DEFAULT_LEAVE_TYPE_ID && x.name === "General"));
   assert.ok(!empList.some((x) => x.id === t.id), "inactive types are hidden from employees");
-  const r = await api("/leave", { method: "POST", bearer: e.bearer, body: full(addDays(today, 5), addDays(today, 5), t.id) });
-  assert.equal(r.status, 400, "inactive types cannot be requested");
+  assert.equal((await api("/leave", { method: "POST", bearer: e.bearer, body: full(addDays(today, 5), addDays(today, 5), t.id) })).status, 400, "inactive types cannot be requested");
   assert.equal((await api("/leave", { method: "POST", bearer: e.bearer, body: full(addDays(today, 5), addDays(today, 5), randomUUID()) })).status, 400);
 });
 
-test("a request with no type uses General (unpaid, no limit), so older clients and existing requests keep working", async () => {
+test("B1/B2/B5: the month's accrued days are paid, the rest unpaid; the split is stored at approval and previewed while pending", async () => {
   const e = await employee();
-  const r = await ask(e, full(day(1), day(28)));
-  assert.deepEqual(r.leaveType, { id: DEFAULT_LEAVE_TYPE_ID, name: "General", paid: false });
-  assert.equal((await approve(r.id)).status, 200, "no allowance: never refused");
-  const general = (await mine(e)).row.balances.find((b) => b.leaveType.id === DEFAULT_LEAVE_TYPE_ID)!;
-  assert.equal(general.approvedDays, 28);
-  assert.equal(general.remainingDays, null);
+  assert.deepEqual(await mine(e), { year: Number(month.slice(0, 4)), month, accruedDays: m, adjustmentDays: 0, paidUsedDays: 0, unpaidDays: 0, availableDays: m, pendingDays: 0, monthPaidDays: 0, monthUnpaidDays: 0, shortUsed: 0, shortMinutes: 0, shortRemaining: 2 });
+  const r = await ask(e, full(day(1), day(m + 1)));
+  assert.deepEqual(r.leaveType, { id: DEFAULT_LEAVE_TYPE_ID, name: "General", paid: false }, "no type: General");
+  const pending = await api(`/leave/${r.id}`, { bearer: e.bearer });
+  assert.deepEqual([pending.body.projection, pending.body.paidDays, pending.body.allocation], [{ paidDays: m, unpaidDays: 1 }, null, null]);
+  assert.equal((await mine(e)).pendingDays, m + 1, "pending is shown, not deducted");
+  const ok = await approve(r.id);
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual([ok.body.paidDays, ok.body.unpaidDays, ok.body.allocation, ok.body.projection], [m, 1, { paidDays: m, unpaidDays: 1, legacy: false }, null]);
+  const after = await mine(e);
+  assert.deepEqual([after.paidUsedDays, after.unpaidDays, after.availableDays, after.monthPaidDays, after.monthUnpaidDays, after.pendingDays], [m, 1, 0, m, 1, 0]);
+
+  // B3: next month's accrual cannot be spent now; B6: a later approval never changes the earlier split.
+  const h = await ask(e, { startDate: day(20), endDate: day(20), portion: "FIRST_HALF" });
+  assert.deepEqual([(await approve(h.id)).body.paidDays, (await api(`/leave/${h.id}`, { cookie: admin })).body.unpaidDays], [0, 0.5]);
+  // Revoke returns the paid days for later approvals only.
+  assert.equal((await revoke(r.id, "")).status, 400, "a revoke needs a reason");
+  const rv = await revoke(r.id);
+  assert.equal(rv.status, 200, rv.text);
+  assert.deepEqual([rv.body.status, rv.body.revokeReason, rv.body.allocation], ["REVOKED", "Came to work after all", { paidDays: m, unpaidDays: 1, legacy: false }]);
+  assert.equal((await api(`/leave/${h.id}`, { cookie: admin })).body.unpaidDays, 0.5, "the half day stays unpaid");
+  assert.deepEqual([(await mine(e)).availableDays, (await mine(e)).paidUsedDays], [m, 0]);
+  const again = await ask(e, full(day(25)));
+  assert.deepEqual([(await approve(again.id)).body.paidDays, (await mine(e)).availableDays], [1, m - 1]);
 });
 
-test("approval past the yearly allowance is refused with a clear message; rejected and cancelled leave never uses balance", async () => {
+test("rejected, cancelled and revoked leave never uses balance; an employee cannot cancel approved leave (H-2: revoke instead)", async () => {
   const e = await employee();
-  const t = await createType({ name: `Annual ${randomUUID().slice(0, 6)}`, yearlyAllowanceDays: 2.5 });
-  const a = await ask(e, full(day(1), day(2), t.id));
-  const b = await ask(e, { startDate: day(3), endDate: day(3), portion: "FIRST_HALF", leaveTypeId: t.id });
-  const c = await ask(e, full(day(4), day(4), t.id));
-  let bal = (await mine(e)).row.balances.find((x) => x.leaveType.id === t.id)!;
-  assert.deepEqual([bal.allowanceDays, bal.approvedDays, bal.pendingDays, bal.remainingDays], [2.5, 0, 3.5, 2.5], "pending is shown, not deducted");
-  assert.equal((await approve(a.id)).status, 200);
-  assert.equal((await approve(b.id)).status, 200);
-  const refused = await approve(c.id);
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.message, new RegExp(`exceed the ${t.name} balance for ${month.slice(0, 4)}: 0 of 2.5 days remain and this request uses 1`));
-  assert.equal((await api(`/leave/${c.id}`, { cookie: admin })).body.status, "PENDING", "a refused approval changes nothing");
-  assert.equal((await api(`/leave/${c.id}/reject`, { method: "POST", cookie: admin, body: {} })).status, 200, "rejecting is always possible");
-  bal = (await mine(e)).row.balances.find((x) => x.leaveType.id === t.id)!;
-  assert.deepEqual([bal.approvedDays, bal.pendingDays, bal.remainingDays], [2.5, 0, 0]);
-
-  // Raising the allowance makes room again.
-  await api(`/leave/types/${t.id}`, { method: "PATCH", cookie: admin, body: { yearlyAllowanceDays: 3.5 } });
-  const d = await ask(e, full(day(5), day(5), t.id));
-  assert.equal((await approve(d.id)).status, 200);
+  const a = await ask(e, full(day(2)));
+  const b = await ask(e, full(day(3)));
+  assert.equal((await api(`/leave/${a.id}/reject`, { method: "POST", cookie: admin, body: {} })).status, 200);
+  assert.equal((await api(`/leave/${b.id}/cancel`, { method: "POST", bearer: e.bearer })).status, 200);
+  assert.deepEqual([(await mine(e)).paidUsedDays, (await mine(e)).pendingDays], [0, 0]);
+  const c = await ask(e, full(day(4)));
+  await approve(c.id);
+  const cancel = await api(`/leave/${c.id}/cancel`, { method: "POST", bearer: e.bearer });
+  assert.equal(cancel.status, 409);
+  assert.equal((await revoke(a.id)).status, 409, "only approved leave is revoked");
 });
 
-test("concurrent approvals cannot both fit the last day", async () => {
+test("concurrent approvals of the last paid day: one is paid, the other unpaid (B5), never both paid", async () => {
   const e = await employee();
-  const t = await createType({ name: `Race ${randomUUID().slice(0, 6)}`, yearlyAllowanceDays: 1 });
-  const [a, b] = [await ask(e, full(day(6), day(6), t.id)), await ask(e, full(day(7), day(7), t.id))];
-  const results = (await Promise.all([approve(a.id), approve(b.id)])).map((r) => r.status).sort();
-  assert.deepEqual(results, [200, 409]);
+  if (m > 1) assert.equal((await api("/leave/adjustments", { method: "POST", cookie: admin, body: { employeeId: e.id, year: Number(month.slice(0, 4)), month: m, days: -(m - 1), reason: "Leaves exactly one day" } })).status, 201);
+  assert.equal((await mine(e)).availableDays, 1);
+  const [a, b] = [await ask(e, full(day(6))), await ask(e, full(day(7)))];
+  const results = await Promise.all([approve(a.id), approve(b.id)]);
+  assert.deepEqual(results.map((r) => r.status), [200, 200]);
+  assert.deepEqual(results.map((r) => r.body.paidDays).sort(), [0, 1]);
+  assert.deepEqual([(await mine(e)).paidUsedDays, (await mine(e)).unpaidDays, (await mine(e)).availableDays], [1, 1, 0]);
 });
 
-test("short leave counts against the monthly hours quota (W35), not days", async () => {
+test("B8: short leave never uses days and is never unpaid; at most 2 per month, 120 minutes each", async () => {
   const e = await employee();
-  const t = await createType({ name: `Short ${randomUUID().slice(0, 6)}`, yearlyAllowanceDays: 0, shortHoursPerMonth: 2 });
-  const a = await ask(e, short(day(8), "09:00", "10:30", t.id));
-  const b = await ask(e, short(day(9), "09:00", "10:00", t.id));
-  const c = await ask(e, short(day(10), "09:00", "09:30", t.id));
-  assert.equal((await approve(a.id)).status, 200, "short leave uses no days, even with a 0-day allowance");
-  const refused = await approve(b.id);
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.message, new RegExp(`short-leave limit for ${month}: 0.5 of 2 hours remain and this request uses 1`));
-  assert.equal((await approve(c.id)).status, 200, "exactly the remaining half hour fits");
-  const bal = (await mine(e)).row.balances.find((x) => x.leaveType.id === t.id)!;
-  assert.deepEqual([bal.approvedDays, bal.shortHoursPerMonth, bal.shortApprovedHours, bal.shortPendingHours, bal.shortRemainingHours], [0, 2, 2, 1, 0]);
+  const a = await ask(e, short(day(8), "09:00", "11:00"));
+  const b = await ask(e, short(day(9), "14:00", "15:30"));
+  assert.equal((await api("/leave", { method: "POST", bearer: e.bearer, body: short(day(10), "09:00", "10:00") })).status, 409, "a third short leave");
+  assert.equal((await api("/leave", { method: "POST", bearer: e.bearer, body: short(day(11), "09:00", "11:01") })).status, 400, "121 minutes");
+  for (const x of [a, b]) assert.deepEqual([(await approve(x.id)).body.paidDays, (await api(`/leave/${x.id}`, { cookie: admin })).body.unpaidDays], [0, 0]);
+  const me = await mine(e);
+  assert.deepEqual([me.paidUsedDays, me.availableDays, me.shortUsed, me.shortMinutes, me.shortRemaining], [0, m, 2, 210, 0]);
 });
 
-test("isolation: employees see only their own balances; admins see everyone's", async () => {
+test("isolation: employees see only their own position; admins everyone's, each in the employee's own current month (L-3)", async () => {
   const [e1, e2] = [await employee(), await employee()];
-  const me = await mine(e1);
-  assert.equal(me.row.employee.id, e1.id);
   assert.equal((await api(`/leave/balances/me?employeeId=${e2.id}`, { bearer: e1.bearer })).status, 400, "no employeeId accepted");
   assert.equal((await api("/leave/balances", { bearer: e1.bearer })).status, 403);
   assert.equal((await api("/leave/balances/me?month=2026-13", { bearer: e1.bearer })).status, 400);
@@ -174,4 +185,7 @@ test("isolation: employees see only their own balances; admins see everyone's", 
   const ids = (all.body.items as { employee: { id: string } }[]).map((r) => r.employee.id);
   assert.ok(ids.includes(e1.id) && ids.includes(e2.id));
   assert.equal(all.body.month, month);
+  assert.match(all.body.rule, /carry forward/);
+  const free = await api("/leave/balances?q=Balance&pageSize=100", { cookie: admin });
+  for (const r of free.body.items as { employee: { timezone: string }; entitlement: { month: string } }[]) assert.equal(r.entitlement.month, localDate(Date.now(), r.employee.timezone).slice(0, 7));
 });

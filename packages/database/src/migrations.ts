@@ -1557,6 +1557,182 @@ export const MIGRATIONS: Migration[] = [
       "CREATE INDEX shift_notifications_scheduled ON shift_notifications(scheduled_at)",
     ],
   },
+  {
+    id: "0038_leave_management",
+    statements: [
+      // Leave management (docs/leave-management/IMPLEMENTATION-PLAN.md §3). Approved exception to "additive only":
+      // SQLite cannot alter CHECKs, so leave_requests is rebuilt (every row copied unchanged; nothing references it).
+      // New: REVOKED / SUPERSEDED, source, the paid/unpaid snapshot (B6), revoke and supersede fields, admin_reason.
+      `CREATE TABLE leave_requests_v2 (
+        id               TEXT PRIMARY KEY,
+        employee_id      TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        requested_by     TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        start_date       TEXT NOT NULL CHECK (date(start_date) IS start_date),
+        end_date         TEXT NOT NULL CHECK (date(end_date) IS end_date),
+        portion          TEXT NOT NULL CHECK (portion IN ('FULL_DAY', 'FIRST_HALF', 'SECOND_HALF', 'SHORT')),
+        start_time       TEXT CHECK (start_time IS NULL OR start_time GLOB '[01][0-9]:[0-5][0-9]' OR start_time GLOB '2[0-3]:[0-5][0-9]'),
+        end_time         TEXT CHECK (end_time IS NULL OR end_time GLOB '[01][0-9]:[0-5][0-9]' OR end_time GLOB '2[0-3]:[0-5][0-9]'),
+        reason           TEXT CHECK (reason IS NULL OR length(trim(reason)) BETWEEN 1 AND 500),
+        status           TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'REVOKED', 'SUPERSEDED')),
+        decided_by       TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        decided_at       TEXT,
+        decision_note    TEXT CHECK (decision_note IS NULL OR length(trim(decision_note)) BETWEEN 1 AND 1000),
+        created_at       TEXT NOT NULL DEFAULT ${NOW},
+        updated_at       TEXT NOT NULL DEFAULT ${NOW},
+        leave_type_id    TEXT REFERENCES leave_types(id) ON DELETE RESTRICT,
+        source           TEXT NOT NULL DEFAULT 'EMPLOYEE' CHECK (source IN ('EMPLOYEE', 'ADMIN', 'IMPORT')),
+        admin_reason     TEXT CHECK (admin_reason IS NULL OR length(trim(admin_reason)) BETWEEN 3 AND 500),
+        paid_days        REAL CHECK (paid_days IS NULL OR paid_days >= 0),
+        unpaid_days      REAL CHECK (unpaid_days IS NULL OR unpaid_days >= 0),
+        -- F-01: the approved split per month, frozen with paid/unpaid_days ({"YYYY-MM": {"paid": n, "unpaid": n}}; SHORT: {}).
+        -- The ledger replays it as stored, so later holiday or schedule changes never re-split approved leave.
+        split_by_month   TEXT CHECK (split_by_month IS NULL OR (json_valid(split_by_month) AND json_type(split_by_month) = 'object')),
+        revoked_by       TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        revoked_at       TEXT,
+        revoke_reason    TEXT CHECK (revoke_reason IS NULL OR length(trim(revoke_reason)) BETWEEN 3 AND 500),
+        superseded_by    TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        superseded_at    TEXT,
+        supersede_reason TEXT CHECK (supersede_reason IS NULL OR length(trim(supersede_reason)) BETWEEN 3 AND 500),
+        supersedes_id    TEXT,
+        CHECK (end_date >= start_date),
+        CHECK (portion = 'FULL_DAY' OR end_date = start_date),
+        CHECK ((portion = 'SHORT') = (start_time IS NOT NULL AND end_time IS NOT NULL)),
+        CHECK (portion = 'SHORT' OR (start_time IS NULL AND end_time IS NULL)),
+        CHECK (end_time IS NULL OR end_time > start_time),
+        -- Decided (approve, reject, cancel; kept through revoke) iff decided_by/decided_at; a pending request superseded is not.
+        CHECK (status <> 'PENDING' OR (decided_by IS NULL AND decided_at IS NULL)),
+        CHECK (status NOT IN ('APPROVED', 'REJECTED', 'CANCELLED', 'REVOKED') OR (decided_by IS NOT NULL AND decided_at IS NOT NULL)),
+        CHECK ((decided_by IS NULL) = (decided_at IS NULL)),
+        CHECK (source = 'EMPLOYEE' OR admin_reason IS NOT NULL),
+        CHECK ((paid_days IS NULL) = (unpaid_days IS NULL)),
+        CHECK ((paid_days IS NULL) = (split_by_month IS NULL)),
+        CHECK (paid_days IS NULL OR (status IN ('APPROVED', 'REVOKED', 'SUPERSEDED') AND decided_by IS NOT NULL)),
+        CHECK ((status = 'REVOKED') = (revoked_by IS NOT NULL AND revoked_at IS NOT NULL AND revoke_reason IS NOT NULL)),
+        CHECK (status = 'REVOKED' OR (revoked_by IS NULL AND revoked_at IS NULL AND revoke_reason IS NULL)),
+        CHECK ((status = 'SUPERSEDED') = (superseded_by IS NOT NULL AND superseded_at IS NOT NULL AND supersede_reason IS NOT NULL)),
+        CHECK (status = 'SUPERSEDED' OR (superseded_by IS NULL AND superseded_at IS NULL AND supersede_reason IS NULL)),
+        CHECK (supersedes_id IS NULL OR supersedes_id <> id)
+      ) STRICT`,
+      `INSERT INTO leave_requests_v2 (id, employee_id, requested_by, start_date, end_date, portion, start_time, end_time, reason, status,
+         decided_by, decided_at, decision_note, created_at, updated_at, leave_type_id)
+       SELECT id, employee_id, requested_by, start_date, end_date, portion, start_time, end_time, reason, status,
+         decided_by, decided_at, decision_note, created_at, updated_at, leave_type_id FROM leave_requests`,
+      "DROP TABLE leave_requests",
+      "ALTER TABLE leave_requests_v2 RENAME TO leave_requests",
+      "CREATE INDEX leave_requests_employee ON leave_requests(employee_id, start_date)",
+      "CREATE INDEX leave_requests_status ON leave_requests(status, created_at)",
+      "CREATE INDEX leave_requests_type ON leave_requests(leave_type_id, employee_id, start_date)",
+      "CREATE INDEX leave_requests_supersedes ON leave_requests(supersedes_id) WHERE supersedes_id IS NOT NULL",
+      "CREATE TRIGGER leave_requests_no_delete BEFORE DELETE ON leave_requests BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // As 0021: a NULL type is filled with the default right after insert (and never persists).
+      `CREATE TRIGGER leave_requests_default_type AFTER INSERT ON leave_requests WHEN NEW.leave_type_id IS NULL
+       BEGIN UPDATE leave_requests SET leave_type_id = '00000000-0000-4000-8000-000000000001' WHERE id = NEW.id; END`,
+      // Transitions: PENDING -> APPROVED | REJECTED | CANCELLED | SUPERSEDED; APPROVED -> REVOKED | SUPERSEDED; the rest are
+      // final. The request itself never changes, and a decision (with its paid/unpaid split by month) is frozen once made.
+      // The one exception is the default-type fill above.
+      `CREATE TRIGGER leave_requests_transition BEFORE UPDATE ON leave_requests
+       WHEN NOT (OLD.leave_type_id IS NULL AND NEW.leave_type_id = '00000000-0000-4000-8000-000000000001' AND NEW.status IS OLD.status)
+        AND (NEW.id IS NOT OLD.id OR NEW.employee_id IS NOT OLD.employee_id OR NEW.requested_by IS NOT OLD.requested_by
+         OR NEW.start_date IS NOT OLD.start_date OR NEW.end_date IS NOT OLD.end_date OR NEW.portion IS NOT OLD.portion
+         OR NEW.start_time IS NOT OLD.start_time OR NEW.end_time IS NOT OLD.end_time
+         OR NEW.reason IS NOT OLD.reason OR NEW.created_at IS NOT OLD.created_at OR NEW.leave_type_id IS NOT OLD.leave_type_id
+         OR NEW.source IS NOT OLD.source OR NEW.admin_reason IS NOT OLD.admin_reason OR NEW.supersedes_id IS NOT OLD.supersedes_id
+         OR NOT ((OLD.status = 'PENDING' AND NEW.status IN ('APPROVED', 'REJECTED', 'CANCELLED', 'SUPERSEDED'))
+              OR (OLD.status = 'APPROVED' AND NEW.status IN ('REVOKED', 'SUPERSEDED')))
+         OR (OLD.status <> 'PENDING' AND (NEW.decided_by IS NOT OLD.decided_by OR NEW.decided_at IS NOT OLD.decided_at
+              OR NEW.decision_note IS NOT OLD.decision_note OR NEW.paid_days IS NOT OLD.paid_days OR NEW.unpaid_days IS NOT OLD.unpaid_days
+              OR NEW.split_by_month IS NOT OLD.split_by_month))
+         OR (NEW.status <> 'APPROVED' AND (NEW.paid_days IS NOT OLD.paid_days OR NEW.split_by_month IS NOT OLD.split_by_month)))
+       BEGIN SELECT RAISE(ABORT, 'already_reviewed'); END`,
+      // F-01: a stored split is well formed: months (YYYY-MM) within the request's dates, each exactly {paid, unpaid} as
+      // numbers >= 0, and the months add up to paid_days and unpaid_days. Once stored, leave_requests_transition keeps it.
+      ...(["INSERT", "UPDATE"] as const).map(
+        (op) => `CREATE TRIGGER leave_requests_split_${op.toLowerCase()} BEFORE ${op} ON leave_requests WHEN NEW.split_by_month IS NOT NULL${op === "UPDATE" ? " AND OLD.split_by_month IS NULL" : ""}
+         AND (NOT json_valid(NEW.split_by_month)
+          OR EXISTS (SELECT 1 FROM json_each(NEW.split_by_month) j WHERE j.type <> 'object'
+            OR j.key NOT GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' OR substr(j.key, 6, 2) NOT BETWEEN '01' AND '12'
+            OR j.key < substr(NEW.start_date, 1, 7) OR j.key > substr(NEW.end_date, 1, 7)
+            OR (SELECT count(*) FROM json_each(j.value)) <> 2
+            OR coalesce(json_type(j.value, '$.paid'), '') NOT IN ('integer', 'real') OR coalesce(json_type(j.value, '$.unpaid'), '') NOT IN ('integer', 'real')
+            OR json_extract(j.value, '$.paid') < 0 OR json_extract(j.value, '$.unpaid') < 0)
+          OR (SELECT count(*) FROM json_each(NEW.split_by_month)) <> (SELECT count(DISTINCT key) FROM json_each(NEW.split_by_month))
+          OR abs(coalesce((SELECT sum(json_extract(value, '$.paid')) FROM json_each(NEW.split_by_month)), 0) - NEW.paid_days) > 1e-9
+          OR abs(coalesce((SELECT sum(json_extract(value, '$.unpaid')) FROM json_each(NEW.split_by_month)), 0) - NEW.unpaid_days) > 1e-9)
+         BEGIN SELECT RAISE(ABORT, 'leave_split_invalid'); END`,
+      ),
+      // F-01: every approval from now on stores its split (only rows copied above, approved before 0038, may lack one).
+      `CREATE TRIGGER leave_requests_split_required BEFORE UPDATE ON leave_requests
+       WHEN OLD.status = 'PENDING' AND NEW.status = 'APPROVED' AND NEW.decided_by IS NOT NULL AND NEW.paid_days IS NULL AND NEW.split_by_month IS NULL
+       BEGIN SELECT RAISE(ABORT, 'leave_split_invalid'); END`,
+      // B11: nobody approves, rejects, revokes or edits leave of their own employee profile. B12: only the employee
+      // cancels (an imported cancellation was recorded by the importer).
+      ...(["INSERT", "UPDATE"] as const).flatMap((op) => [
+        `CREATE TRIGGER leave_requests_self_decision_${op.toLowerCase()} BEFORE ${op} ON leave_requests
+         WHEN EXISTS (SELECT 1 FROM employee_profiles p WHERE p.id = NEW.employee_id
+           AND ((NEW.status IN ('APPROVED', 'REJECTED') AND NEW.decided_by = p.user_id) OR NEW.revoked_by = p.user_id OR NEW.superseded_by = p.user_id))
+         BEGIN SELECT RAISE(ABORT, 'self_decision'); END`,
+        `CREATE TRIGGER leave_requests_cancel_owner_${op.toLowerCase()} BEFORE ${op} ON leave_requests
+         WHEN NEW.status = 'CANCELLED' AND NEW.source <> 'IMPORT' ${op === "UPDATE" ? "AND OLD.status = 'PENDING' " : ""}
+           AND NEW.decided_by IS NOT (SELECT user_id FROM employee_profiles WHERE id = NEW.employee_id)
+         BEGIN SELECT RAISE(ABORT, 'cancel_owner'); END`,
+      ]),
+      // B9 (same rule as leaveOverlaps in @workfolio/shared): an active request never overlaps another active one of the
+      // same employee. Dates never change and nothing returns to an active status, so inserts are the only way in.
+      `CREATE TRIGGER leave_requests_overlap BEFORE INSERT ON leave_requests WHEN NEW.status IN ('PENDING', 'APPROVED')
+        AND EXISTS (SELECT 1 FROM leave_requests o WHERE o.employee_id = NEW.employee_id AND o.status IN ('PENDING', 'APPROVED')
+          AND o.start_date <= NEW.end_date AND o.end_date >= NEW.start_date
+          AND (o.portion = 'FULL_DAY' OR NEW.portion = 'FULL_DAY'
+            OR (o.portion = 'SHORT' AND NEW.portion = 'SHORT' AND o.start_time < NEW.end_time AND NEW.start_time < o.end_time)
+            OR (NOT (o.portion = 'SHORT' AND NEW.portion = 'SHORT') AND (o.portion = NEW.portion OR o.portion = 'SHORT' OR NEW.portion = 'SHORT'))))
+       BEGIN SELECT RAISE(ABORT, 'leave_overlap'); END`,
+      // B8: short leave is at most 120 minutes, and at most 2 active (pending + approved) per employee and calendar month.
+      // Imported history is recorded as it happened.
+      `CREATE TRIGGER leave_requests_short_length BEFORE INSERT ON leave_requests WHEN NEW.portion = 'SHORT' AND NEW.source <> 'IMPORT'
+        AND (CAST(substr(NEW.end_time, 1, 2) AS INTEGER) * 60 + CAST(substr(NEW.end_time, 4, 2) AS INTEGER))
+          - (CAST(substr(NEW.start_time, 1, 2) AS INTEGER) * 60 + CAST(substr(NEW.start_time, 4, 2) AS INTEGER)) > 120
+       BEGIN SELECT RAISE(ABORT, 'short_leave_too_long'); END`,
+      `CREATE TRIGGER leave_requests_short_quota BEFORE INSERT ON leave_requests
+       WHEN NEW.portion = 'SHORT' AND NEW.source <> 'IMPORT' AND NEW.status IN ('PENDING', 'APPROVED')
+        AND (SELECT count(*) FROM leave_requests o WHERE o.employee_id = NEW.employee_id AND o.portion = 'SHORT'
+          AND o.status IN ('PENDING', 'APPROVED') AND substr(o.start_date, 1, 7) = substr(NEW.start_date, 1, 7)) >= 2
+       BEGIN SELECT RAISE(ABORT, 'short_leave_limit'); END`,
+      // B18: signed day adjustments per employee and month, append-only (a mistake is corrected by an opposite one).
+      `CREATE TABLE leave_adjustments (
+        id          TEXT PRIMARY KEY,
+        employee_id TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        year        INTEGER NOT NULL CHECK (year BETWEEN 2000 AND 2100),
+        month       INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+        days        REAL NOT NULL CHECK (days <> 0 AND days BETWEEN -31 AND 31 AND days * 2 = CAST(days * 2 AS INTEGER)),
+        reason      TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 3 AND 500),
+        source      TEXT NOT NULL CHECK (source IN ('ADMIN', 'IMPORT')),
+        created_by  TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        created_at  TEXT NOT NULL DEFAULT ${NOW}
+      ) STRICT`,
+      "CREATE INDEX leave_adjustments_employee ON leave_adjustments(employee_id, year, month)",
+      "CREATE TRIGGER leave_adjustments_no_update BEFORE UPDATE ON leave_adjustments BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_adjustments_no_delete BEFORE DELETE ON leave_adjustments BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // B15: every leave write, written in the same transaction as the change. leave_request_id has no foreign key on
+      // purpose, so leave_requests can be rebuilt again by a later migration.
+      `CREATE TABLE leave_audit (
+        id               TEXT PRIMARY KEY,
+        action           TEXT NOT NULL CHECK (action IN ('REQUESTED', 'CREATED_BY_ADMIN', 'APPROVED', 'REJECTED', 'CANCELLED', 'REVOKED',
+                           'EDITED', 'IMPORTED', 'ADJUSTMENT_ADDED', 'TYPE_CREATED', 'TYPE_CHANGED')),
+        actor_id         TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        employee_id      TEXT REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        leave_request_id TEXT,
+        leave_type_id    TEXT REFERENCES leave_types(id) ON DELETE RESTRICT,
+        adjustment_id    TEXT REFERENCES leave_adjustments(id) ON DELETE RESTRICT,
+        before_json      TEXT CHECK (before_json IS NULL OR json_valid(before_json)),
+        after_json       TEXT CHECK (after_json IS NULL OR json_valid(after_json)),
+        reason           TEXT CHECK (reason IS NULL OR length(reason) <= 1000),
+        created_at       TEXT NOT NULL DEFAULT ${NOW}
+      ) STRICT`,
+      "CREATE INDEX leave_audit_request ON leave_audit(leave_request_id, created_at) WHERE leave_request_id IS NOT NULL",
+      "CREATE INDEX leave_audit_created ON leave_audit(created_at, id)",
+      "CREATE TRIGGER leave_audit_no_update BEFORE UPDATE ON leave_audit BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_audit_no_delete BEFORE DELETE ON leave_audit BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+    ],
+  },
 ];
 
 const checksum = (m: Migration) => createHash("sha256").update(JSON.stringify(m.statements)).digest("hex");

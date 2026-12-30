@@ -384,22 +384,24 @@ test("leave requests: valid dates, portions and times; decided once by someone e
   await add("l2", "2026-11-05", "2026-11-05", "FIRST_HALF");
   await add("l3", "2026-11-06", "2026-11-06", "SHORT", "14:00", "15:30");
   for (const bad of [
-    () => add("x1", "2026-11-04", "2026-11-02", "FULL_DAY"), // reversed
+    () => add("x1", "2026-11-24", "2026-11-22", "FULL_DAY"), // reversed
     () => add("x2", "2026-02-30", "2026-02-30", "FULL_DAY"), // not a date
-    () => add("x3", "2026-11-05", "2026-11-06", "SECOND_HALF"), // half day over two dates
-    () => add("x4", "2026-11-06", "2026-11-06", "SHORT"), // no times
-    () => add("x5", "2026-11-06", "2026-11-06", "SHORT", "15:00", "14:00"), // end before start
-    () => add("x6", "2026-11-06", "2026-11-06", "SHORT", "24:00", "24:30"), // not a time
-    () => add("x7", "2026-11-06", "2026-11-06", "FULL_DAY", "09:00", "10:00"), // times on a full day
-    () => add("x8", "2026-11-06", "2026-11-06", "UNPAID"), // no leave types
+    () => add("x3", "2026-11-25", "2026-11-26", "SECOND_HALF"), // half day over two dates
+    () => add("x4", "2026-11-26", "2026-11-26", "SHORT"), // no times
+    () => add("x5", "2026-11-26", "2026-11-26", "SHORT", "15:00", "14:00"), // end before start
+    () => add("x6", "2026-11-26", "2026-11-26", "SHORT", "24:00", "24:30"), // not a time
+    () => add("x7", "2026-11-26", "2026-11-26", "FULL_DAY", "09:00", "10:00"), // times on a full day
+    () => add("x8", "2026-11-26", "2026-11-26", "UNPAID"), // no leave types
   ]) await assert.rejects(bad(), /CHECK constraint/);
 
   const decide = (id: string, status: string, by: string | null) =>
     db.execute({ sql: "UPDATE leave_requests SET status = ?, decided_by = ?, decided_at = '2026-11-01T00:00:00.000Z' WHERE id = ?", args: [status, by, id] });
-  await assert.rejects(decide("l1", "APPROVED", "u1"), /CHECK constraint/, "the requester cannot approve");
-  await assert.rejects(decide("l1", "CANCELLED", "a1"), /CHECK constraint/, "only the requester cancels");
+  await assert.rejects(decide("l1", "APPROVED", "u1"), (e) => guardViolation(e) === "self_decision", "the employee cannot approve (0038 trigger)");
+  await assert.rejects(decide("l1", "CANCELLED", "a1"), (e) => guardViolation(e) === "cancel_owner", "only the employee cancels (0038 trigger)");
   await assert.rejects(decide("l1", "APPROVED", null), /CHECK constraint/, "a decision names who made it");
-  await decide("l1", "APPROVED", "a1");
+  // 0038 (F-01): an approval stores its paid/unpaid split by month; without one it is refused.
+  await assert.rejects(decide("l1", "APPROVED", "a1"), (e) => guardViolation(e) === "leave_split_invalid", "an approval stores its split");
+  await db.execute(`UPDATE leave_requests SET status = 'APPROVED', decided_by = 'a1', decided_at = '2026-11-01T00:00:00.000Z', paid_days = 3, unpaid_days = 0, split_by_month = '{"2026-11":{"paid":3,"unpaid":0}}' WHERE id = 'l1'`);
   await decide("l2", "CANCELLED", "u1");
   await assert.rejects(decide("l1", "REJECTED", "a1"), (e) => guardViolation(e) === "already_reviewed");
   await assert.rejects(db.execute("UPDATE leave_requests SET end_date = '2026-11-03' WHERE id = 'l3'"), (e) => guardViolation(e) === "already_reviewed", "content is immutable");

@@ -288,7 +288,7 @@ describe("shift, leave and calendar changes", () => {
     assert.equal(mails(e, from).length, 0);
   });
 
-  test("9. approved full-day leave -> ON_LEAVE; holiday -> HOLIDAY; non-working day -> nothing queued; partial leave still reminded", async () => {
+  test("9. approved full-day leave -> ON_LEAVE; holiday -> HOLIDAY; non-working day -> nothing queued; second-half leave still gets the clock-in reminder", async () => {
     const d = nextDay();
     const leave = await employee();
     const half = await employee();
@@ -298,7 +298,7 @@ describe("shift, leave and calendar changes", () => {
     const from = mock.outbox.length;
     await engine.tick(at(`${d}T08:50:00.000Z`));
     assert.deepEqual(await brief(leave), ["CLOCK_IN_REMINDER:SKIPPED:ON_LEAVE"]);
-    assert.deepEqual(await brief(half), ["CLOCK_IN_REMINDER:SENT:-"], "partial-day leave does not suppress (documented ponytail)");
+    assert.deepEqual(await brief(half), ["CLOCK_IN_REMINDER:SENT:-"], "SECOND_HALF never suppresses the clock-in reminder (§4)");
     assert.deepEqual(await rows(off), [], "non-working day: nothing queued");
     assert.equal(mails(leave, from).length, 0);
 
@@ -313,6 +313,32 @@ describe("shift, leave and calendar changes", () => {
     } finally {
       await db.execute({ sql: "DELETE FROM holidays WHERE id = ?", args: [holidayId] });
     }
+  });
+
+  test("9b. partial-day leave (§4): FIRST_HALF suppresses clock-in; SECOND_HALF clock-out + missed; SHORT nothing; only APPROVED counts", async () => {
+    const d = nextDay();
+    const [first, second, short, pending, revokedLike] = [await employee(), await employee(), await employee(), await employee(), await employee()];
+    const leave = (e: Emp, portion: string, status = "APPROVED", times: [string | null, string | null] = [null, null]) =>
+      db.execute({
+        sql: "INSERT INTO leave_requests (id, employee_id, requested_by, start_date, end_date, portion, start_time, end_time, status, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        args: [randomUUID(), e.id, e.userId, d, d, portion, ...times, status, status === "PENDING" ? null : admin.id, status === "PENDING" ? null : `${d}T00:00:00.000Z`],
+      });
+    await leave(first, "FIRST_HALF");
+    await leave(second, "SECOND_HALF");
+    await leave(short, "SHORT", "APPROVED", ["08:30", "10:30"]);
+    await leave(pending, "FULL_DAY", "PENDING");
+    await leave(revokedLike, "FULL_DAY", "REJECTED");
+    const from = mock.outbox.length;
+    await engine.tick(at(`${d}T08:50:00.000Z`));
+    assert.deepEqual(await brief(first), ["CLOCK_IN_REMINDER:SKIPPED:ON_LEAVE"]);
+    for (const e of [second, short, pending, revokedLike]) assert.deepEqual(await brief(e), ["CLOCK_IN_REMINDER:SENT:-"]);
+    for (const e of [first, second, short]) await session(e, `${d}T09:00:00.000Z`);
+    await engine.tick(at(`${d}T16:50:00.000Z`));
+    await engine.tick(at(`${d}T17:10:00.000Z`));
+    assert.deepEqual((await brief(first)).slice(1), ["CLOCK_OUT_REMINDER:SENT:-", "MISSED_CLOCK_OUT:SENT:-"]);
+    assert.deepEqual((await brief(second)).slice(1), ["CLOCK_OUT_REMINDER:SKIPPED:ON_LEAVE", "MISSED_CLOCK_OUT:SKIPPED:ON_LEAVE"]);
+    assert.deepEqual((await brief(short)).slice(1), ["CLOCK_OUT_REMINDER:SENT:-", "MISSED_CLOCK_OUT:SENT:-"]);
+    assert.equal(mails(second, from).length, 1, "only the clock-in reminder");
   });
 
   test("10. overnight 22:00–06:00: reminders at 21:50, 05:50 and 06:10 next morning, all for the start date", async () => {

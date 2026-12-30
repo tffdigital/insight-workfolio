@@ -24,7 +24,7 @@ const PERMISSION = "attendance:read-all";
 function expectedStart(policies: Row[], overrides: Row[], date: string, timeZone: string, holiday: boolean): string | null {
   const policy = effectiveAt(policies, overrides, zonedToUtc(`${date}T00:00`, timeZone));
   if (!policy) return null;
-  const { scheduled } = dailyAttendanceStatus({ date, timeZone, policy, firstClockInAt: null, onLeave: false, holiday, now: 0 });
+  const { scheduled } = dailyAttendanceStatus({ date, timeZone, policy, firstClockInAt: null, holiday, now: 0 });
   return scheduled ? policy.expectedStart : null;
 }
 

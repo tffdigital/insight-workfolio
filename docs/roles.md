@@ -19,6 +19,7 @@ the head of an active team additionally reads their team members' records (see [
 | `screenshots:delete` | `DELETE /screenshots/:id` (reason required, stored in `screenshots.deleted_reason`); `DELETE /timelapses/:id`; `POST /screenshots/retention/run`, `POST /activity/retention/run`, `POST /websites/retention/run`; changing `retentionDays` or `retentionApproved` in the screenshot, activity-monitoring or website settings (`assertMayChangeRetention`, `apps/api/src/common/policy.ts`). Saving those forms with retention unchanged stays open to both admin identities. |
 | `storage:manage` | `GET /storage/onedrive/oauth/start`, `POST /storage/onedrive/disconnect`, `GET /storage/google-drive/oauth/start` |
 | `roles:manage` | `GET /roles/users`, `PATCH /roles/users/:id` (`platformRole`, `reason` 3–500 chars), `GET /roles/history` |
+| `leave:decide` | Leave decisions: `POST /leave/:id/approve`, `/reject`, `/revoke` (reason required), `/edit` (supersedes the request), `POST /leave/admin` (record leave for an employee), `POST /leave/adjustments` (balance adjustments), `POST /leave/import/records` and `/leave/import/adjustments` (history imports). Never on the Super Admin's own profile (403 in the service; a database trigger also refuses a self-decision), so a Super Admin's own leave needs a second Super Admin. Admins and team heads only read leave (team heads: their teams). Leave **types** (`leave:manage`) are not in this list: an Admin can still create and change them (open owner decision, audit F-06). See [leave-management/IMPLEMENTATION-PLAN.md](leave-management/IMPLEMENTATION-PLAN.md). |
 | `updates:publish` | Desktop app releases: publish (`POST /desktop-updates/releases/:id/status` to `PUBLISHED`), move a published release back to Draft/Testing, and change a published release's policy, rollout or minimum version (`PATCH /desktop-updates/releases/:id`). Admin (IT) holds `updates:manage` (view releases and device update status, create and edit drafts, verify into Testing, **disable** any release). Employees hold only `updates:report` (their own device's update state). See docs/desktop/AUTO-UPDATE-ARCHITECTURE.md. |
 
 A Super Admin also manages Super Admin accounts: an Admin cannot edit, disable, reissue a setup link for,
@@ -29,7 +30,7 @@ The check is `can(user, permission)` (role check plus the Super Admin-only list)
 the identity; `roleOf(identity)` gives the permission role.
 
 **Before deploying:** at least one account must hold the Super Admin title, or nobody can manage roles,
-delete, purge, change retention or connect storage (`admin:create --super-admin`, see Setup).
+delete, purge, change retention, connect storage or decide leave (`admin:create --super-admin`, see Setup).
 
 ## Enforcement
 

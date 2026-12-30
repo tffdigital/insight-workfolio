@@ -1,5 +1,5 @@
-// F10 leave requests (in-process API, in-memory DB, synthetic data). Policy-neutral: no types,
-// balances or payroll; attendance is never changed. Identity always comes from the session.
+// F10 leave requests (in-process API, in-memory DB, synthetic data). Identity always comes from the session.
+// Owner policy 2026-12-09 (B10): only a Super Admin decides; Admins (IT) and team heads read. Attendance is never changed.
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -25,8 +25,9 @@ const H = 3_600_000;
 let app: INestApplication;
 let base: string;
 let db: { execute: (q: string | { sql: string; args: unknown[] }) => Promise<{ rows: Record<string, unknown>[] }> };
-let admin: string; // cookie; no employee profile
-let lead: { cookie: string; bearer: string; id: string }; // an admin who is also an employee
+let admin: string; // cookie; a Super Admin without an employee profile
+let it: string; // cookie; a plain Admin (IT): reads, never decides
+let lead: { cookie: string; bearer: string; id: string }; // a Super Admin who is also an employee
 
 type Opts = { method?: string; body?: unknown; cookie?: string; bearer?: string; headers?: Record<string, string> };
 async function api(path: string, { method = "GET", body, cookie, bearer, headers: extra = {} }: Opts = {}) {
@@ -69,10 +70,11 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
-  for (const email of ["admin@example.com", "lead@example.com"]) {
-    await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, ?, 'ADMIN', ?)", args: [randomUUID(), email, await hashPassword(PASSWORD)] });
+  for (const [email, title] of [["admin@example.com", "SUPER_ADMIN"], ["lead@example.com", "SUPER_ADMIN"], ["it@example.com", "ADMIN"]]) {
+    await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, ?, 'ADMIN', ?, ?)", args: [randomUUID(), email, title, await hashPassword(PASSWORD)] });
   }
   admin = cookiesOf((await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } })).res);
+  it = cookiesOf((await api("/auth/login", { method: "POST", body: { email: "it@example.com", password: PASSWORD } })).res);
   const userId = String((await db.execute("SELECT id FROM users WHERE email = 'lead@example.com'")).rows[0]!.id);
   const id = randomUUID();
   await db.execute({ sql: "INSERT INTO employee_profiles (id, user_id, employee_code, full_name, timezone) VALUES (?, ?, 'LEAD-1', 'Team Lead', 'UTC')", args: [id, userId] });
@@ -201,7 +203,7 @@ describe("leave requests", () => {
     ]);
     assert.ok(ok.body.history[1].at >= ok.body.history[0].at);
     for (const r of [await decide(a.id, "approve"), await decide(a.id, "reject"), await cancel(a.id, e)]) assert.equal(r.status, 409, r.text);
-    assert.match((await cancel(a.id, e)).body.message, /already approved/, "approved leave cannot be cancelled here (policy decision)");
+    assert.match((await cancel(a.id, e)).body.message, /already approved/, "approved leave is revoked by a Super Admin, not cancelled (B12)");
 
     const b = (await ask(e, full(addDays(d, 1)))).body;
     const no = await decide(b.id, "reject");
@@ -226,7 +228,7 @@ describe("leave requests", () => {
     assert.equal((await api(`/leave/${c.id}/approve`, { method: "POST", cookie: admin, body: { note: "ok", status: "APPROVED" } })).status, 400, "no extra fields");
   });
 
-  test("isolation and authorization: own requests only, admins decide server-side, never their own", async () => {
+  test("isolation and authorization: own requests only, Super Admins decide server-side, never their own", async () => {
     const [a, b] = [await employee(), await employee()];
     const d = addDays(today(), 70);
     const ra = (await ask(a, full(d, d, "Private reason A"))).body;
@@ -245,6 +247,10 @@ describe("leave requests", () => {
     assert.equal((await api("/leave")).status, 401);
     assert.equal((await ask({}, full(d))).status, 401);
 
+    // A plain Admin (IT) reads but never decides (B10).
+    assert.equal((await decide(ra.id, "approve", undefined, it)).status, 403);
+    assert.equal((await decide(ra.id, "reject", undefined, it)).status, 403);
+    assert.equal((await api(`/leave/${ra.id}`, { cookie: it })).status, 200);
     // Admins see everyone's (with the reason), filter by employee, cannot cancel for the employee.
     const all = await api(`/leave?employeeId=${a.id}`, { cookie: admin });
     assert.deepEqual(all.body.items.map((r: { reason: string }) => r.reason), ["Private reason A"]);
@@ -253,7 +259,7 @@ describe("leave requests", () => {
     assert.equal((await cancel(ra.id, { cookie: admin })).status, 403);
     // An admin without an employee profile has no leave of their own.
     assert.equal((await ask({ cookie: admin }, full(d))).status, 403);
-    // An admin who is also an employee asks like anyone else; another admin must decide.
+    // A Super Admin who is also an employee asks like anyone else; another Super Admin must decide (B11).
     const own = (await ask({ bearer: lead.bearer }, full(d))).body;
     assert.equal(own.employee.id, lead.id);
     const self = await decide(own.id, "approve", undefined, lead.cookie);

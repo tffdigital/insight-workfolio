@@ -66,7 +66,7 @@ const leave = (p: Person, start: string, end: string, portion = "FULL_DAY") =>
 const policy = (enabled: number, effectiveAt: string, start = "09:00", grace = 10, days = "12345") =>
   db.execute({ sql: "INSERT INTO work_schedule_policies (enabled, expected_start, grace_minutes, workdays, reason, changed_by, effective_at) VALUES (?, ?, ?, ?, 'test policy', ?, ?)", args: [enabled, start, grace, days, adminId, effectiveAt] });
 
-type Day = { date: string; status: string; firstInLocal: string | null; lastOutLocal: string | null; workedMinutes: number; breakMinutes: number; overtimeMinutes: number; lateMinutes: number | null; dueLocal: string | null };
+type Day = { date: string; status: string; firstInLocal: string | null; lastOutLocal: string | null; workedMinutes: number; breakMinutes: number; overtimeMinutes: number; lateMinutes: number | null; dueLocal: string | null; leaveFraction: number };
 type Row = { employee: { id: string; employeeCode: string }; days: Day[]; totals: Record<string, number> };
 async function monthly(month: string, q: string) {
   const r = await api(`/attendance/monthly?month=${month}&q=${q}&pageSize=100`);
@@ -129,14 +129,15 @@ test("IST month: cross-midnight shift, open shift, holiday, full and half-day le
   await leave(p, "2026-03-11", "2026-03-11");
   await leave(p, "2026-03-12", "2026-03-12", "SECOND_HALF");
   const row = (await monthly("2026-03", "MON-IST")).items[0]!;
-  assert.deepEqual(dayOf(row, "2026-03-02"), { date: "2026-03-02", status: "PRESENT", firstInLocal: "08:55", lastOutLocal: "18:30", workedMinutes: 544, breakMinutes: 30, overtimeMinutes: 64, lateMinutes: null, dueLocal: "09:10" });
+  assert.deepEqual(dayOf(row, "2026-03-02"), { date: "2026-03-02", status: "PRESENT", firstInLocal: "08:55", lastOutLocal: "18:30", workedMinutes: 544, breakMinutes: 30, overtimeMinutes: 64, lateMinutes: null, dueLocal: "09:10", leaveFraction: 0 });
   assert.equal(dayOf(row, "2026-03-03").status, "LATE");
   assert.equal(dayOf(row, "2026-03-03").lateMinutes, 30);
   assert.deepEqual([dayOf(row, "2026-03-04").firstInLocal, dayOf(row, "2026-03-04").lastOutLocal, dayOf(row, "2026-03-04").workedMinutes], ["21:30", "06:00", 510]);
   assert.equal(dayOf(row, "2026-03-05").status, "ABSENT", "the night shift belongs to the day it started");
   assert.equal(dayOf(row, "2026-03-10").status, "HOLIDAY");
   assert.equal(dayOf(row, "2026-03-11").status, "ON_LEAVE");
-  assert.equal(dayOf(row, "2026-03-12").status, "ON_LEAVE", "any approved portion, as /daily");
+  assert.equal(dayOf(row, "2026-03-12").status, "PRESENT", "second-half leave + on-time clock-in (§4), as /daily");
+  assert.equal(dayOf(row, "2026-03-12").leaveFraction, 0.5);
   assert.equal(dayOf(row, "2026-03-12").workedMinutes, 270);
   assert.equal(dayOf(row, "2026-03-31").status, "OPEN");
   assert.equal(dayOf(row, "2026-03-31").workedMinutes, 0, "open shifts are not counted, as on the timesheet");
@@ -150,8 +151,8 @@ test("IST month: cross-midnight shift, open shift, holiday, full and half-day le
   }
   assert.deepEqual(
     { workedDays: row.totals.workedDays, presentDays: row.totals.presentDays, lateDays: row.totals.lateDays, leaveDays: row.totals.leaveDays, holidayDays: row.totals.holidayDays, absentDays: row.totals.absentDays },
-    // 22 weekdays: 03-02, 03-03 (late), 03-04 (late), 03-31 (open) attended; 2 leave; 1 holiday; 15 absent.
-    { workedDays: 5, presentDays: 4, lateDays: 2, leaveDays: 2, holidayDays: 1, absentDays: 15 },
+    // 22 weekdays: 03-02, 03-03 (late), 03-04 (late), 03-12 (second-half leave), 03-31 (open) attended; 1.5 leave; 1 holiday; 15 absent.
+    { workedDays: 5, presentDays: 5, lateDays: 2, leaveDays: 1.5, holidayDays: 1, absentDays: 15 },
   );
   // Same day statuses as /attendance/daily.
   for (const date of ["2026-03-02", "2026-03-03", "2026-03-05", "2026-03-10", "2026-03-12"]) {
@@ -195,7 +196,7 @@ test("export: CSV and XLSX, one row per employee, one column per day, codes, tot
   assert.equal(csv.headers.get("cache-control"), "no-store, private, max-age=0");
   const lines = csv.text.replace(/^\uFEFF/, "").trim().split("\r\n").map((l) => l.split(","));
   const header = lines[0]!;
-  assert.equal(header.length, 3 + 31 + 8);
+  assert.equal(header.length, 3 + 31 + 9, "totals include Short leave minutes");
   assert.deepEqual(header.slice(0, 4), ["Employee code", "Employee name", "Time zone", "2026-03-01"]);
   const mine = lines.find((l) => l[0] === "MON-EXP")!;
   assert.equal(mine[header.indexOf("2026-03-02")], "09:00–17:30");

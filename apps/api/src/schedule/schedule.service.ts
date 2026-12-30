@@ -111,8 +111,9 @@ export class ScheduleService {
     );
     const clockIns = new Map<string, string[]>();
     for (const r of sessions!.rows) clockIns.set(String(r.employee_id), [...(clockIns.get(String(r.employee_id)) ?? []), String(r.clock_in_at)]);
-    const leaveBy = new Map<string, Row>();
-    for (const r of leave!.rows) if (!leaveBy.has(String(r.employee_id))) leaveBy.set(String(r.employee_id), r);
+    // Every approved request of the day per employee (two halves, or short leaves), full day first.
+    const leaveBy = new Map<string, Row[]>();
+    for (const r of leave!.rows) leaveBy.set(String(r.employee_id), [...(leaveBy.get(String(r.employee_id)) ?? []), r]);
 
     const h = holiday!.rows[0];
     const rows: DailyAttendanceRow[] = [];
@@ -124,13 +125,14 @@ export class ScheduleService {
       // The employee's override in force at the start of their local day (W17), like the policy itself.
       const policy = effectiveAt(policies!.rows, overrides!.rows.filter((x) => x.employee_id === r.id), dayStart);
       const first = (clockIns.get(String(r.id)) ?? []).filter((t) => t >= dayStart && t < dayEnd).sort()[0] ?? null;
-      const l = leaveBy.get(String(r.id));
+      const mine = leaveBy.get(String(r.id)) ?? [];
+      const l = mine[0];
       const status = dailyAttendanceStatus({
         date: q.date,
         timeZone: tz,
         policy,
         firstClockInAt: first,
-        onLeave: !!l,
+        leave: mine.map((x) => ({ portion: x.portion as LeavePortion, startTime: str(x.start_time), endTime: str(x.end_time) })),
         holiday: !!h,
         now,
       });
@@ -180,7 +182,7 @@ export class ScheduleService {
     const days: ExpectedWorkDay[] = [];
     for (let date = from; date <= to; date = addDays(date, 1)) {
       const policy = effectiveAt(policies!.rows, overrides!.rows, zonedToUtc(`${date}T00:00`, e.timezone));
-      const { dueAt } = dailyAttendanceStatus({ date, timeZone: e.timezone, policy, firstClockInAt: null, onLeave: false, holiday: holiday.has(date), now: 0 });
+      const { dueAt } = dailyAttendanceStatus({ date, timeZone: e.timezone, policy, firstClockInAt: null, holiday: holiday.has(date), now: 0 });
       if (policy && dueAt) days.push({ date, startAt: zonedToUtc(`${date}T${policy.expectedStart}`, e.timezone), dueAt });
     }
     return { employeeId: e.id, timezone: e.timezone, days };

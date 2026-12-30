@@ -1,5 +1,6 @@
 // W41 remaining team-head scopes: attendance summary, org timesheets (+ export), leave list/detail/summary/
-// balances, and the leave approve/reject exception for team heads (in-process API, in-memory DB, synthetic data).
+// balances/calendar (read only: owner policy B10 removed the team-head approval exception) (in-process API,
+// in-memory DB, synthetic data).
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -78,7 +79,8 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
-  await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
+  // A Super Admin: the only identity that decides leave (B10).
+  await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
   const login = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ email: "admin@example.com", password: PASSWORD }) });
   admin = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   head = await employee("HEAD-1");
@@ -179,27 +181,34 @@ test("leave reads: a head lists, opens, summarises and sees balances of their te
   assert.equal((await api("/leave/balances", { bearer: plain.bearer })).status, 403);
 });
 
-test("leave decisions: a head approves/rejects their members only, never their own; plain employees 403", async () => {
+test("leave decisions: team heads are read only (B10); only a Super Admin approves, rejects, revokes or edits", async () => {
   const a = await ask(member, 6);
   const b = await ask(member, 7);
   const out = await ask(outsider, 6);
   const own = await ask(head, 7);
-  const decide = (id: string, action: string, bearer: string) => api(`/leave/${id}/${action}`, { method: "POST", bearer, body: { note: "ok" } });
+  const post = (id: string, action: string, bearer: string, body: object = { note: "ok" }) => api(`/leave/${id}/${action}`, { method: "POST", bearer, body });
 
-  const approved = await decide(a, "approve", head.bearer);
-  assert.equal(approved.status, 200, approved.text);
-  assert.equal(approved.body.status, "APPROVED");
-  assert.equal(approved.body.decidedBy.id, head.userId);
-  assert.equal((await decide(b, "reject", head.bearer)).body.status, "REJECTED");
-  assert.equal((await decide(out, "approve", head.bearer)).status, 404, "outside the team");
-  assert.equal((await decide(out, "reject", head.bearer)).status, 404);
-  assert.equal((await decide(own, "approve", head.bearer)).status, 403, "own request, even as a member of the team");
-  assert.equal((await decide(own, "reject", head.bearer)).status, 403);
-  assert.equal((await decide(out, "approve", plain.bearer)).status, 403, "plain employee");
-  assert.equal((await decide(out, "approve", member.bearer)).status, 403, "member of a team");
-  const stillPending = await db.execute({ sql: "SELECT status FROM leave_requests WHERE id IN (?, ?)", args: [out, own] });
-  assert.deepEqual(stillPending.rows.map((r) => r.status), ["PENDING", "PENDING"]);
-  // Admins unchanged.
+  for (const [id, why] of [[a, "own team member"], [b, "own team member"], [out, "outside the team"], [own, "own request"]] as const) {
+    assert.equal((await post(id, "approve", head.bearer)).status, 403, `approve: ${why}`);
+    assert.equal((await post(id, "reject", head.bearer)).status, 403, `reject: ${why}`);
+  }
+  assert.equal((await post(a, "revoke", head.bearer, { reason: "head tries" })).status, 403);
+  assert.equal((await post(a, "edit", head.bearer, { startDate: day(9), endDate: day(9), portion: "FULL_DAY", reason: "head tries" })).status, 403);
+  assert.equal((await api("/leave/admin", { method: "POST", bearer: head.bearer, body: { employeeId: member.id, startDate: day(12), endDate: day(12), portion: "FULL_DAY", approve: true, adminReason: "head tries" } })).status, 403);
+  assert.equal((await api("/leave/adjustments", { method: "POST", bearer: head.bearer, body: { employeeId: member.id, year: 2026, month: 1, days: 1, reason: "head tries" } })).status, 403);
+  assert.equal((await api("/leave/adjustments", { bearer: head.bearer })).status, 403, "adjustments are admin reads");
+  assert.equal((await api(`/leave/${a}/audit`, { bearer: head.bearer })).status, 403, "audit is admin reads");
+  assert.equal((await post(out, "approve", plain.bearer)).status, 403, "plain employee");
+  assert.equal((await post(out, "approve", member.bearer)).status, 403, "member of a team");
+  const stillPending = await db.execute({ sql: "SELECT status FROM leave_requests WHERE id IN (?, ?, ?, ?) ORDER BY id", args: [a, b, out, own] });
+  assert.deepEqual(stillPending.rows.map((r) => r.status), ["PENDING", "PENDING", "PENDING", "PENDING"]);
+  // Reads stay: the head opens a member's request and the team calendar.
+  assert.equal((await api(`/leave/${a}`, { bearer: head.bearer })).status, 200);
+  const cal = await api(`/leave/calendar?month=${day(6).slice(0, 7)}`, { bearer: head.bearer });
+  assert.equal(cal.status, 200, cal.text);
+  assert.deepEqual(ids(cal), [head.id, member.id].sort());
+  assert.equal((await api(`/leave/calendar?month=${day(6).slice(0, 7)}`, { bearer: plain.bearer })).status, 403);
+  // The Super Admin decides.
   assert.equal((await api(`/leave/${out}/approve`, { method: "POST", cookie: admin, body: {} })).status, 200);
   assert.equal((await api(`/leave/${own}/approve`, { method: "POST", cookie: admin, body: {} })).status, 200);
 });

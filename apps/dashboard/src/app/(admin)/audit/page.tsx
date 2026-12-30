@@ -18,6 +18,7 @@ const SOURCE_LABEL: Record<AuditSource, string> = {
   SCREENSHOT_DELETION: "Screenshot deletion",
   TIMELAPSE_ACCESS: "Timelapse access",
   SETTINGS: "Settings",
+  LEAVE: "Leave",
 };
 /** Readable names for actions whose code alone is unclear; the code is always shown too. */
 const ACTION_LABEL: Record<string, string> = {
@@ -40,6 +41,7 @@ const ACTION_LABEL: Record<string, string> = {
   DEVICE_SESSION_ENDED: "Device sign-in ended",
   DEVICE_SESSION_TAKEOVER: "Sign-in switched from another device",
   DEVICE_SESSION_REJECTED: "Device sign-in refused",
+  EMPLOYEE_LEAVE_VIEWED: "Employee leave request viewed",
 };
 const SOURCE_TONE: Record<AuditSource, string> = {
   ACCOUNT: "bg-blue-500/15 text-blue-700 dark:text-blue-300",
@@ -50,6 +52,7 @@ const SOURCE_TONE: Record<AuditSource, string> = {
   SCREENSHOT_DELETION: "bg-red-500/15 text-red-700 dark:text-red-300",
   TIMELAPSE_ACCESS: "bg-pink-500/15 text-pink-700 dark:text-pink-300",
   SETTINGS: "bg-gray-500/15 text-gray-700 dark:text-gray-300",
+  LEAVE: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
 };
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const lastWeek = (): Range => {

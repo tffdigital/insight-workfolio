@@ -16,7 +16,7 @@ const ABOUT: Record<string, string> = {
   "/settings/websites": "Website tracking policy and category rules.",
   "/settings/storage": "Where screenshots are stored and the OneDrive connection.",
   "/settings/notifications": "Attendance emails: who is told about clock-ins, late arrivals, absences and more.",
-  "/settings/leave-types": "Leave types, yearly allowances and short-leave quotas.",
+  "/settings/leave-types": "Leave type names and which types are active. Allowances and short-leave limits are fixed by the leave policy.",
 };
 
 /** Settings home: what is in force now, and where each setting lives. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLeaveSchema, dailyAttendanceStatus, leaveBalanceMeQuerySchema, leaveDaysInYear, leaveTypeSchema, parseHolidayCsv, shortHoursInMonth, updateLeaveTypeSchema } from "../dist/index.js";
+import { createLeaveSchema, dailyAttendanceStatus, leaveBalanceMeQuerySchema, leaveDaysInYear, leaveTypeSchema, parseHolidayCsv, shortMinutesInMonth, updateLeaveTypeSchema } from "../dist/index.js";
 
 const full = (s: string, e = s) => ({ startDate: s, endDate: e, portion: "FULL_DAY" as const });
 
@@ -22,7 +22,7 @@ test("leave types: name, paid, optional yearly days and monthly short hours (hal
   assert.equal(leaveBalanceMeQuerySchema.safeParse({ month: "2026-11", employeeId: "x" }).success, false, "own balances only");
 });
 
-test("leave days: per calendar year, half days 0.5, skipping holidays and non-workdays; short leave in hours per month", () => {
+test("leave days: per calendar year, half days 0.5, skipping holidays and non-workdays; short leave in minutes per month", () => {
   const none = new Set<string>();
   assert.equal(leaveDaysInYear(full("2026-11-02", "2026-11-08"), 2026, none, null), 7, "no schedule: every day");
   assert.equal(leaveDaysInYear(full("2026-11-02", "2026-11-08"), 2026, none, "12345"), 5, "weekend skipped");
@@ -33,9 +33,9 @@ test("leave days: per calendar year, half days 0.5, skipping holidays and non-wo
   assert.equal(leaveDaysInYear({ startDate: "2026-11-03", endDate: "2026-11-03", portion: "SECOND_HALF" }, 2026, new Set(["2026-11-03"]), null), 0);
   const short = { startDate: "2026-11-02", endDate: "2026-11-02", portion: "SHORT" as const, startTime: "14:00", endTime: "15:30" };
   assert.equal(leaveDaysInYear(short, 2026, none, null), 0);
-  assert.equal(shortHoursInMonth(short, "2026-11"), 1.5);
-  assert.equal(shortHoursInMonth(short, "2026-12"), 0);
-  assert.equal(shortHoursInMonth(full("2026-11-02"), "2026-11"), 0);
+  assert.equal(shortMinutesInMonth(short, "2026-11"), 90);
+  assert.equal(shortMinutesInMonth(short, "2026-12"), 0);
+  assert.equal(shortMinutesInMonth(full("2026-11-02"), "2026-11"), 0);
 });
 
 test("holiday CSV: optional header, quoted names, all-or-nothing errors", () => {
@@ -50,7 +50,8 @@ test("a holiday is never ABSENT (even on a workday, with no clock-in, after the 
   const policy = { enabled: true, expectedStart: "09:00", graceMinutes: 0, workdays: "1234567" };
   const base = { date: "2026-11-02", timeZone: "UTC", policy, firstClockInAt: null, onLeave: false, now: Date.parse("2026-11-03T00:00:00Z") };
   assert.equal(dailyAttendanceStatus(base).status, "ABSENT");
-  assert.deepEqual(dailyAttendanceStatus({ ...base, holiday: true }), { status: "HOLIDAY", scheduled: false, dueAt: null, lateMinutes: null });
+  const h = dailyAttendanceStatus({ ...base, holiday: true });
+  assert.deepEqual([h.status, h.scheduled, h.dueAt, h.lateMinutes], ["HOLIDAY", false, null, null]);
   assert.equal(dailyAttendanceStatus({ ...base, holiday: true, onLeave: true }).status, "HOLIDAY", "leave on a holiday uses no day");
   assert.equal(dailyAttendanceStatus({ ...base, holiday: true, policy: null }).status, "HOLIDAY");
 });

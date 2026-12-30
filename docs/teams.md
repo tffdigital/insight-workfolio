@@ -35,8 +35,8 @@ ends access immediately. No new role: `users.role` stays `ADMIN`/`EMPLOYEE`.
 | Screenshots (F08) | `GET /screenshots?employeeId`, `/screenshots/gallery`, `/screenshots/overview`, `/screenshots/:id`, `/screenshots/:id/content` (access log only for admins) |
 | Timelapses (F09) | all `/timelapses` routes (list sessions, create, job, cancel, delete, content) |
 | Attendance | `history`, `timesheet`, `export` with `employeeId`; `GET /attendance/overview`, `/attendance/summary`, `/attendance/timesheets`, `/attendance/timesheets/export` (CSV/XLSX); correction requests list/detail (read only) |
-| Leave | `GET /leave` (no filter = their teams' requests; `mine=true` stays own), `GET /leave/:id`, `/leave/summary`, `/leave/balances` |
-| Leave decisions | `POST /leave/:id/approve` and `/reject`: explicit exception in `LeaveService.decide`: only members of a team they head, never their own request (403), outside the team 404. Role permissions are unchanged (`leave:review` stays admin-only). |
+| Leave | `GET /leave` (no filter = their teams' requests; `mine=true` stays own), `GET /leave/:id`, `/leave/summary`, `/leave/calendar`, `/leave/balances` (read only) |
+| Leave decisions | None. Approve, reject, revoke, edit, record-on-behalf, imports and adjustments are `leave:decide`, Super Admin only (owner policy 2026-12-09); a team head who is not a Super Admin gets 403, like an Admin. See [roles.md](roles.md) and [leave-management/IMPLEMENTATION-PLAN.md](leave-management/IMPLEMENTATION-PLAN.md). |
 | Activity | `summary`, `timeline` with `employeeId`; `GET /activity/overview` |
 | F05 per team | `GET /teams/productivity?from&to` (admins: every active team; heads: theirs) |
 
@@ -93,7 +93,7 @@ when the API says `online: true`), Late arrivals for the 7 days ending at the da
 clock-outs (`/attendance/missing-clock-outs`), read-only; all with `teamId` of a team they head, picked from
 `/teams/productivity` when they head several),
 `/my/team/timesheets` (+ CSV/XLSX export), `/my/team/screenshots` (gallery + timelapse per member),
-`/my/team/leave` (approve/reject). They never enter the admin layout. Browser check:
+`/my/team/leave` (read only; no decision buttons). They never enter the admin layout. Browser check:
 `apps/dashboard/scripts/verify-teamhead.mjs`.
 
 ## Not done yet

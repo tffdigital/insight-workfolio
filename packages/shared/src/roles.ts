@@ -28,6 +28,11 @@ export const PERMISSIONS = {
   "leave:read-all": ["ADMIN"],
   /** Leave types and every employee's balances (W36). */
   "leave:manage": ["ADMIN"],
+  /**
+   * Owner policy 2026-12-09 (B10): approve, reject, revoke, edit, create on behalf, history import and
+   * balance adjustments. Super Admin only (SUPER_ADMIN_ONLY); never for the caller's own profile (B11).
+   */
+  "leave:decide": ["ADMIN"],
   /** Holiday calendar and import (W38/W39). */
   "holidays:manage": ["ADMIN"],
   /** Teams and their members and heads (W40/W41). */
@@ -92,7 +97,7 @@ export function hasPermission(role: Role, permission: Permission): boolean {
  * Permissions an Admin (IT) does not get: only the Super Admin identity holds them. Everything else is
  * shared by both admin identities (docs/roles.md).
  */
-export const SUPER_ADMIN_ONLY = ["screenshots:delete", "storage:manage", "roles:manage", "updates:publish"] as const satisfies readonly Permission[];
+export const SUPER_ADMIN_ONLY = ["screenshots:delete", "storage:manage", "roles:manage", "updates:publish", "leave:decide"] as const satisfies readonly Permission[];
 
 /**
  * Whether this user may do `permission`: the role check plus the Super Admin-only list. The API guard

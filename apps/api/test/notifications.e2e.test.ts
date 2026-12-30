@@ -131,6 +131,9 @@ describe("routing matrix", () => {
       SECURITY_INCIDENT: "EMPLOYEE+IT+SUPER_ADMIN",
       ONBOARDING_SUMMARY: "IT+SUPER_ADMIN",
       PERIODIC_REPORT: "IT+SUPER_ADMIN",
+      // Leave (B19): new requests to the Super Admins who decide; decisions to the employee.
+      LEAVE_REQUESTED: "SUPER_ADMIN",
+      LEAVE_DECIDED: "EMPLOYEE",
       // Routed by notification rules only (notification-rules.e2e.test.ts): no fixed group.
       ATTENDANCE_CLOCK_IN: "",
       ATTENDANCE_CLOCK_OUT: "",

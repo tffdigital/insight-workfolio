@@ -216,11 +216,12 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
         sql: `SELECT ${SHIFT_COLUMNS}, u.status AS user_status, u.email, p.employment_status, p.full_name,
                 st.clock_in_reminder, st.clock_out_reminder, st.missed_clock_out_reminder, st.admin_missed_clock_out,
                 EXISTS (SELECT 1 FROM holidays WHERE date = ?2) AS holiday,
-                EXISTS (SELECT 1 FROM leave_requests l WHERE l.employee_id = p.id AND l.status = 'APPROVED' AND l.portion = 'FULL_DAY' AND l.start_date <= ?2 AND l.end_date >= ?2) AS on_leave
+                EXISTS (SELECT 1 FROM leave_requests l WHERE l.employee_id = p.id AND l.status = 'APPROVED' AND l.portion IN ('FULL_DAY', ?3) AND l.start_date <= ?2 AND l.end_date >= ?2) AS on_leave
               FROM employee_profiles p JOIN users u ON u.id = p.user_id LEFT JOIN employee_shifts sh ON sh.employee_id = p.id
                 LEFT JOIN shift_notification_settings st ON st.id = 1
               WHERE p.id = ?1`,
-        args: [employeeId, date],
+        // §4: FULL_DAY suppresses every reminder, FIRST_HALF the clock-in one, SECOND_HALF clock-out and missed clock-out; SHORT none.
+        args: [employeeId, date, type === "CLOCK_IN_REMINDER" ? "FIRST_HALF" : "SECOND_HALF"],
       })
     ).rows[0];
     if (!r) return { skip: "EMPLOYEE_INACTIVE" }; // unreachable (profiles are never deleted); kept total
@@ -235,7 +236,6 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
     const email = emailSchema.safeParse(rawEmail);
     if (!email.success || /[\s,;<>]/.test(rawEmail)) return { skip: "INVALID_EMAIL" };
     if (Number(r.holiday)) return { skip: "HOLIDAY" };
-    // ponytail: partial-day leave does not suppress reminders; add portion-aware windows if the owner asks.
     if (Number(r.on_leave)) return { skip: "ON_LEAVE" };
 
     // Attendance, with the existing attribution rule: a session belongs to the occurrence its clock-in falls in.

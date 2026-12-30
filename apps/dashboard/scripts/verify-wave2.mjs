@@ -1,8 +1,8 @@
 // Wave 2 browser check: a throwaway API (temporary file DB, local storage) on :4108, `next dev` on
 // :3108, headless Chrome over CDP on :9408. Synthetic data only. Covers: gallery capture times in each
 // employee's zone (AW-05), teams + head + members + productivity (W40/W41/F05), alerts (F06),
-// holidays + CSV import (W38/W39), daily attendance HOLIDAY vs ABSENT (W18), leave types and
-// balances (W35/W36), My leave, settings storage card (AW-04) and idle-excluded apps (W22),
+// holidays + CSV import (W38/W39), daily attendance HOLIDAY vs ABSENT (W18), leave types (categories
+// only: name + active, per-type allowances retired, B16) and entitlement balances (B1-B8), My leave, settings storage card (AW-04) and idle-excluded apps (W22),
 // per-person tracking overrides (W17/W21), breaks overlay on /activity and /my/activity (W24), and
 // what a team head sees when signing in. Every page is also checked for console errors.
 // Run after `pnpm build:packages && pnpm --filter @workfolio/api build`; needs Google Chrome (macOS path).
@@ -346,20 +346,24 @@ try {
     await pageProblems("/attendance?tab=daily");
   }
 
-  // ---- W35/W36: leave types and balances ---------------------------------------------------------------
+  // ---- W35/W36 under the owner policy: leave types are categories (name + active); balances are the entitlement ----
+  // B1/B2: 1 day accrues per month, so with no leave taken everyone has (month number) days available.
+  const monthNo = Number(ymd(now).slice(5, 7));
+  const dayWord = (n) => `${n} ${n === 1 ? "day" : "days"}`;
   {
-    await visit("/settings/leave-types", `!!document.querySelector('form[aria-label="New leave type"]')`, "leave types settings page");
-    await waitFor(`!!document.querySelector('form[aria-label="New leave type"]') && !!document.querySelector('table[aria-label="Leave types"]')`, "leave types");
+    await visit("/settings/leave-types", `!!document.querySelector('form[aria-label="New leave type"]') && !!document.querySelector('table[aria-label="Leave types"]')`, "leave types settings page");
+    const fields = await js(`[...document.querySelectorAll('form[aria-label="New leave type"] input, form[aria-label="New leave type"] select, form[aria-label="New leave type"] textarea')].map((e) => e.type)`);
+    check("B16 new leave type form has the name only (no per-type allowance or short-hours fields)", JSON.stringify(fields) === JSON.stringify(["text"]), JSON.stringify(fields));
     await setValue('form[aria-label="New leave type"] input[maxlength="60"]', "Annual leave");
-    const nums = 'form[aria-label="New leave type"] input[type=number]';
-    await js(`(() => { const [d, h] = document.querySelectorAll(${JSON.stringify(nums)}); const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); }; set(d, "20"); set(h, "4"); })()`);
     await js(`document.querySelector('form[aria-label="New leave type"]').requestSubmit()`);
-    await expect("W36/W35 create a leave type (20 days, 4 h short leave per month) from the page", `${has("Saved Annual leave.")} && /Annual leave\\s+Paid\\s+20 days\\s+4 hours/.test(${text('table[aria-label="Leave types"]')})`);
+    await expect("B16 create a leave type from the page; the table shows name and Active only", `${has("Saved Annual leave.")} && (() => { const t = document.querySelector('table[aria-label="Leave types"]'); const r = [...t.tBodies[0].rows].find((r) => r.innerText.includes("Annual leave")); return t.tHead.innerText.replace(/\\s+/g, " ").trim() === "Name Status Actions" && !!r && /Active/.test(r.innerText) && !/days|hours|Paid/.test(r.innerText); })()`);
+    check("B16 the organisation policy is stated on the leave types page", await js(`${has("1 day accrues each calendar month")} && ${has("Per-type allowances and short-leave quotas are retired")}`));
     await shot("w36-leave-types.png");
     await pageProblems("/settings/leave-types");
     await visit("/leave", `!!document.querySelector('#leave-view-btn-balances')`, "leave page");
     await js(`document.querySelector('#leave-view-btn-balances').click()`);
-    await expect("W36 balances table: Annual leave column, Ben 20 of 20 days left", `(() => { const t = document.querySelector('table[aria-label="Leave balances"]'); if (!t) return false; const r = [...t.rows].find((r) => r.innerText.includes("Ben Breaks")); return t.tHead.innerText.includes("Annual leave") && !!r && r.innerText.includes("20 of 20 days left"); })()`);
+    await expect(`B1-B8 balances: entitlement table; Ben ${dayWord(monthNo)} available (${monthNo} accrued, nothing used), 2 short leaves left`, `(() => { const t = document.querySelector('table[aria-label="Leave balances"]'); if (!t) return false; const r = [...t.rows].find((r) => r.innerText.includes("Ben Breaks")); if (!r) return false; const c = [...r.cells].slice(1).map((c) => c.innerText.trim());
+      return /Available\\s+Accrued\\s+Adjustments\\s+Paid used\\s+Unpaid\\s+Pending/.test(t.tHead.innerText) && !/Annual leave/.test(t.innerText) && JSON.stringify(c) === JSON.stringify(["${monthNo}", "${monthNo}", "0", "0", "0", "0", "0 / 0", "0 of 2 (2 left)"]); })()`);
     await shot("w36-leave-balances.png");
     await pageProblems("/leave");
   }
@@ -417,9 +421,9 @@ try {
     await shot("w24-my-activity.png");
     await pageProblems("/my/activity");
 
-    await visit("/my/leave", `!!document.querySelector('table[aria-label="My leave balances"]') && !!document.querySelector('form[aria-label="New leave request"]')`, "my leave");
-    const bal = await js(text('table[aria-label="My leave balances"]'));
-    check("W36 /my/leave balances show Annual leave 20 of 20 days left and short leave 4 h", /Annual leave/.test(bal) && /20 of 20 days left/.test(bal) && /4 of 4 h left/.test(bal), bal.replace(/\s+/g, " "));
+    await visit("/my/leave", `!!document.querySelector('[data-testid=leave-entitlement]') && !!document.querySelector('form[aria-label="New leave request"]')`, "my leave");
+    const ent = await js(text("[data-testid=leave-entitlement]"));
+    check(`B1-B8 /my/leave entitlement card: ${dayWord(monthNo)} available now, short leave 0 of 2, the rule in words`, new RegExp(`Available now\\s+${dayWord(monthNo)}`).test(ent) && /Short leave\s+0 of 2/.test(ent) && /1 day accrues each calendar month/.test(ent), ent.replace(/\s+/g, " "));
     check("/my/leave empty history state", await js(has("You have not requested any leave yet.")));
     await shot("w36-my-leave-before.png");
     await waitFor(`[...document.querySelectorAll('form[aria-label="New leave request"] select option')].some((o) => o.textContent.includes("Annual leave"))`, "type options");
@@ -432,6 +436,9 @@ try {
     await expect("W36 request leave with a type from /my/leave; history shows Annual leave, Pending", `(() => { const t = document.querySelector('table[aria-label="My leave requests"]'); return !!t && /Annual leave/.test(t.innerText) && /Pending/.test(t.innerText); })()`);
     const mine = (await api("/leave?mine=true", { bearer: ben.bearer })).body?.items?.[0];
     check("W36 API: the request carries the chosen type", mine?.leaveType?.name === "Annual leave" || mine?.leaveTypeId === (await db.execute("SELECT id FROM leave_types WHERE name = 'Annual leave'")).rows[0]?.id, JSON.stringify({ type: mine?.leaveType ?? mine?.leaveTypeId, status: mine?.status }));
+    // B4: Ben works Mon-Fri (his override above), so tomorrow is pending 1 day on a weekday and 0 on a weekend.
+    const pendingWant = dayWord([1, 2, 3, 4, 5].includes(new Date(now + DAY).getUTCDay()) ? 1 : 0);
+    await expect(`B4 /my/leave entitlement card counts the pending request (${pendingWant})`, `new RegExp(${JSON.stringify(`Pending\\s+${pendingWant}`)}).test(${text("[data-testid=leave-entitlement]")})`);
     await shot("w36-my-leave-requested.png");
     await pageProblems("/my/leave");
   }

@@ -43,7 +43,7 @@ test("calendar: Monday-first weeks with padding, statuses from the shared daily 
     timeZone: "UTC",
     timesheet: { days: [day("2026-11-02", "2026-11-02T09:05:00.000Z", 8 * 3_600_000), day("2026-11-03", "2026-11-03T09:30:00.000Z", 7 * 3_600_000), day("2026-11-06", "2026-11-06T09:00:00.000Z", 0, true)] },
     expected: { days: ["02", "03", "04", "05", "06", "25"].map((d) => win(`2026-11-${d}`)) },
-    leave: [{ startDate: "2026-11-05", endDate: "2026-11-05", status: "APPROVED" }, { startDate: "2026-11-04", endDate: "2026-11-04", status: "REJECTED" }],
+    leave: [{ startDate: "2026-11-05", endDate: "2026-11-05", status: "APPROVED", portion: "FULL_DAY" as const, startTime: null, endTime: null }, { startDate: "2026-11-04", endDate: "2026-11-04", status: "REJECTED", portion: "FULL_DAY" as const, startTime: null, endTime: null }],
     now: Date.parse("2026-11-20T12:00:00.000Z"),
   });
   assert.equal(weeks.length, 6);
@@ -69,7 +69,7 @@ test("calendar: without any schedule days are NO_POLICY (leave still shown); tod
     timeZone: "Asia/Kolkata",
     timesheet: { days: [day("2026-11-10", "2026-11-10T04:00:00.000Z", 3_600_000)] },
     expected: { days: [] },
-    leave: [{ startDate: "2026-11-11", endDate: "2026-11-12", status: "APPROVED" }],
+    leave: [{ startDate: "2026-11-11", endDate: "2026-11-12", status: "APPROVED", portion: "FULL_DAY" as const, startTime: null, endTime: null }],
     now: Date.parse("2026-11-19T19:00:00.000Z"), // 00:30 IST on the 20th
   });
   const by = new Map(weeks.flat().filter((d) => d).map((d) => [d!.date, d!]));
@@ -106,4 +106,24 @@ test("leave: every page is read until total; overlap with the month is inclusive
     overlapping([l("2026-10-25", "2026-11-01"), l("2026-11-30", "2026-12-02"), l("2026-10-01", "2026-10-31"), l("2026-12-01", "2026-12-01"), l("2026-10-01", "2026-12-31")], "2026-11-01", "2026-11-30"),
     [l("2026-10-25", "2026-11-01"), l("2026-11-30", "2026-12-02"), l("2026-10-01", "2026-12-31")],
   );
+});
+
+test("calendar: partial-day leave is portion-aware (a short leave does not hide a late arrival; plan §4)", () => {
+  const weeks = calendarMonth({
+    month: "2026-11",
+    timeZone: "UTC",
+    timesheet: { days: [day("2026-11-03", "2026-11-03T11:00:00.000Z", 6 * 3_600_000), day("2026-11-04", "2026-11-04T13:00:00.000Z", 4 * 3_600_000)] },
+    expected: { days: ["03", "04", "05"].map((d) => win(`2026-11-${d}`)) },
+    leave: [
+      { startDate: "2026-11-03", endDate: "2026-11-03", status: "APPROVED", portion: "SHORT", startTime: "15:00", endTime: "16:00" },
+      { startDate: "2026-11-04", endDate: "2026-11-04", status: "APPROVED", portion: "FIRST_HALF", startTime: null, endTime: null },
+      { startDate: "2026-11-05", endDate: "2026-11-05", status: "APPROVED", portion: "FIRST_HALF", startTime: null, endTime: null },
+      { startDate: "2026-11-05", endDate: "2026-11-05", status: "APPROVED", portion: "SECOND_HALF", startTime: null, endTime: null },
+    ],
+    now: Date.parse("2026-11-20T12:00:00.000Z"),
+  });
+  const by = new Map(weeks.flat().filter((d) => d).map((d) => [d!.date, d!]));
+  assert.equal(by.get("2026-11-03")!.status, "LATE", "1 h short leave in the afternoon: the late arrival still shows");
+  assert.equal(by.get("2026-11-04")!.status, "PRESENT", "first-half leave: arriving after lunch is not late");
+  assert.equal(by.get("2026-11-05")!.status, "ON_LEAVE", "both halves = a full day");
 });

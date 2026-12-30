@@ -195,9 +195,14 @@ only; client-side checks exist for UX only.
   (no overwrite) and logs no file names.
 - **Leave requests (F10, docs/leave-requests.md):** employees request leave only for themselves
   (identity from the session; the body cannot name an employee); another employee's request is
-  404. Approve and reject need `leave:review` (admins) and are refused for the requester. Each
-  request is decided once and never deleted. Reasons are optional, visible only to the employee
-  and admins, and never logged. Leave never changes attendance.
+  404. Since the leave management change (migration 0038,
+  docs/leave-management/IMPLEMENTATION-PLAN.md), approve, reject, revoke, edit, record-on-behalf,
+  history imports and balance adjustments need `leave:decide`, which is Super Admin only; nobody
+  decides leave on their own profile (service and database trigger). Admins and team heads (their
+  teams) read only; leave types (`leave:manage`) are still writable by an Admin. Requests are never
+  deleted; status changes follow fixed transitions and every write has a `leave_audit` row. Reasons
+  are optional, visible to the employee, admins and the employee's team heads, and never logged or
+  emailed. Approved leave affects the daily attendance status by portion (plan §4).
 - **Project and task time (F11, docs/project-time.md):** projects, tasks and assignments are
   admin-only (`projects:manage`), checked by the API; every change is kept in `project_audit`.
   Employees start and stop timers only for themselves, only on tasks of projects they are assigned

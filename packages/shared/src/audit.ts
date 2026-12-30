@@ -32,6 +32,8 @@ export const ACCOUNT_AUDIT_ACTIONS = [
   "EMPLOYEE_ACTIVITY_SUMMARY_VIEWED",
   "EMPLOYEE_ATTENDANCE_VIEWED",
   "EMPLOYEE_ATTENDANCE_EXPORTED",
+  // An admin or team head opened another employee's leave request (B15, M-3).
+  "EMPLOYEE_LEAVE_VIEWED",
   // Bulk ZIP export of screenshots by a Super Admin (one row per export; each file is also in screenshot_access_log).
   "SCREENSHOTS_EXPORTED",
   "NOTIFICATION_RULE_CREATED",
@@ -54,7 +56,7 @@ export type AccountAuditResource = (typeof ACCOUNT_AUDIT_RESOURCES)[number];
  * Where an event in the unified audit view comes from. Each source is an existing append-only table;
  * nothing is copied, so no historical event is invented.
  */
-export const AUDIT_SOURCES = ["ACCOUNT", "ROLE", "WEBSITE", "PROJECT", "SCREENSHOT_ACCESS", "SCREENSHOT_DELETION", "TIMELAPSE_ACCESS", "SETTINGS"] as const;
+export const AUDIT_SOURCES = ["ACCOUNT", "ROLE", "WEBSITE", "PROJECT", "SCREENSHOT_ACCESS", "SCREENSHOT_DELETION", "TIMELAPSE_ACCESS", "SETTINGS", "LEAVE"] as const;
 export type AuditSource = (typeof AUDIT_SOURCES)[number];
 
 export const AUDIT_RANGE_MAX_DAYS = 92;

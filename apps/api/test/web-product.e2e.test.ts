@@ -74,7 +74,8 @@ before(async () => {
   await app.listen(0);
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
-  await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
+  // A Super Admin: only that identity decides leave (B10).
+  await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
   const res = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ email: "admin@example.com", password: PASSWORD }) });
   admin = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   ana = await employee(1, "Ana Product", "UTC");
@@ -113,8 +114,7 @@ test("leave summary: per-employee totals by status and portion; calendar days cl
   const s = await api(`/leave/summary?${range}`, { cookie: admin });
   assert.equal(s.status, 200, s.text);
   assert.deepEqual([s.body.from, s.body.to, s.body.total, s.body.page], [addDays(D, 11), addDays(D, 20), 2, 1]);
-  assert.match(s.body.meta.dayRule, /weekends included/);
-  assert.equal(s.body.meta.balancesConfigured, false);
+  assert.match(s.body.meta.dayRule, /holidays/, "B4 day rule (M-6)");
   const row = (name: string) => s.body.items.find((r: { employee: { fullName: string } }) => r.employee.fullName === name).byStatus;
   assert.deepEqual(row("Ana Product").APPROVED, { requests: 1, fullDays: 2, halfDays: 0, shortRequests: 0, shortMinutes: 0, days: 2 }, "D+10..12 clipped to D+11..12");
   assert.deepEqual(row("Ana Product").PENDING, { requests: 1, fullDays: 0, halfDays: 1, shortRequests: 0, shortMinutes: 0, days: 0.5 });

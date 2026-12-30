@@ -62,7 +62,8 @@ const ok = (r, what) => {
   if (r.status >= 300) throw new Error(`${what}: ${r.status} ${r.text}`);
   return r.body;
 };
-await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
+// A Super Admin: only the Super Admin identity approves or rejects leave (B10).
+await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [randomUUID(), await hashPassword(PASSWORD)] });
 const admin = (await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } })).res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 async function employee(n, name, timezone) {
   const email = `product${n}@example.com`;
@@ -98,7 +99,13 @@ ok(await api("/activity/categories", { method: "POST", cookie: admin, body: { ma
 ok(await api("/activity/categories", { method: "POST", cookie: admin, body: { matchKind: "NAME", value: "Slack", category: "UNPRODUCTIVE" } }), "rule slack");
 
 // Leave (UTC dates): Ana D+10..12 approved, D+14 first half pending, D+15 short cancelled; Ben D+11 rejected.
+// D+12 is a holiday: under B4 holidays (and, with a schedule, non-workdays; none is set here) count 0 days.
 const D = localDate(Date.now(), "UTC");
+const HOLIDAY = addDays(D, 12);
+ok(await api("/holidays", { method: "POST", cookie: admin, body: { date: HOLIDAY, name: "Product check holiday" } }), "holiday");
+/** B4 full days in [from, to]: every date except the holiday (no work schedule, so every weekday counts). */
+const fullDays = (from, to) => { let n = 0; for (let d = from; d <= to; d = addDays(d, 1)) if (d !== HOLIDAY) n++; return n; };
+const dayLabel = (n) => `${n} ${n === 1 ? "day" : "days"}`;
 const leave = async (e, body) => ok(await api("/leave", { method: "POST", bearer: e.bearer, body }), "leave").id;
 const full = await leave(ana, { startDate: addDays(D, 10), endDate: addDays(D, 12), portion: "FULL_DAY" });
 await leave(ana, { startDate: addDays(D, 14), endDate: addDays(D, 14), portion: "FIRST_HALF" });
@@ -109,6 +116,8 @@ ok(await api(`/leave/${benLeave}/reject`, { method: "POST", cookie: admin, body:
 ok(await api(`/leave/${short}/cancel`, { method: "POST", bearer: ana.bearer }), "cancel");
 const LEAVE_FROM = addDays(D, 11);
 const LEAVE_TO = addDays(D, 20);
+const ANA_APPROVED = fullDays(LEAVE_FROM, addDays(D, 12)); // D+10 clipped by the range, D+12 the holiday → 1
+const BEN_REJECTED = fullDays(addDays(D, 11), addDays(D, 11)); // 1
 
 // ---- Chrome over CDP -----------------------------------------------------------------------------
 const chrome = spawn("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", ["--headless=new", "--remote-debugging-port=9357", `--user-data-dir=${join(RUN, "chrome")}`, "--window-size=1280,1000", "--no-first-run", "about:blank"], { stdio: "ignore" });
@@ -202,10 +211,13 @@ try {
   const sum = ok(await api(`/leave/summary?from=${LEAVE_FROM}&to=${LEAVE_TO}`, { cookie: admin }), "leave summary").items;
   const anaApi = sum.find((r) => r.employee.id === ana.id).byStatus;
   const anaCells = { APPROVED: await cell("Leave summary", "Ana Product", "APPROVED"), PENDING: await cell("Leave summary", "Ana Product", "PENDING"), CANCELLED: await cell("Leave summary", "Ana Product", "CANCELLED"), REJECTED: await cell("Leave summary", "Ana Product", "REJECTED") };
-  check("leave summary tab: Ana approved 2 days (D+10..12 clipped to the range), pending 0.5 days, cancelled short 90 min, nothing rejected",
-    anaApi.APPROVED.days === 2 && anaCells.APPROVED.startsWith("2 days") && anaCells.PENDING.startsWith("0.5 days") && anaCells.CANCELLED.startsWith("1 short (90 min)") && anaCells.REJECTED === "—", JSON.stringify(anaCells));
-  check("leave summary tab: Ben rejected 1 day; the day rule (weekends included) is stated; no leave reasons shown",
-    (await cell("Leave summary", "Ben Product", "REJECTED")).startsWith("1 day") && /weekends included/.test(await js(`document.querySelector('main').innerText`)) && !(await js(`document.querySelector('main').innerText`)).includes("BEN-PRIVATE-REASON"));
+  check(`leave summary tab (B4): Ana approved ${dayLabel(ANA_APPROVED)} (D+10..12 clipped to the range, the D+12 holiday counts 0), pending 0.5 days, cancelled short 90 min, nothing rejected`,
+    anaApi.APPROVED.days === ANA_APPROVED && anaApi.APPROVED.fullDays === ANA_APPROVED && anaCells.APPROVED.startsWith(`${dayLabel(ANA_APPROVED)} `) && anaCells.PENDING.startsWith("0.5 days") && anaCells.CANCELLED.startsWith("1 short (90 min)") && anaCells.REJECTED === "—", JSON.stringify(anaCells));
+  const sumText = await js(`document.querySelector('main').innerText`);
+  check(`leave summary tab: Ben rejected ${dayLabel(BEN_REJECTED)}; the B4 day rule (holidays and non-workdays count 0) is stated, not the old weekends rule; no leave reasons shown`,
+    (await cell("Leave summary", "Ben Product", "REJECTED")).startsWith(`${dayLabel(BEN_REJECTED)} `) && sumText.includes("except on holidays and, when the work schedule is enabled, on the employee's non-workdays") && !/weekends included/.test(sumText) && !sumText.includes("BEN-PRIVATE-REASON"));
+  const approval = ok(await api(`/leave/${full}`, { cookie: admin }), "approved leave");
+  check("leave: the approval was recorded by the Super Admin", approval.status === "APPROVED" && approval.decidedBy?.email === "admin@example.com", `${approval.status} by ${approval.decidedBy?.email}`);
   await js(setReact(`document.querySelector('form[aria-label="Leave summary filters"] input[type=search]')`, "PR-2"));
   await js(`document.querySelector('form[aria-label="Leave summary filters"]').requestSubmit()`);
   await waitFor(`document.querySelectorAll('table[aria-label="Leave summary"] tbody tr').length === 1`, "search");
@@ -301,8 +313,8 @@ try {
   await setRange(myCard, LEAVE_FROM, LEAVE_TO);
   await waitFor(`!!document.querySelector('table[aria-label="My leave summary"] td[data-status=APPROVED]')`, "my summary table");
   const mine = { APPROVED: await js(`document.querySelector('table[aria-label="My leave summary"] td[data-status=APPROVED]').innerText.replace(/\\s+/g, ' ')`), CANCELLED: await js(`document.querySelector('table[aria-label="My leave summary"] td[data-status=CANCELLED]').innerText.replace(/\\s+/g, ' ')`) };
-  check("my leave: own summary for the selected range (2 days approved, 1 short cancelled), day rule stated, no other employee",
-    mine.APPROVED.startsWith("2 days") && mine.CANCELLED.startsWith("1 short (90 min)") && /weekends included/.test(await js(`document.querySelector('main').innerText`)) && !/Ben Product/.test(await js(`document.querySelector('main').innerText`)), JSON.stringify(mine));
+  check(`my leave: own summary for the selected range (${dayLabel(ANA_APPROVED)} approved, 1 short cancelled), B4 day rule stated, no other employee`,
+    mine.APPROVED.startsWith(`${dayLabel(ANA_APPROVED)} `) && mine.CANCELLED.startsWith("1 short (90 min)") && (await js(`document.querySelector('main').innerText`)).includes("except on holidays and, when the work schedule is enabled, on the employee's non-workdays") && !/Ben Product/.test(await js(`document.querySelector('main').innerText`)), JSON.stringify(mine));
 
   const statuses = await js(`Promise.all(["/leave/summary?from=${LEAVE_FROM}&to=${LEAVE_TO}", "/activity/overview?from=${ACT_FROM}&to=${D}", "/leave/summary/me?from=${LEAVE_FROM}&to=${LEAVE_TO}&employeeId=${ben.id}", "/activity/timeline?from=${ACT_FROM}&to=${D}&employeeId=${ben.id}"].map((p) => fetch(${JSON.stringify(API)} + p, { credentials: "include" }).then((r) => r.status)))`);
   const own = await js(`fetch(${JSON.stringify(API)} + "/leave/summary/me?from=${LEAVE_FROM}&to=${LEAVE_TO}", { credentials: "include" }).then((r) => r.json())`);

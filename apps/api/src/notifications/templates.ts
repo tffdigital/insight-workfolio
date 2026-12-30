@@ -47,6 +47,11 @@ const COPY: Record<NotificationType, { staff: string; employee?: { subject: stri
   },
   ONBOARDING_SUMMARY: { staff: "Employee onboarding over the past week." },
   PERIODIC_REPORT: { staff: "A periodic report is ready in the dashboard." },
+  LEAVE_REQUESTED: { staff: "A leave request is waiting for a Super Admin decision." },
+  LEAVE_DECIDED: {
+    staff: "A leave request was decided.",
+    employee: { subject: "Your leave request was updated", body: "A Super Admin approved, rejected, revoked or changed one of your leave requests. Open Insight Workfolio to see it." },
+  },
   ATTENDANCE_CLOCK_IN: { staff: "clocked in." },
   ATTENDANCE_CLOCK_OUT: { staff: "clocked out." },
   LATE_ARRIVAL: { staff: "clocked in after the expected start." },

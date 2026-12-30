@@ -15,7 +15,7 @@ only after the production mail provider and a controlled delivery are verified. 
 | SEN-02 | Clock-out reminder | 10 min before shift end | clocked in to this shift and still open |
 | SEN-03 | Missed clock-out reminder | 10 min after shift end | still clocked in to this shift |
 
-All three are skipped on non-working days of the shift, organisation holidays, approved **full-day** leave, inactive accounts / employment, and invalid email addresses.
+All three are skipped on non-working days of the shift, organisation holidays, approved leave that covers them (full-day leave: all three; first-half leave: the clock-in reminder; second-half leave: the clock-out and missed clock-out reminders; short leave: none), inactive accounts / employment, and invalid email addresses.
 Optional admin/HR missed clock-out notice: **off by default** (see §7).
 
 ## 2. Architecture and reuse
@@ -127,7 +127,7 @@ Windows:
   - Emails show local times with the zone name.
 - **Working days:** the shift's `workdays` are the days a shift starts on. Non-working days are never queued.
 - **Holiday:** a `holidays` row on the occurrence date (the organisation-wide date, read in the shift's zone).
-- **Leave:** an APPROVED leave request with portion `FULL_DAY` covering the occurrence date.
+- **Leave:** an APPROVED leave request covering the occurrence date with portion `FULL_DAY`, or `FIRST_HALF` for SEN-01, or `SECOND_HALF` for SEN-02 and SEN-03 (`shift-reminders.service.ts`; changed by the leave management work, M-7).
 - **Attendance attribution:** the app's existing rule. A session belongs to the first shift occurrence whose scheduled end is after its clock-in (`shiftOccurrence`).
   - SEN-01 is an exception. It is skipped if any session is open, or if a clock-in exists from 2 h before the shift start on.
     It does not use occurrence attribution, so a short overtime session after yesterday's end does not suppress today's reminder.
@@ -205,7 +205,7 @@ These are reported, not skipped. CI on the PR is the clean-machine reference.
 
 ## 11. Known limitations and open owner decisions
 
-- **Partial-day leave** (FIRST_HALF / SECOND_HALF / SHORT) does not suppress reminders. Only FULL_DAY does. The owner should confirm the rule.
+- **Partial-day leave** (changed 2026-12-09 by the leave management work, M-7): FIRST_HALF suppresses the clock-in reminder, SECOND_HALF the clock-out and missed clock-out reminders (and with them the shift-based admin notice), SHORT nothing. An employee on second-half leave who forgets to clock out gets no reminder (audit F-14, docs/leave-management/FINAL-INDEPENDENT-AUDIT.md §7).
 - **Holidays and leave apply to the reminders only.** Automatic clock-out (existing) still ignores them; that behaviour is unchanged.
 - **Interrupted sends are at-most-once.** A send interrupted by a crash is marked FAILED, never re-sent, so that reminder may be lost rather than duplicated.
   - If the provider accepted the email but recording SENT failed, the row is also marked FAILED ("Interrupted…").
@@ -226,7 +226,7 @@ These are reported, not skipped. CI on the PR is the clean-machine reference.
 - **No employee opt-out.** There is no per-employee opt-out, and no per-team switch.
 - **Delivery depends on the provider.** With `graph-delegated`, an expired OneDrive authorisation stops these emails, as it does all others.
 - **Deferred policy decisions** (owner, 2026-12-01: keep the current behaviour for now; each is a future, configurable decision):
-  - Partial-day leave: only approved FULL_DAY leave suppresses reminders.
+  - Partial-day leave: only approved FULL_DAY leave suppresses reminders. *Superseded 2026-12-09 by the leave management change (docs/leave-management/IMPLEMENTATION-PLAN.md §4, M-7): reminders now follow the leave portion (see the first point of this section).*
   - Admin/HR recipients: the admin missed clock-out switch stays off.
   - Clock-in cut-off: a clock-in from 2 h before the start counts as clocked in.
   - Timings and windows: constants today, could become settings.

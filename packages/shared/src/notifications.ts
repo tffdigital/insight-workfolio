@@ -31,6 +31,9 @@ export const NOTIFICATION_ROUTES = {
   SECURITY_INCIDENT: { label: "Major security incident", severity: "CRITICAL", roles: ["EMPLOYEE", "IT", "SUPER_ADMIN"] },
   ONBOARDING_SUMMARY: { label: "Employee onboarding summary", severity: "INFO", roles: ["IT", "SUPER_ADMIN"] },
   PERIODIC_REPORT: { label: "Periodic report", severity: "INFO", roles: ["IT", "SUPER_ADMIN"] },
+  // Leave (B19): a new request goes to every Super Admin (who decides); a decision goes to the employee. Never the reason.
+  LEAVE_REQUESTED: { label: "Leave request", severity: "INFO", roles: ["SUPER_ADMIN"] },
+  LEAVE_DECIDED: { label: "Leave decision", severity: "INFO", roles: ["EMPLOYEE"] },
   // Attendance events: no fixed group. Recipients come only from notification rules (NotificationRule).
   ATTENDANCE_CLOCK_IN: { label: "Clock-in", severity: "INFO", roles: [] },
   ATTENDANCE_CLOCK_OUT: { label: "Clock-out", severity: "INFO", roles: [] },

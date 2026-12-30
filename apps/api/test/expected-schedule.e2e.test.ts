@@ -16,7 +16,6 @@ const { AppModule } = await import("../dist/app.module.js");
 const { configureApp } = await import("../dist/app.setup.js");
 const { DATABASE } = await import("../dist/database/database.module.js");
 const { hashPassword } = await import("../dist/auth/crypto.js");
-const { DEFAULT_LEAVE_TYPE_ID } = await import("@workfolio/shared");
 
 const ORIGIN = "http://localhost:3000";
 const PASSWORD = "employee password 1";
@@ -61,7 +60,8 @@ before(async () => {
   base = (await app.getUrl()).replace("[::1]", "localhost");
   db = app.get(DATABASE);
   adminId = randomUUID();
-  await db.execute({ sql: "INSERT INTO users (id, email, role, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', ?)", args: [adminId, await hashPassword(PASSWORD)] });
+  // A Super Admin: only that identity decides leave (B10).
+  await db.execute({ sql: "INSERT INTO users (id, email, role, admin_title, password_hash) VALUES (?, 'admin@example.com', 'ADMIN', 'SUPER_ADMIN', ?)", args: [adminId, await hashPassword(PASSWORD)] });
   const login = await api("/auth/login", { method: "POST", body: { email: "admin@example.com", password: PASSWORD } });
   admin = login.res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   // Organisation schedule since 2026-01-01: 09:30 + 10 min grace, Monday–Friday; disabled during June 2026.
@@ -117,32 +117,33 @@ test("W17: leave days are charged on the employee's own workdays (override), els
       args: [randomUUID(), p.id, user, adminId],
     });
   }
-  const approved = async (p: { bearer: string }) => {
+  // Legacy approvals (no stored split, B7): paid + unpaid days are the days charged.
+  const charged = async (p: { bearer: string }) => {
     const r = await api("/leave/balances/me?month=2026-03", { bearer: p.bearer });
     assert.equal(r.status, 200, r.text);
-    return (r.body.row.balances as { leaveType: { id: string }; approvedDays: number }[]).find((b) => b.leaveType.id === DEFAULT_LEAVE_TYPE_ID)!.approvedDays;
+    return r.body.row.entitlement.paidUsedDays + r.body.row.entitlement.unpaidDays;
   };
-  assert.equal(await approved(monSat), 5, "Mon, Tue, Thu, Fri and Saturday");
-  assert.equal(await approved(monThu), 3, "Mon, Tue, Thu: no Friday");
-  assert.equal(await approved(org), 4, "organisation Mon–Fri minus the holiday");
+  assert.equal(await charged(monSat), 5, "Mon, Tue, Thu, Fri and Saturday");
+  assert.equal(await charged(monThu), 3, "Mon, Tue, Thu: no Friday");
+  assert.equal(await charged(org), 4, "organisation Mon–Fri minus the holiday");
   const all = await api("/leave/balances?month=2026-03&pageSize=100", { cookie: admin });
   assert.equal(all.status, 200, all.text);
-  const row = (all.body.items as { employee: { id: string }; balances: { leaveType: { id: string }; approvedDays: number }[] }[]).find((r) => r.employee.id === monThu.id)!;
-  assert.equal(row.balances.find((b) => b.leaveType.id === DEFAULT_LEAVE_TYPE_ID)!.approvedDays, 3, "admin view agrees");
+  const row = (all.body.items as { employee: { id: string }; entitlement: { paidUsedDays: number; unpaidDays: number } }[]).find((r) => r.employee.id === monThu.id)!;
+  assert.equal(row.entitlement.paidUsedDays + row.entitlement.unpaidDays, 3, "admin view agrees");
 
-  // Approval limits use the same rule: a Thu–Fri request costs a Mon–Thu person 1 day, others 2.
-  const t = await api("/leave/types", { method: "POST", cookie: admin, body: { name: "One day", paid: true, yearlyAllowanceDays: 1, shortHoursPerMonth: null } });
-  assert.equal(t.status, 201, t.text);
+  // Approval splits use the same rule: a Thu–Fri request costs a Mon–Thu person 1 day, others 2.
   const pending = async (p: { id: string }) => {
     const id = randomUUID();
     const user = String((await db.execute({ sql: "SELECT user_id FROM employee_profiles WHERE id = ?", args: [p.id] })).rows[0]!.user_id);
     await db.execute({
-      sql: "INSERT INTO leave_requests (id, employee_id, requested_by, start_date, end_date, portion, leave_type_id) VALUES (?, ?, ?, '2026-03-12', '2026-03-13', 'FULL_DAY', ?)",
-      args: [id, p.id, user, t.body.id],
+      sql: "INSERT INTO leave_requests (id, employee_id, requested_by, start_date, end_date, portion) VALUES (?, ?, ?, '2026-03-12', '2026-03-13', 'FULL_DAY')",
+      args: [id, p.id, user],
     });
     return id;
   };
-  const ok = await api(`/leave/${await pending(monThu)}/approve`, { method: "POST", cookie: admin, body: {} });
-  assert.equal(ok.status, 200, ok.text);
-  assert.equal((await api(`/leave/${await pending(org)}/approve`, { method: "POST", cookie: admin, body: {} })).status, 409);
+  const one = await api(`/leave/${await pending(monThu)}/approve`, { method: "POST", cookie: admin, body: {} });
+  assert.equal(one.status, 200, one.text);
+  assert.equal(one.body.paidDays + one.body.unpaidDays, 1);
+  const two = await api(`/leave/${await pending(org)}/approve`, { method: "POST", cookie: admin, body: {} });
+  assert.equal(two.body.paidDays + two.body.unpaidDays, 2);
 });

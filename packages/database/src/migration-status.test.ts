@@ -9,6 +9,7 @@ const PENDING_AFTER_0016 = [
   "0024_teams", "0025_person_overrides", "0026_alert_rules", "0027_team_labels_self_view", "0028_auto_timelapse",
   "0029_device_live_state", "0030_account_invitations", "0031_multi_device_single_session", "0032_desktop_updates",
   "0033_notifications", "0034_notification_rules", "0035_report_schedule_kinds", "0036_employee_shifts", "0037_shift_notifications",
+  "0038_leave_management",
 ];
 
 /** A database migrated by a build that ended at 0016 (staging today). MIGRATIONS is restored afterwards. */
@@ -151,12 +152,13 @@ test("0016 with data -> migrate applies exactly the 15, re-run none; defaults, i
   assert.deepEqual(await one("SELECT leave_type_id FROM leave_requests WHERE id = 'l3'"), { leave_type_id: general });
   await assert.rejects(q("UPDATE leave_requests SET reason = 'changed' WHERE id = 'l2'"), /already_reviewed/);
   await assert.rejects(q("UPDATE leave_requests SET leave_type_id = NULL WHERE id = 'l1'"), /already_reviewed/);
-  await q("UPDATE leave_requests SET status = 'APPROVED', decided_by = 'a', decided_at = '2026-11-03T00:00:00.000Z' WHERE id = 'l1'");
+  // 0038 (F-01): an approval stores its paid/unpaid split by month.
+  await q(`UPDATE leave_requests SET status = 'APPROVED', decided_by = 'a', decided_at = '2026-11-03T00:00:00.000Z', paid_days = 1, unpaid_days = 0, split_by_month = '{"2026-11":{"paid":1,"unpaid":0}}' WHERE id = 'l1'`);
   // 0019: blurred joined the immutable screenshot columns.
   await assert.rejects(q("UPDATE screenshots SET blurred = 1"), /screenshot_immutable/);
 
   await healthy(db);
-  assert.deepEqual(await counts(db), { table: 65, index: 79, trigger: 101 }); // 0032: +4 tables, +1 index, +2 triggers; 0033: +2 tables, +3 indexes; 0034: +2 tables, +3 indexes, +3 triggers; 0035: +2 triggers; 0036: +3 tables, +2 indexes, +2 triggers; 0037: +2 tables, +3 indexes, +1 trigger
+  assert.deepEqual(await counts(db), { table: 67, index: 83, trigger: 115 }); // 0038: leave_requests rebuilt (+1 index, +10 triggers incl. 3 F-01 split checks), +2 tables, +3 indexes, +4 triggers; 0032: +4 tables, +1 index, +2 triggers; 0033: +2 tables, +3 indexes; 0034: +2 tables, +3 indexes, +3 triggers; 0035: +2 triggers; 0036: +3 tables, +2 indexes, +2 triggers; 0037: +2 tables, +3 indexes, +1 trigger
   db.close();
 });
 

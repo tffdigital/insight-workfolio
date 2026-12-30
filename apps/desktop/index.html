@@ -388,9 +388,10 @@
           <section class="card" aria-labelledby="leave-heading">
             <h2 id="leave-heading">Request leave</h2>
             <p class="muted">
-              An administrator approves or rejects every request. This records your request and the decision only: it does not
-              show leave balances or types, and it does not change your attendance records.
+              A Super Admin approves or rejects every request. Leave does not change your attendance records.
             </p>
+            <p id="leave-balance" class="hint" role="status" hidden></p>
+            <p id="leave-policy" class="hint"></p>
             <form id="leave-form" class="stack" novalidate>
               <p id="leave-error" class="error" role="alert" hidden></p>
               <p id="leave-ok" class="success" role="status" hidden></p>
@@ -399,7 +400,7 @@
                   <option value="FULL_DAY">Full day(s)</option>
                   <option value="FIRST_HALF">First half of a day</option>
                   <option value="SECOND_HALF">Second half of a day</option>
-                  <option value="SHORT">Part of a day (short leave)</option>
+                  <option value="SHORT">Part of a day (short leave, up to 2 hours)</option>
                 </select>
               </label>
               <div class="row wrap">
@@ -413,7 +414,7 @@
               <label>Reason (optional)
                 <textarea name="reason" rows="2" maxlength="500" aria-describedby="leave-reason-hint"></textarea>
               </label>
-              <p id="leave-reason-hint" class="hint">Administrators can read it. Please do not include medical or other sensitive details.</p>
+              <p id="leave-reason-hint" class="hint">Super Admins, administrators and your team heads can read it. Please do not include medical or other sensitive details.</p>
               <p id="leave-tz" class="hint"></p>
               <button type="submit" id="leave-submit">Send for approval</button>
             </form>

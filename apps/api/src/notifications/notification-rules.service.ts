@@ -345,8 +345,9 @@ export class NotificationRulesService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * LATE_ARRIVAL and ABSENCE from the daily attendance view (work schedule, overrides, holidays, approved leave):
-   * each employee's today in their own zone, or one employee's date (`only`). ABSENT is never set on leave, a
-   * holiday, a non-workday or without an enabled schedule. One event per type, employee and local date.
+   * each employee's today in their own zone, or one employee's date (`only`). ABSENT is never set on full-day leave, a
+   * holiday, a non-workday or without an enabled schedule; a first-half day with no clock-in turns ABSENT only at
+   * the next local midnight, after its date is no longer scanned (owner decision A). One event per type, employee and local date.
    */
   async scanDay(now: number, only?: { date: string; employeeId: string; code: string }): Promise<void> {
     const types = new Set(

@@ -3,39 +3,46 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   createLeaveSchema,
-  DEFAULT_LEAVE_TYPE_ID,
   LEAVE_STATUSES,
   LEAVE_SUMMARY_MAX_DAYS,
   leaveWhen,
-  type CreateLeaveInput,
-  type LeaveBalanceMeResponse,
-  type LeavePortion,
+  type LeaveCalendarMeResponse,
+  type LeaveEntitlementMeResponse,
   type LeaveRequest,
-  type LeaveStatus,
   type LeaveSummaryMeResponse,
   type LeaveType,
   type Paginated,
 } from "@workfolio/shared";
-import { useAuth } from "@/components/auth-provider";
-import { Button, ConfirmDialog, DataTable, EmptyState, ErrorState, PageHeader, SkeletonRows, StatCard, StatGrid, StatusBadge, SuccessNotice, type Tone } from "@/components/kit";
+import { Button, ConfirmDialog, DataTable, EmptyState, ErrorState, PageHeader, SkeletonRows, StatCard, StatGrid, SuccessNotice } from "@/components/kit";
 import { UpdatedAt, useApi, useMe, type Load } from "@/components/my-ui";
 import { RangePicker, type Range } from "@/components/range-picker";
 import { Card, Field, formatInZone, inputClass, Notice, secondaryButtonClass } from "@/components/ui";
 import { api, ApiRequestError, errorMessage } from "@/lib/api";
 import { errorText } from "../_components/states";
 import { LEAVE_STATUS_LABEL, monthRange, SUMMARY_ORDER, TallyCell } from "../../(admin)/_components/leave-summary";
-import { BalanceText } from "../../(admin)/leave/leave-balances";
+import {
+  CalendarLegend,
+  currentMonth,
+  days,
+  EntitlementCard,
+  emptySlot,
+  firstIssue,
+  MonthNav,
+  monthTitle,
+  MyMonthCalendar,
+  POLICY_HINT,
+  SlotFields,
+  slotBody,
+  splitText,
+  STATUS,
+  StatusTag,
+  type SlotDraft,
+} from "../../(admin)/leave/leave-ui";
 
-const PORTION: Record<LeavePortion, string> = { FULL_DAY: "Full day", FIRST_HALF: "First half", SECOND_HALF: "Second half", SHORT: "Short leave" };
-const STATUS: Record<LeaveStatus, { label: string; tone: Tone }> = {
-  PENDING: { label: "Pending", tone: "warning" },
-  APPROVED: { label: "Approved", tone: "success" },
-  REJECTED: { label: "Rejected", tone: "danger" },
-  CANCELLED: { label: "Cancelled", tone: "neutral" },
-};
 const failure = (err: unknown) => (err instanceof ApiRequestError ? errorText(err.message, err.status) : errorMessage(err));
 // ponytail: one page of the 100 most recent; add paging if anyone has more.
 const PAGE_SIZE = 100;
+const REASON_HINT = "Up to 500 characters. Super Admins, administrators and your team heads can read it. Please do not include medical or other sensitive details.";
 
 /** Own leave requests: `mine=true` makes the server scope the list to the caller's own profile (admins included). */
 function useMyLeave() {
@@ -56,40 +63,25 @@ function useMyLeave() {
 }
 
 function NewRequest({ today, onCreated }: { today: string; onCreated: () => void }) {
-  const [form, setForm] = useState({ portion: "FULL_DAY" as LeavePortion, leaveTypeId: DEFAULT_LEAVE_TYPE_ID, startDate: today, endDate: today, startTime: "", endTime: "", reason: "" });
+  const [slot, setSlot] = useState<SlotDraft>(() => emptySlot(today));
+  const [reason, setReason] = useState("");
   const { load: types } = useApi<LeaveType[]>("/leave/types");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
-  const single = form.portion !== "FULL_DAY";
-  const set = (patch: Partial<typeof form>) => {
-    setOk(null);
-    setForm((f) => ({ ...f, ...patch }));
-  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
     setOk(null);
-    const body: CreateLeaveInput = {
-      portion: form.portion,
-      leaveTypeId: form.leaveTypeId,
-      startDate: form.startDate,
-      endDate: single ? form.startDate : form.endDate,
-      ...(form.portion === "SHORT" ? { startTime: form.startTime, endTime: form.endTime } : {}),
-      ...(form.reason.trim() ? { reason: form.reason.trim() } : {}),
-    };
-    const parsed = createLeaveSchema.safeParse(body);
-    if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the form.");
-      setBusy(false);
-      return;
-    }
+    const parsed = createLeaveSchema.safeParse({ ...slotBody(slot), ...(reason.trim() ? { reason: reason.trim() } : {}) });
+    if (!parsed.success) return setError(firstIssue(parsed.error));
+    setBusy(true);
     try {
-      const created = await api<LeaveRequest>("/leave", { method: "POST", body });
-      setOk(`Requested: ${leaveWhen(created)}. An administrator will decide it.`);
-      setForm((f) => ({ ...f, reason: "" }));
+      const created = await api<LeaveRequest>("/leave", { method: "POST", body: parsed.data });
+      const p = splitText(created);
+      setOk(`Requested: ${leaveWhen(created)}. A Super Admin will decide it.${p ? ` ${p}.` : ""}`);
+      setReason("");
       onCreated();
     } catch (err) {
       setError(failure(err));
@@ -100,47 +92,10 @@ function NewRequest({ today, onCreated }: { today: string; onCreated: () => void
 
   return (
     <form aria-label="New leave request" onSubmit={submit} className="flex flex-col gap-4">
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-1 text-sm font-medium">Portion</legend>
-        <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
-          {(Object.keys(PORTION) as LeavePortion[]).map((p) => (
-            <label key={p} className="flex items-center gap-2">
-              <input type="radio" name="portion" value={p} checked={form.portion === p} onChange={() => set({ portion: p })} />
-              {PORTION[p]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Leave type" hint="Approval is refused if it would exceed your balance for this type.">
-          <select value={form.leaveTypeId} onChange={(e) => set({ leaveTypeId: e.target.value })} className={inputClass}>
-            {types.state === "ready"
-              ? types.data.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.paid ? "paid" : "unpaid"})</option>)
-              : <option value={DEFAULT_LEAVE_TYPE_ID}>General</option>}
-          </select>
-        </Field>
-        <div className="hidden sm:block" />
-        <Field label={single ? "Date" : "Start date"}>
-          <input type="date" required value={form.startDate} onChange={(e) => set({ startDate: e.target.value })} className={inputClass} />
-        </Field>
-        {!single && (
-          <Field label="End date">
-            <input type="date" required value={form.endDate} min={form.startDate} onChange={(e) => set({ endDate: e.target.value })} className={inputClass} />
-          </Field>
-        )}
-        {form.portion === "SHORT" && (
-          <>
-            <Field label="Start time" hint="24-hour, your time zone">
-              <input type="time" required value={form.startTime} onChange={(e) => set({ startTime: e.target.value })} className={inputClass} />
-            </Field>
-            <Field label="End time" hint="24-hour, your time zone">
-              <input type="time" required value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} className={inputClass} />
-            </Field>
-          </>
-        )}
-      </div>
-      <Field label="Reason (optional)" hint="Up to 500 characters. Administrators can read it. Please do not include medical or other sensitive details.">
-        <textarea value={form.reason} maxLength={500} rows={2} onChange={(e) => set({ reason: e.target.value })} className={inputClass} />
+      <p className="text-xs text-muted" data-testid="policy-hint">{POLICY_HINT}</p>
+      <SlotFields value={slot} onChange={(p) => (setOk(null), setSlot((s) => ({ ...s, ...p })))} types={types.state === "ready" ? types.data : null} idPrefix="my-leave" />
+      <Field label="Reason (optional)" hint={REASON_HINT}>
+        <textarea value={reason} maxLength={500} rows={2} onChange={(e) => setReason(e.target.value)} className={inputClass} />
       </Field>
       {error && <Notice tone="error">{error}</Notice>}
       <SuccessNotice message={ok} onDismiss={() => setOk(null)} timeoutMs={0} />
@@ -159,7 +114,7 @@ function CancelCell({ request, onCancelled }: { request: LeaveRequest; onCancell
       <ConfirmDialog
         open={confirming}
         title="Cancel this leave request?"
-        description={<>{leaveWhen(request)}. An administrator will no longer be asked to decide it. You can request it again later.</>}
+        description={<>{leaveWhen(request)}. A Super Admin will no longer be asked to decide it. You can request it again later.</>}
         confirmLabel="Yes, cancel"
         cancelLabel="Keep"
         tone="danger"
@@ -174,6 +129,39 @@ function CancelCell({ request, onCancelled }: { request: LeaveRequest; onCancell
         onClose={() => setConfirming(false)}
       />
     </>
+  );
+}
+
+/** Own entitlement for this month (GET /leave/balances/me: the server takes the employee from the session). */
+function MyEntitlement() {
+  const { load, reload } = useApi<LeaveEntitlementMeResponse>("/leave/balances/me");
+  if (load.state === "loading") return <SkeletonRows label="your leave entitlement" rows={2} />;
+  if (load.state === "error") return <ErrorState title="Could not load your leave entitlement" message={errorText(load.message, load.status)} onRetry={() => void reload()} />;
+  return <EntitlementCard e={load.data.row.entitlement} rule={load.data.rule} />;
+}
+
+/** Own month calendar (GET /leave/calendar/me?month=). */
+function MyCalendar({ timeZone }: { timeZone: string }) {
+  const [month, setMonth] = useState(() => currentMonth(timeZone));
+  const { load, reload } = useApi<LeaveCalendarMeResponse>(`/leave/calendar/me?month=${month}`);
+  return (
+    <div className="flex flex-col gap-3">
+      <MonthNav month={month} onMonth={setMonth} />
+      <CalendarLegend />
+      {load.state === "loading" && <SkeletonRows label="your leave calendar" rows={4} />}
+      {load.state === "error" && <ErrorState title="Could not load your leave calendar" message={errorText(load.message, load.status)} onRetry={() => void reload()} />}
+      {load.state === "ready" && (
+        <>
+          <h4 className="text-sm font-medium">{monthTitle(load.data.month)}</h4>
+          <MyMonthCalendar days={load.data.days} row={load.data.row} />
+          <p className="text-xs text-muted" data-testid="my-calendar-summary">
+            {monthTitle(load.data.month)}: {days(load.data.row.entitlement.monthPaidDays)} paid, {days(load.data.row.entitlement.monthUnpaidDays)} unpaid, {load.data.row.entitlement.shortUsed} short{" "}
+            {load.data.row.entitlement.shortUsed === 1 ? "leave" : "leaves"} ({load.data.row.entitlement.shortRemaining} left). {days(load.data.row.entitlement.availableDays)} available.
+            {load.data.row.entries.length === 0 && " No leave this month."}
+          </p>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -197,65 +185,65 @@ function MySummary({ timeZone, range, onRange }: { timeZone: string; range: Rang
   );
 }
 
-/** Own balances per leave type (GET /leave/balances/me: the server takes the employee from the session). */
-function MyBalances() {
-  const { load, reload } = useApi<LeaveBalanceMeResponse>("/leave/balances/me");
-  if (load.state === "loading") return <SkeletonRows label="your leave balances" rows={1} />;
-  if (load.state === "error") return <ErrorState title="Could not load your leave balances" message={errorText(load.message, load.status)} onRetry={() => void reload()} />;
+/** Decision, revoke and supersede details of one own request. */
+function Outcome({ r, timeZone }: { r: LeaveRequest; timeZone: string }) {
   return (
-    <div className="flex flex-col gap-2">
-      <DataTable label="My leave balances" caption={`${load.data.month.slice(0, 4)} (short leave: ${load.data.month})`} head={["Leave type", "Paid", "Balance"]}>
-        {load.data.row.balances.map((b) => (
-          <tr key={b.leaveType.id} className="align-top">
-            <td className="font-medium">{b.leaveType.name}</td>
-            <td>{b.leaveType.paid ? "Paid" : "Unpaid"}</td>
-            <td><BalanceText b={b} /></td>
-          </tr>
-        ))}
-      </DataTable>
-      <p className="text-xs text-muted">{load.data.dayRule}</p>
+    <div className="flex flex-col gap-0.5 text-xs">
+      {r.source !== "EMPLOYEE" && <p className="text-muted">{r.source === "IMPORT" ? "Imported from earlier records" : "Recorded by a Super Admin"}{r.adminReason ? `: ${r.adminReason}` : ""}</p>}
+      {r.decisionNote && <p className="text-sm">{r.decisionNote}</p>}
+      {r.decidedAt ? (
+        <p className="text-muted">{r.status === "REJECTED" ? "Rejected" : "Approved"} {formatInZone(r.decidedAt, timeZone)}{r.decidedBy ? ` by ${r.decidedBy.email}` : ""}</p>
+      ) : (
+        <p className="text-muted">Requested {formatInZone(r.requestedAt, timeZone)}</p>
+      )}
+      {r.status === "REVOKED" && <p>Revoked {formatInZone(r.revokedAt, timeZone)}{r.revokeReason ? `: ${r.revokeReason}` : ""}</p>}
+      {r.status === "SUPERSEDED" && <p>Changed by a Super Admin {formatInZone(r.supersededAt, timeZone)}{r.supersedeReason ? `: ${r.supersedeReason}` : ""}. The new version is listed separately.</p>}
+      {r.supersedesId && <p className="text-muted">Edited version of an earlier request.</p>}
     </div>
   );
 }
 
-/** The signed-in employee's own leave requests: overview, new request and history. */
+/** The signed-in employee's own leave: entitlement, new request, calendar, summary and history. */
 export default function MyLeavePage() {
   const me = useMe();
-  const { auth } = useAuth();
-  const userId = auth.status === "authenticated" ? auth.me.user.id : null;
   const { load, reload } = useMyLeave();
   const [summaryRange, setSummaryRange] = useState<Range>(() => monthRange(me.timezone));
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: me.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  // Remount (refetch) the dependent cards whenever the request list reloads, e.g. after a new request or a cancel.
+  const version = load.state === "ready" ? load.at : 0;
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title="My leave" description="Request leave and follow the decisions. Only your own requests are shown." actions={load.state === "ready" ? <UpdatedAt at={load.at} /> : undefined} />
       <Notice tone="info">
-        A request records what you asked for and the decision; it does not change your attendance records. Holidays use no leave balance. Dates and times
-        are in your time zone ({me.timezone}).
+        A Super Admin decides every request. Leave does not change your attendance records; the daily view labels the day. Holidays and non-workdays use no
+        days. Dates and times are in your time zone ({me.timezone}).
       </Notice>
+
+      <Card title="Entitlement">
+        <MyEntitlement key={version} />
+      </Card>
 
       {load.state === "loading" && <SkeletonRows label="leave requests" rows={2} />}
       {load.state === "error" && <ErrorState title="Could not load leave requests" message={errorText(load.message, load.status)} onRetry={() => void reload()} />}
       {load.state === "ready" && (
-        <section aria-label="Overview">
+        <section aria-label="Requests by status">
           <StatGrid>
             {LEAVE_STATUSES.map((s) => <StatCard key={s} label={STATUS[s].label} value={load.data.items.filter((r) => r.status === s).length} hint={load.data.truncated ? "Most recent requests only" : undefined} />)}
           </StatGrid>
         </section>
       )}
 
-      <Card title="Balances">
-        <MyBalances key={load.state === "ready" ? load.at : 0} />
+      <Card title="New leave request">
+        <NewRequest today={today} onCreated={() => void reload()} />
+      </Card>
+
+      <Card title="Calendar">
+        <MyCalendar key={version} timeZone={me.timezone} />
       </Card>
 
       <Card title="Summary for a period">
-        {/* Remounted (refetched) whenever the request list reloads, e.g. after a new request or a cancel. */}
-        <MySummary key={load.state === "ready" ? load.at : 0} timeZone={me.timezone} range={summaryRange} onRange={setSummaryRange} />
-      </Card>
-
-      <Card title="New leave request">
-        <NewRequest today={today} onCreated={() => void reload()} />
+        <MySummary key={version} timeZone={me.timezone} range={summaryRange} onRange={setSummaryRange} />
       </Card>
 
       <Card title="History">
@@ -265,23 +253,16 @@ export default function MyLeavePage() {
           ) : (
             <>
               {load.data.truncated && <p className="mb-2 text-xs text-muted">Showing the most recent requests only.</p>}
-              <DataTable label="My leave requests" head={["Dates", "Type", "Portion", "Status", "Reason", "Decision", "Action"]}>
+              <DataTable label="My leave requests" head={["Dates", "Type", "Status", "Pay", "Reason", "Outcome", "Action"]} minWidth={860}>
                 {load.data.items.map((r) => (
-                  <tr key={r.id} className="align-top">
+                  <tr key={r.id} className="align-top" data-status={r.status}>
                     <td className="whitespace-nowrap">{leaveWhen(r)}</td>
                     <td>{r.leaveType.name}</td>
-                    <td className="whitespace-nowrap">{PORTION[r.portion]}{r.portion === "SHORT" ? ` (${r.startTime}–${r.endTime})` : ""}</td>
-                    <td><StatusBadge tone={STATUS[r.status].tone}>{STATUS[r.status].label}</StatusBadge></td>
+                    <td><StatusTag status={r.status} /></td>
+                    <td className="max-w-[14rem] text-xs">{splitText(r) ?? <span className="text-muted">—</span>}</td>
                     <td className="max-w-xs break-words">{r.reason ?? <span className="text-muted">None given</span>}</td>
-                    <td className="max-w-xs text-xs">
-                      {r.decisionNote && <p className="text-sm">{r.decisionNote}</p>}
-                      {r.decidedAt ? (
-                        <p className="text-muted">{STATUS[r.status].label} {formatInZone(r.decidedAt, me.timezone)}{r.decidedBy ? ` by ${r.decidedBy.email}` : ""}</p>
-                      ) : (
-                        <p className="text-muted">Requested {formatInZone(r.requestedAt, me.timezone)}</p>
-                      )}
-                    </td>
-                    <td>{r.status === "PENDING" && r.requestedBy.id === userId && <CancelCell request={r} onCancelled={() => void reload()} />}</td>
+                    <td className="max-w-xs"><Outcome r={r} timeZone={me.timezone} /></td>
+                    <td>{r.status === "PENDING" && r.employee.id === me.id && <CancelCell request={r} onCancelled={() => void reload()} />}</td>
                   </tr>
                 ))}
               </DataTable>

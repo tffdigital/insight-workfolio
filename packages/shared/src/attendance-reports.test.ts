@@ -7,7 +7,8 @@ const s = (id: string, clockInAt: string, clockOutAt: string | null, breaks: [st
   id, clockInAt, clockOutAt, breaks: breaks.map(([startedAt, endedAt]) => ({ startedAt, endedAt })),
 });
 const schedule = { enabled: true, expectedStart: "09:00", graceMinutes: 10, workdays: "12345" };
-const base = { scheduleFor: () => schedule, onLeave: () => false, holiday: () => false, now: Date.parse("2030-01-01T00:00:00Z") };
+const FULL = { portion: "FULL_DAY" as const, startTime: null, endTime: null };
+const base = { scheduleFor: () => schedule, leave: () => [], holiday: () => false, now: Date.parse("2030-01-01T00:00:00Z") };
 
 test("monthRange covers 28/29/30/31-day months", () => {
   assert.deepEqual(monthRange("2023-02"), { from: "2023-02-01", to: "2023-02-28" });
@@ -27,12 +28,12 @@ test("status precedence, OPEN, minutes and totals match the timesheet (IST)", ()
     s("c", "2026-03-04T16:00:00Z", "2026-03-05T00:30:00Z"), // 21:30 IST → 06:00 next day: cross-midnight, belongs to 03-04
     s("d", "2026-03-31T04:00:00Z", null), // open, late
   ];
-  const row = attendanceRow({ ...base, employee: e, from, to, sessions, onLeave: (d) => d === "2026-03-06", holiday: (d) => d === "2026-03-09" });
+  const row = attendanceRow({ ...base, employee: e, from, to, sessions, leave: (d) => (d === "2026-03-06" ? [FULL] : []), holiday: (d) => d === "2026-03-09" });
   const day = (d: string) => row.days.find((x) => x.date === d)!;
   assert.equal(row.days.length, 31);
   assert.deepEqual(
     { ...day("2026-03-02") },
-    { date: "2026-03-02", status: "PRESENT", firstInLocal: "08:55", lastOutLocal: "18:30", workedMinutes: 544, breakMinutes: 30, overtimeMinutes: 64, lateMinutes: null, dueLocal: "09:10" },
+    { date: "2026-03-02", status: "PRESENT", firstInLocal: "08:55", lastOutLocal: "18:30", workedMinutes: 544, breakMinutes: 30, overtimeMinutes: 64, lateMinutes: null, dueLocal: "09:10", leaveFraction: 0 },
   );
   assert.equal(day("2026-03-03").status, "LATE");
   assert.equal(day("2026-03-03").lateMinutes, 30);
@@ -78,7 +79,7 @@ test("export: one column per day, codes and in–out cells, totals", () => {
   const e = emp("UTC");
   const row = attendanceRow({ ...base, employee: e, ...monthRange("2024-02"), sessions: [s("a", "2024-02-01T09:00:00Z", "2024-02-01T17:30:00Z"), s("b", "2024-02-02T09:00:00Z", null)], holiday: (d) => d === "2024-02-05" });
   const header = monthlyExportHeader("2024-02");
-  assert.equal(header.length, 3 + 29 + 8);
+  assert.equal(header.length, 3 + 29 + 9);
   const [r] = monthlyExportRows([row]);
   assert.equal(r!.length, header.length);
   assert.deepEqual(r!.slice(0, 8), ["S-1", "Synthetic One", "UTC", "09:00–17:30", "09:00–", "WO", "WO", "H"]);

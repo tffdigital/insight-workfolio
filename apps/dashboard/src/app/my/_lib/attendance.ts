@@ -56,7 +56,7 @@ export function calendarMonth(input: {
   timeZone: string;
   timesheet: Pick<TimesheetResponse, "days">;
   expected: Pick<ExpectedScheduleResponse, "days">;
-  leave: Pick<LeaveRequest, "startDate" | "endDate" | "status">[];
+  leave: Pick<LeaveRequest, "startDate" | "endDate" | "status" | "portion" | "startTime" | "endTime">[];
   now: number;
 }): (CalendarDay | null)[][] {
   const { from, to } = monthRange(input.month);
@@ -78,7 +78,10 @@ export function calendarMonth(input: {
       timeZone: input.timeZone,
       policy,
       firstClockInAt: t?.firstClockIn ?? null,
-      onLeave: input.leave.some((l) => l.status === "APPROVED" && l.startDate <= date && date <= l.endDate),
+      // Portion-aware (plan §4): a half day or short leave does not make the whole day ON_LEAVE.
+      leave: input.leave
+        .filter((l) => l.status === "APPROVED" && l.startDate <= date && date <= l.endDate)
+        .map((l) => ({ portion: l.portion, startTime: l.startTime ?? null, endTime: l.endTime ?? null })),
       now: input.now,
     });
     cells.push({ date, status: t?.incomplete ? "OPEN" : s.status, workedMs: t?.netMs ?? 0, lateMinutes: s.lateMinutes, today: date === today });

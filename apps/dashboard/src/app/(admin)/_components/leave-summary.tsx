@@ -2,15 +2,16 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { LEAVE_SUMMARY_MAX_DAYS, leaveTallyLabel, localDate, type LeaveStatus, type LeaveSummaryResponse, type LeaveTally } from "@workfolio/shared";
+import { LEAVE_SUMMARY_DAY_RULE, LEAVE_SUMMARY_MAX_DAYS, leaveTallyLabel, localDate, type LeaveStatus, type LeaveSummaryResponse, type LeaveTally } from "@workfolio/shared";
 import { DataTable, EmptyState, ErrorState, FilterBar, Pagination, SkeletonRows } from "@/components/kit";
 import { RangePicker, type Range } from "@/components/range-picker";
 import { inputClass, Notice, secondaryButtonClass } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
 const PAGE_SIZE = 20;
-export const LEAVE_STATUS_LABEL: Record<LeaveStatus, string> = { APPROVED: "Approved", PENDING: "Pending", REJECTED: "Rejected", CANCELLED: "Cancelled" };
-export const SUMMARY_ORDER: readonly LeaveStatus[] = ["APPROVED", "PENDING", "REJECTED", "CANCELLED"];
+export const LEAVE_STATUS_LABEL: Record<LeaveStatus, string> = { APPROVED: "Approved", PENDING: "Pending", REJECTED: "Rejected", CANCELLED: "Cancelled", REVOKED: "Revoked", SUPERSEDED: "Superseded" };
+/** Superseded rows are left out: their replacement is counted instead. */
+export const SUMMARY_ORDER: readonly LeaveStatus[] = ["APPROVED", "PENDING", "REJECTED", "CANCELLED", "REVOKED"];
 
 /** The calendar month containing today (browser time zone unless one is given). */
 export function monthRange(timeZone?: string): Range {
@@ -20,7 +21,8 @@ export function monthRange(timeZone?: string): Range {
 }
 
 /** One status cell: days (and short leave) with the request count underneath. */
-export function TallyCell({ t }: { t: LeaveTally }) {
+export function TallyCell({ t }: { t: LeaveTally | undefined }) {
+  if (!t) return <span className="text-muted">—</span>;
   return (
     <>
       <span className="tabular-nums">{leaveTallyLabel(t)}</span>
@@ -64,7 +66,7 @@ export function LeaveSummary() {
         <button type="submit" className={secondaryButtonClass}>Search</button>
       </FilterBar>
       <Notice tone="info">
-        {data?.meta.dayRule ?? "Full days count every calendar date inside the range, weekends included. A half day counts 0.5. Short leave is counted in minutes."} Dates are each employee&apos;s own dates.
+        {data?.meta.dayRule ?? LEAVE_SUMMARY_DAY_RULE} Dates are each employee&apos;s own dates.
       </Notice>
       {error && <ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} />}
       {!data && !error && <SkeletonRows label="leave summary" />}

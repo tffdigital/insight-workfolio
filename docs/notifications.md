@@ -61,6 +61,8 @@ Recipient groups, resolved from `users` when the event is recorded and checked a
 | Major security incident (`SECURITY_INCIDENT`) | Critical | Affected | Yes | Yes | No producer yet (§6) |
 | Employee onboarding summary (`ONBOARDING_SUMMARY`) | Info | No | Yes | Yes | Mondays (UTC), counts for the past 7 days, skipped when nobody was added |
 | Periodic report (`PERIODIC_REPORT`) | Info | No | Yes | Yes | No producer yet: reports have their own pipeline (§6) |
+| Leave request (`LEAVE_REQUESTED`) | Info | No | No | Yes | `LeaveService`: an employee submits a request, or a Super Admin records a pending one for an employee. Names the employee and the dates; never the reason |
+| Leave decision (`LEAVE_DECIDED`) | Info | Yes | No | No | `LeaveService`: a Super Admin approves, rejects, revokes or edits a request, or records one approved at once. The email says only that a request was updated; never the reason |
 
 To change who is told about an event, edit `NOTIFICATION_ROUTES`; no event producer changes.
 
@@ -150,7 +152,7 @@ is told, and how, is set per rule by an admin.
 |---|---|---|
 | `ATTENDANCE_CLOCK_IN` / `ATTENDANCE_CLOCK_OUT` | `AttendanceService`, after a committed clock-in/out, online or offline-synced; called after the employee lock is released, without waiting (never fails the request) | attendance event row (`TYPE:<attendance_events.id>`): replays and duplicate uploads add nothing |
 | `LATE_ARRIVAL` | clock-in hook (at once) and the 60 s timer, from `ScheduleService.daily` status `LATE` | employee and local date |
-| `ABSENCE` | 60 s timer, status `ABSENT` (each employee's today in their zone). Never on leave, a holiday, a non-workday or without an enabled schedule | employee and local date |
+| `ABSENCE` | 60 s timer, status `ABSENT` (each employee's today in their zone). Never on full-day leave, a holiday, a non-workday or without an enabled schedule. A day with approved first-half leave and no clock-in only becomes `ABSENT` at the next local midnight, when it is no longer "today", so ABSENCE never fires for it (owner decision A, docs/leave-management/FINAL-INDEPENDENT-AUDIT.md §7). Second-half and short-leave days without a clock-in can still be ABSENT and notified | employee and local date |
 | `MISSING_CLOCK_OUT` | 60 s timer: `AnomaliesService.missingClockOuts()` (organisation-wide; active accounts only), only while a MISSING_CLOCK_OUT rule is not OFF; also `recordMissingClockOut()` | employee and local date of the clock-in |
 | `PRODUCTIVITY_ALERT` | `AlertsService.sendAlertEmails`, each created alert | alert rule, employee and local date (= one per alert) |
 
