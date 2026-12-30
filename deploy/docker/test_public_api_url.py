@@ -100,6 +100,11 @@ class RefusedUrls(unittest.TestCase):
                     "https://api.srv2130302.hstgr.cloud"]:
             self.refused(raw)
 
+    def test_retired_com_origin(self):
+        for raw in ["https://workfolio.tffdigital.com", "https://WORKFOLIO.tffdigital.com:443/", "https://workfolio-app.tffdigital.com"]:
+            self.refused(raw)
+        self.assertEqual(canonical("https://workfolio.tffdigital.tech"), "https://workfolio.tffdigital.tech")
+
     def test_invalid_formats(self):
         for raw in [
             "", " https://api.example.com", "https://api.example.com ", "https://api.example.com\n", "http://api.example.com",

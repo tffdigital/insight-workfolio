@@ -23,6 +23,8 @@ PRODUCTION_IPS = {ipaddress.ip_address("189.72.144.117")}
 # Names that reach the systemd production API (and their subdomains). srv2130302.hstgr.cloud is the VPS's
 # Hostinger hostname. Add production's own domain here when it gets one.
 PRODUCTION_HOSTS = {"srv2130302.hstgr.cloud"}
+# Retired staging domain (and its subdomains): no DNS (staging moved to tffdigital.tech). A dashboard baked with it is dead.
+RETIRED_HOSTS = {"tffdigital.com"}
 # Wildcard-DNS services: <any address>.<service> resolves to that address, in more spellings than can be listed.
 WILDCARD_DNS = {"nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "lvh.me", "vcap.me", "local.gd", "nip.direct"}
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -82,6 +84,8 @@ def canonical(raw):
     within = lambda names: any(host == n or host.endswith("." + n) for n in names)  # noqa: E731
     if within(PRODUCTION_HOSTS):
         raise Refused("is the systemd production API")
+    if within(RETIRED_HOSTS):
+        raise Refused("is under the retired tffdigital.com staging domain (use https://workfolio.tffdigital.tech)")
     if within(WILDCARD_DNS):
         raise Refused("is a wildcard-DNS name (it can point at any address, production included)")
     for ip in PRODUCTION_IPS:

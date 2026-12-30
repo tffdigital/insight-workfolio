@@ -4,7 +4,8 @@
 # - its read-only BUILD_COMMIT file is <commit>;
 # - the browser bundle (.next/static) has <api origin> baked in;
 # - nothing in the image names the systemd production API (PRODUCTION_IPS/HOSTS in public_api_url.py), and the browser
-#   bundle has no other API fallback (localhost:4000).
+#   bundle has no other API fallback (localhost:4000);
+# - nothing in the image names the retired staging origin workfolio.tffdigital.com (no DNS).
 # Used by .github/workflows/docker-images.yml (before push) and deploy/docker/ci-check.sh.
 # shellcheck disable=SC2015  # "A && pass || fail": pass only echoes
 set -euo pipefail
@@ -18,6 +19,7 @@ report=$(docker run --rm --network none --user node --entrypoint /bin/sh "$image
   echo "with_api=$(grep -rlF -- "$1" .next/static | wc -l)"
   echo "production=$(grep -rliE "189[.]72[.]144[.]117|srv2130302[.]hstgr[.]cloud" /app | wc -l)"
   echo "fallback=$(grep -rlE "(localhost|127[.]0[.]0[.]1):4000" .next/static | wc -l)"
+  echo "retired=$(grep -rliF "workfolio.tffdigital.com" /app | wc -l)"
 ' sh "$api")
 echo "$report"
 fail=0
@@ -27,4 +29,5 @@ want "mode=444:root" "BUILD_COMMIT is root-owned and read-only"
 grep -qE '^with_api=[1-9]' <<< "$report" && echo "PASS: browser bundle calls $api" || { echo "FAIL: $api is not in the browser bundle" >&2; fail=1; }
 want "production=0" "no file names the systemd production API"
 want "fallback=0" "no localhost:4000 fallback in the browser bundle"
+want "retired=0" "no file names the retired .com staging origin"
 exit "$fail"

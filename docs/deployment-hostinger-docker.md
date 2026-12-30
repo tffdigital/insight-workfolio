@@ -300,7 +300,9 @@ workfolio-app.tffdigital.tech {
 
 Apply it in a quiet window, in this order:
 1. Back up the Caddyfile.
-2. Run `caddy validate --config /etc/caddy/Caddyfile` [read-only].
+2. Validate with the same environment the service gets [read-only]. A plain `caddy validate` fails, because the Caddyfile reads `{$WORKFOLIO_PUBLIC_IP}` and `{$ACME_EMAIL}` from `/etc/caddy/workfolio.env` (as in `deploy/scripts/install-vps.sh`):
+   `(set -a; . /etc/caddy/workfolio.env; set +a; runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile)`
+   It runs as the caddy user so that log files stay writable for the service. If it fails because a log file is owned by root, run `chown -R caddy:caddy /var/log/caddy` first, as install-vps.sh does.
 3. Run `systemctl restart caddy` [changes state, restarts production's TLS entry].
 
 Do **not** enable Docker Manager's Traefik, and do not publish 80 or 443 from this stack.
