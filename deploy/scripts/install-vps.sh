@@ -112,9 +112,9 @@ echo "  units verified"
 systemctl enable workfolio-api workfolio-dashboard workfolio-backup.timer workfolio-monitor.timer >/dev/null
 echo "  units enabled (not started: deploy a release first, then: systemctl start workfolio-backup.timer workfolio-monitor.timer)"
 
-log "sudoers: $WORKFOLIO_USER may restart its own services (deploy.sh)"
+log "sudoers: $WORKFOLIO_USER may restart its own services and reset-failed them (deploy.sh, R4.2 §6a: exactly the two units)"
 cat > /etc/sudoers.d/workfolio <<EOF
-$WORKFOLIO_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart workfolio-api, /usr/bin/systemctl restart workfolio-dashboard, /usr/bin/systemctl start workfolio-api, /usr/bin/systemctl stop workfolio-api
+$WORKFOLIO_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart workfolio-api, /usr/bin/systemctl restart workfolio-dashboard, /usr/bin/systemctl start workfolio-api, /usr/bin/systemctl stop workfolio-api, /usr/bin/systemctl reset-failed workfolio-api, /usr/bin/systemctl reset-failed workfolio-dashboard
 EOF
 chmod 440 /etc/sudoers.d/workfolio
 visudo -cf /etc/sudoers.d/workfolio

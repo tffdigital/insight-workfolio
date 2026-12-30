@@ -40,9 +40,11 @@ export WORKFOLIO_API_DIR="$api"
 export WORKFOLIO_API_ENV="$tmp/api.env"
 export WORKFOLIO_API_URL="http://127.0.0.1:$port"
 export SYSTEMCTL=:
+# restore-db.sh takes the deploy lock and monitor.sh reads deploy.state: both live under WORKFOLIO_ROOT (needs flock).
+export WORKFOLIO_ROOT="$tmp/root"
 # The developer machine's disk usage must not decide these checks (this Mac sits at 95 %).
 export DISK_WARN_PERCENT=101 DISK_FAIL_PERCENT=101
-mkdir -p "$tmp/data/db" "$tmp/data/secrets" "$tmp/data/tmp/timelapses" "$tmp/backups"
+mkdir -p "$tmp/root" "$tmp/data/db" "$tmp/data/secrets" "$tmp/data/tmp/timelapses" "$tmp/backups"
 sed -e "s#^PORT=.*#PORT=$port#" \
     -e "s#^DATABASE_URL=.*#DATABASE_URL=file:$WORKFOLIO_DB#" \
     -e "s#^JWT_SECRET=.*#JWT_SECRET=selftest-only-$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')#" \

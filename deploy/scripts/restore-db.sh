@@ -31,6 +31,12 @@ done
 need "$SQLITE3"
 need gzip
 if [ "$SYSTEMCTL" != ":" ] && [ "$(id -u)" != 0 ]; then die "run as root (stops/starts the service and sets file ownership)"; fi
+# Serialized with deploy.sh (R4.2 §8): the same kernel flock; refused (exit 40) while a deploy holds it.
+command -v flock >/dev/null 2>&1 || die "flock is required (util-linux)"
+lock_new=0; [ -e "$DEPLOY_LOCK_FILE" ] || lock_new=1
+acquire_lock || { log "ERROR: a deploy holds $DEPLOY_LOCK_FILE; nothing changed" >&2; exit 40; }
+# A lock file created here by root must stay usable by the workfolio user that runs deploy.sh.
+if [ "$lock_new" = 1 ] && [ "$(id -u)" = 0 ]; then chown "$WORKFOLIO_USER:$WORKFOLIO_USER" "$DEPLOY_LOCK_FILE"; fi
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 work=$(mktemp -d "${TMPDIR:-/tmp}/workfolio-restore.XXXXXX")

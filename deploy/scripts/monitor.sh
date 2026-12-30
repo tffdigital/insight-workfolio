@@ -3,6 +3,10 @@
 #   OK, WARN or FAIL, from these checks, all local (loopback, journal, files):
 #   - healthcheck.sh: API /health (FAIL), /ready (WARN on 503: database or OneDrive storage down),
 #     dashboard, both units active, data filesystem (WARN at DISK_WARN_PERCENT, FAIL at 95 %)
+#   - deploy controller: FAIL while deploy.state (deploy.sh, R4.2 §9) holds an open CRITICAL incident
+#   - database down (IR-3, OD-4): when healthcheck.sh reports the database check failing, one more /ready
+#     response is parsed; only a consistent 503 "not_ready" with checks.database "down" makes it FAIL (CRITICAL).
+#     An empty, unparseable or contradictory body, or storage alone, stays WARN (DC-1, CL-4). Alert only.
 #   - backups: newest local backup younger than BACKUP_MAX_AGE_HOURS (FAIL), last workfolio-backup run
 #     succeeded (FAIL: covers a failed off-site upload too), backup directory readable
 #   - OneDrive: storage failures logged by the API in the last LOG_WINDOW_MINUTES (WARN; "Screenshot storage
@@ -29,12 +33,6 @@
 # healthcheck.sh (e.g. --no-dashboard on a host without the dashboard).
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-: "${ALERT_WEBHOOK_URL:=}"
-: "${ALERT_CMD:=}"
-: "${ALERT_TEAMS_WEBHOOK_URL:=}"
-: "${ALERT_TEAMS_MIN_LEVEL:=WARN}"
-: "${ALERT_NTFY_URL:=}"
-: "${ALERT_NTFY_MIN_LEVEL:=FAIL}"
 : "${ALERT_REPEAT_MINUTES:=360}"
 : "${BACKUP_MAX_AGE_HOURS:=30}"
 : "${TIMELAPSE_SCRATCH_WARN_MB:=1024}"
@@ -47,40 +45,9 @@ scripts="$(dirname "$(readlink -f "$0")")"
 
 host=$(hostname -s 2>/dev/null || hostname)
 
-# ---- alert channels -------------------------------------------------------------------------------
-# URLs are handed to curl through a config on stdin (-K -), never as an argument: they are secrets and
-# must not show up in the process list or in any log line.
-
-# Microsoft Teams (Workflows "post to a channel when a webhook request is received"): the flow posts each
-# attachment's Adaptive Card. $1 title, $2 body text (one TextBlock per line), $3 level.
-send_teams() {
-  local payload
-  payload=$(TITLE="$1" BODY="$2" LEVEL="$3" "$NODE" -e '
-    const { TITLE, BODY, LEVEL } = process.env;
-    const color = { CRITICAL: "Attention", WARNING: "Warning", RECOVERED: "Good", TEST: "Accent" }[LEVEL] || "Default";
-    const card = { type: "AdaptiveCard", $schema: "http://adaptivecards.io/schemas/adaptive-card.json", version: "1.4", msteams: { width: "Full" },
-      body: [{ type: "TextBlock", text: TITLE, weight: "Bolder", size: "Medium", color, wrap: true },
-        ...BODY.split("\n").filter(Boolean).map((text) => ({ type: "TextBlock", text, wrap: true, spacing: "Small" }))] };
-    process.stdout.write(JSON.stringify({ type: "message", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", contentUrl: null, content: card }] }));
-  ') || return 1
-  printf 'url = "%s"\n' "$ALERT_TEAMS_WEBHOOK_URL" | curl -fsS --max-time 20 -o /dev/null -H 'content-type: application/json' --data-binary "$payload" -K -
-}
-
-# ntfy topic (phone push). $1 title (ASCII), $2 body text, $3 level.
-send_ntfy() {
-  local priority=default tags=information_source
-  case "$3" in
-    CRITICAL) priority=urgent; tags=rotating_light ;;
-    WARNING) priority=default; tags=warning ;;
-    RECOVERED) priority=default; tags=white_check_mark ;;
-    TEST) priority=low; tags=test_tube ;;
-  esac
-  printf 'url = "%s"\n' "$ALERT_NTFY_URL" | curl -fsS --max-time 15 -o /dev/null -H "Title: $1" -H "Priority: $priority" -H "Tags: $tags" --data-binary "$2" -K -
-}
-
-# Which channels take an event: $1 channel minimum level (WARN = everything, FAIL = critical events only),
-# $2 = 1 when the event is critical (FAIL now, or recovering from FAIL).
-wants() { [ "$1" != FAIL ] || [ "$2" = 1 ]; }
+# ---- alert channels: alert.sh (shared with deploy.sh, R4.2 D3) ------------------------------------------
+. "$scripts/alert.sh"
+ALERT_TMPDIR=$MONITOR_STATE_DIR   # ALERT_CMD body files stay in the private state directory
 
 if [ "${1:-}" = "--test-alert" ]; then
   which=${2:-all}
@@ -102,6 +69,17 @@ note() { report="$report$1"$'\n'; }
 fail() { note "FAIL: $*"; verdict=FAIL; }
 warn_() { note "WARN: $*"; if [ "$verdict" = OK ]; then verdict=WARN; fi; }
 
+# IR-3 (OD-4, DC-1 as narrowed by CL-4): a database outage is FAIL only when ONE /ready response, parsed as JSON,
+# is a 503 with status "not_ready", checks.database "down" and an otherwise consistent body. Asked only when
+# healthcheck.sh already reported "database check failing"; never with --no-ready. No node, a timeout, a 200
+# by now or any other body: stays WARN. Request limit: the existing /ready value of healthcheck.sh (10 s).
+db_down_confirmed() {
+  case " $* " in *" --no-ready "*) return 1 ;; esac
+  grep -q 'api ready: 503 (database check failing)' <<<"$health" || return 1
+  http_get "$WORKFOLIO_API_URL/api/v1/ready" 10
+  [ "$http_code" = 503 ] && [ "$(printf '%s' "$http_body" | ready_class 503 2>/dev/null)" = db_down ]
+}
+
 # 1. health (API, dashboard, units, disk) ----------------------------------------------------------
 set +e
 health=$("$scripts/healthcheck.sh" "$@" 2>&1)   # flags (--no-ready, --no-dashboard) pass through
@@ -109,9 +87,21 @@ rc=$?
 set -e
 case "$rc" in
   0) note "health: ok" ;;
-  2) warn_ "health: $(printf '%s\n' "$health" | grep -E 'WARNING' | sed 's/.*WARNING: //' | tr '\n' ';')" ;;
+  2)
+    warnings=$(printf '%s\n' "$health" | grep -E 'WARNING' | sed 's/.*WARNING: //' | tr '\n' ';' || true)   # no WARNING line must not abort (set -e)
+    if db_down_confirmed "$@"; then fail "health: api ready: database down (one parsed /ready response: 503, not_ready, checks.database down); $warnings"
+    else warn_ "health: $warnings"; fi ;;
   *) fail "health: $(printf '%s\n' "$health" | grep -E 'FAIL' | sed 's/.*FAIL: //' | tr '\n' ';')" ;;
 esac
+
+# 1b. deploy controller incident (R4.2 §9): while deploy.state says CRITICAL the verdict is FAIL, so the
+#     ALERT_REPEAT_MINUTES reminders continue until deploy.sh --verify-recovery clears it. Read only.
+if [ -e "$DEPLOY_STATE_FILE" ]; then
+  if [ ! -r "$DEPLOY_STATE_FILE" ]; then warn_ "deploy: cannot read $DEPLOY_STATE_FILE"
+  elif is_critical; then
+    fail "deploy: CRITICAL incident $(state_get incident_id) ($(state_get sub_state)): see deploy/README.md CRITICAL runbook; clear with deploy.sh --verify-recovery --recover <id> \"<reason>\""
+  fi
+fi
 
 # 2. backups --------------------------------------------------------------------------------------
 if [ -d "$WORKFOLIO_BACKUP_DIR" ]; then
@@ -177,6 +167,7 @@ if [ "$alert" = 1 ]; then
   if grep -q -E 'filesystem' <<<"$problems"; then add "Disk" "df -h; du -sh /opt/workfolio/releases /var/backups/workfolio /var/log"; fi
   if grep -q -E '^(FAIL|WARN): backup' <<<"$problems"; then add "Backups" "journalctl -u $BACKUP_SERVICE -n 30; systemctl start $BACKUP_SERVICE"; fi
   if grep -q -E 'onedrive|storage check' <<<"$problems"; then add "OneDrive storage" "dashboard Settings > Microsoft OneDrive (reconnect if needed); journalctl -u $API_SERVICE | grep -i storage"; fi
+  if grep -q -E 'deploy: ' <<<"$problems"; then add "Deploy controller" "tail -n 20 $DEPLOY_EVENTS_FILE; deploy/README.md CRITICAL runbook"; fi
   if grep -q -E 'timelapse' <<<"$problems"; then add "Timelapse scratch" "ls -la $TIMELAPSE_DIR; df -h"; fi
   title="[$level] Insight Workfolio on $host"
   body="Severity: $level (now $verdict, was $prev_verdict)"$'\n'"Time: $(date -u '+%Y-%m-%d %H:%M UTC')"$'\n'"Server: $host"
@@ -185,24 +176,7 @@ if [ "$alert" = 1 ]; then
   else
     body="$body"$'\n'"All checks pass again: API, dashboard, services, disk, backups."
   fi
-  # Every channel is tried; a failure is logged (to the journal) and never stops the others.
-  if [ -n "$ALERT_TEAMS_WEBHOOK_URL" ] && wants "$ALERT_TEAMS_MIN_LEVEL" "$critical"; then
-    if send_teams "$title" "$body" "$level"; then log "alert: teams sent"; else warn "alert: teams FAILED"; fi
-  fi
-  if [ -n "$ALERT_NTFY_URL" ] && wants "$ALERT_NTFY_MIN_LEVEL" "$critical"; then
-    if send_ntfy "$title" "$body" "$level"; then log "alert: ntfy sent"; else warn "alert: ntfy FAILED"; fi
-  fi
-  if [ -n "$ALERT_WEBHOOK_URL" ]; then
-    # Generic JSON {"text"} webhook; JSON-escaped through node (always present on the VPS).
-    payload=$(printf '%s\n%s' "$title" "$body" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify({text:s})))')
-    if printf 'url = "%s"\n' "$ALERT_WEBHOOK_URL" | curl -fsS --max-time 15 -o /dev/null -H 'content-type: application/json' --data-binary "$payload" -K -; then log "alert: webhook sent"; else warn "alert: webhook FAILED"; fi
-  fi
-  if [ -n "$ALERT_CMD" ]; then
-    bodyfile=$(mktemp "$MONITOR_STATE_DIR/alert.XXXXXX")
-    printf '%s\n' "$body" > "$bodyfile"
-    if bash -c "$ALERT_CMD" alert "$title" "$bodyfile"; then log "alert: command sent"; else warn "alert: command FAILED"; fi
-    rm -f "$bodyfile"
-  fi
+  alert_send "$title" "$body" "$level" "$critical"
   printf '%s %s\n' "$verdict" "$now" > "$state"
 elif [ ! -f "$state" ]; then
   printf '%s %s\n' "$verdict" "$now" > "$state"
