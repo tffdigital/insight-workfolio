@@ -2,15 +2,15 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { LEAVE_SUMMARY_MAX_DAYS, leaveTallyLabel, localDate, type LeaveStatus, type LeaveSummaryResponse, type LeaveTally } from "@workfolio/shared";
+import { LEAVE_STATUS_LABEL, LEAVE_STATUSES, LEAVE_SUMMARY_MAX_DAYS, leaveTallyLabel, localDate, type LeaveStatus, type LeaveSummaryResponse, type LeaveTally } from "@workfolio/shared";
 import { DataTable, EmptyState, ErrorState, FilterBar, Pagination, SkeletonRows } from "@/components/kit";
 import { RangePicker, type Range } from "@/components/range-picker";
 import { inputClass, Notice, secondaryButtonClass } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
 const PAGE_SIZE = 20;
-export const LEAVE_STATUS_LABEL: Record<LeaveStatus, string> = { APPROVED: "Approved", PENDING: "Pending", REJECTED: "Rejected", CANCELLED: "Cancelled" };
-export const SUMMARY_ORDER: readonly LeaveStatus[] = ["APPROVED", "PENDING", "REJECTED", "CANCELLED"];
+export { LEAVE_STATUS_LABEL };
+export const SUMMARY_ORDER: readonly LeaveStatus[] = ["APPROVED", ...LEAVE_STATUSES.filter((s) => s !== "APPROVED")];
 
 /** The calendar month containing today (browser time zone unless one is given). */
 export function monthRange(timeZone?: string): Range {

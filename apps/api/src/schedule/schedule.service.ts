@@ -5,7 +5,9 @@ import {
   DAILY_ATTENDANCE_STATUSES,
   dailyAttendanceStatus,
   DEFAULT_WORK_SCHEDULE,
+  leaveCover,
   localDate,
+  occurrenceOn,
   toZonedLocal,
   withScheduleOverride,
   zonedToUtc,
@@ -16,6 +18,7 @@ import {
   type ExpectedScheduleResponse,
   type ExpectedWorkDay,
   type LeavePortion,
+  type Slot,
   type WorkScheduleInput,
   type WorkSchedulePolicy,
   type WorkScheduleResponse,
@@ -24,6 +27,7 @@ import type { AuthContext } from "../auth/auth.service.js";
 import { str } from "../attendance/sessions.js";
 import { assertTeamReadable, scopeSql, teamFilterSql } from "../common/scope.js";
 import { DATABASE } from "../database/database.module.js";
+import { shiftOf } from "../shifts/auto-clock-out.service.js";
 
 const COLUMNS = "p.seq, p.enabled, p.expected_start, p.grace_minutes, p.workdays, p.reason, p.effective_at, u.id AS user_id, u.email";
 const toPolicy = (r: Row): WorkSchedulePolicy => ({
@@ -43,6 +47,24 @@ export function effectiveAt(policies: Row[], overrides: Row[], dayStart: string)
   const org = p ? { enabled: Number(p.enabled) === 1, expectedStart: String(p.expected_start), graceMinutes: Number(p.grace_minutes), workdays: String(p.workdays) } : null;
   return org && withScheduleOverride(org, o && { expectedStart: o.expected_start as string | null, workdays: o.workdays as string | null });
 }
+/**
+ * Approved leave for attendance: always the leave_ledger view (effective status, so revoked/superseded requests
+ * drop out and imported history counts), with portion and short-leave times. Append `AND ...` filters.
+ */
+export const APPROVED_LEAVE_SQL = "SELECT id, employee_id, start_date, end_date, portion, start_time, end_time FROM leave_ledger WHERE status = 'APPROVED'";
+export const slotOf = (r: Row): Slot & { id: string } => ({
+  id: String(r.id),
+  startDate: String(r.start_date),
+  endDate: String(r.end_date),
+  portion: r.portion as LeavePortion,
+  startTime: str(r.start_time),
+  endTime: str(r.end_time),
+});
+/** Every employee's shift (the scheduled day length for half-day leave). ponytail: current shift only (no history), so past dates use today's shift. */
+export const SHIFTS_SQL = "SELECT employee_id, start_time, end_time, timezone, grace_minutes, auto_clock_out, workdays, updated_at FROM employee_shifts";
+/** The shift occurrence starting on local `date`, or null without a shift. */
+export const shiftWindow = (shift: Row | undefined, date: string) => (shift ? occurrenceOn(shiftOf(shift), date) : null);
+
 const DEFAULT_POLICY: WorkSchedulePolicy = { ...DEFAULT_WORK_SCHEDULE, seq: null, changedBy: null, reason: null, effectiveAt: null };
 
 /**
@@ -81,7 +103,7 @@ export class ScheduleService {
     const scope = caller ? scopeSql(caller, "attendance:read-all", "p.id") : { sql: "", args: [] };
     if (caller) await assertTeamReadable(this.db, caller, "attendance:read-all", q.teamId);
     const team = teamFilterSql(q.teamId, "p.id"); // bound as ?3 (after the scope's ?2, or alone as ?2)
-    const [people, policies, sessions, leave, holiday, anyHoliday, overrides] = await this.db.batch(
+    const [people, policies, sessions, leave, holiday, anyHoliday, overrides, shifts] = await this.db.batch(
       [
         {
           sql: `SELECT p.id, p.full_name, p.employee_code, p.timezone, p.created_at FROM employee_profiles p JOIN users u ON u.id = p.user_id
@@ -96,23 +118,21 @@ export class ScheduleService {
           sql: "SELECT employee_id, clock_in_at FROM attendance_sessions WHERE clock_in_at >= ? AND clock_in_at < ?",
           args: [`${addDays(q.date, -1)}T00:00:00.000Z`, `${addDays(q.date, 2)}T00:00:00.000Z`],
         },
-        {
-          sql: `SELECT id, employee_id, portion, start_time, end_time FROM leave_requests
-                WHERE status = 'APPROVED' AND start_date <= ?1 AND end_date >= ?1 ORDER BY portion = 'FULL_DAY' DESC, start_time`,
-          args: [q.date],
-        },
+        { sql: `${APPROVED_LEAVE_SQL} AND start_date <= ?1 AND end_date >= ?1 ORDER BY portion = 'FULL_DAY' DESC, start_time`, args: [q.date] },
         // Holidays are local dates: q.date is read in each employee's own zone, so one row applies to all.
         { sql: "SELECT name FROM holidays WHERE date = ?", args: [q.date] },
         "SELECT EXISTS (SELECT 1 FROM holidays) AS any",
         // ponytail: every override version for every employee; filter per employee below (small table).
         "SELECT employee_id, expected_start, workdays, effective_at FROM employee_tracking_overrides ORDER BY effective_at, rowid",
+        SHIFTS_SQL,
       ],
       "read",
     );
     const clockIns = new Map<string, string[]>();
     for (const r of sessions!.rows) clockIns.set(String(r.employee_id), [...(clockIns.get(String(r.employee_id)) ?? []), String(r.clock_in_at)]);
-    const leaveBy = new Map<string, Row>();
-    for (const r of leave!.rows) if (!leaveBy.has(String(r.employee_id))) leaveBy.set(String(r.employee_id), r);
+    const leaveBy = new Map<string, Row[]>();
+    for (const r of leave!.rows) leaveBy.set(String(r.employee_id), [...(leaveBy.get(String(r.employee_id)) ?? []), r]);
+    const shiftBy = new Map(shifts!.rows.map((r) => [String(r.employee_id), r]));
 
     const h = holiday!.rows[0];
     const rows: DailyAttendanceRow[] = [];
@@ -124,13 +144,15 @@ export class ScheduleService {
       // The employee's override in force at the start of their local day (W17), like the policy itself.
       const policy = effectiveAt(policies!.rows, overrides!.rows.filter((x) => x.employee_id === r.id), dayStart);
       const first = (clockIns.get(String(r.id)) ?? []).filter((t) => t >= dayStart && t < dayEnd).sort()[0] ?? null;
-      const l = leaveBy.get(String(r.id));
+      const mine = leaveBy.get(String(r.id)) ?? [];
+      const l = mine[0]; // full day first, then the earliest short leave
       const status = dailyAttendanceStatus({
         date: q.date,
         timeZone: tz,
         policy,
         firstClockInAt: first,
-        onLeave: !!l,
+        leave: leaveCover(mine.map(slotOf), q.date),
+        shift: shiftWindow(shiftBy.get(String(r.id)), q.date),
         holiday: !!h,
         now,
       });
@@ -180,7 +202,7 @@ export class ScheduleService {
     const days: ExpectedWorkDay[] = [];
     for (let date = from; date <= to; date = addDays(date, 1)) {
       const policy = effectiveAt(policies!.rows, overrides!.rows, zonedToUtc(`${date}T00:00`, e.timezone));
-      const { dueAt } = dailyAttendanceStatus({ date, timeZone: e.timezone, policy, firstClockInAt: null, onLeave: false, holiday: holiday.has(date), now: 0 });
+      const { dueAt } = dailyAttendanceStatus({ date, timeZone: e.timezone, policy, firstClockInAt: null, holiday: holiday.has(date), now: 0 });
       if (policy && dueAt) days.push({ date, startAt: zonedToUtc(`${date}T${policy.expectedStart}`, e.timezone), dueAt });
     }
     return { employeeId: e.id, timezone: e.timezone, days };

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import type { LeaveBalance, LeaveBalancesResponse } from "@workfolio/shared";
+import type { LeaveBalance, LeaveBalancesResponse, LeaveEntitlementsResponse, Team } from "@workfolio/shared";
 import { DataTable, EmptyState, ErrorState, FilterBar, Pagination, SkeletonRows } from "@/components/kit";
 import { inputClass, secondaryButtonClass } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -78,6 +78,82 @@ export function LeaveBalances() {
                 const b = r.balances.find((x) => x.leaveType.id === t.id);
                 return <td key={t.id}>{b ? <BalanceText b={b} /> : "—"}</td>;
               })}
+            </tr>
+          ))}
+        </DataTable>
+      )}
+      {data && pages > 1 && <Pagination page={page} pageCount={pages} onPage={setPage} />}
+    </div>
+  );
+}
+
+/** Monthly entitlement per employee (GET /leave/entitlements): available = entitlement + carried + adjustments. */
+export function LeaveEntitlements({ teams }: { teams: Team[] | null }) {
+  const [month, setMonth] = useState(thisMonth);
+  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
+  const [teamId, setTeamId] = useState("");
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<LeaveEntitlementsResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    const params = new URLSearchParams({ month, page: String(page), pageSize: String(PAGE_SIZE) });
+    if (search) params.set("q", search);
+    if (teamId) params.set("teamId", teamId);
+    api<LeaveEntitlementsResponse>(`/leave/entitlements?${params}`).then(
+      (r) => live && (setData(r), setError(null)),
+      (e) => live && setError(errorMessage(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [month, search, teamId, page, retry]);
+
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+  const reset = () => (setData(null), setPage(1));
+  return (
+    <div className="flex flex-col gap-4">
+      <FilterBar label="Monthly entitlement filters" onSubmit={() => (reset(), setSearch(q.trim()))}>
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-xs text-muted">Month</span>
+          <input type="month" required value={month} onChange={(e) => e.target.value && (reset(), setMonth(e.target.value))} className={inputClass} />
+        </label>
+        {teams && (
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-xs text-muted">Team</span>
+            <select value={teamId} onChange={(e) => (reset(), setTeamId(e.target.value))} className={inputClass}>
+              <option value="">All teams</option>
+              {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+        )}
+        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, email or employee code" aria-label="Search employees" maxLength={100} className={`${inputClass} flex-1 sm:w-auto`} />
+        <button type="submit" className={secondaryButtonClass}>Search</button>
+      </FilterBar>
+      {data && <p className="text-xs text-muted">{data.rule}</p>}
+      {error && <ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} />}
+      {!data && !error && <SkeletonRows label="monthly entitlements" />}
+      {data?.items.length === 0 && <EmptyState title={search ? "No employees match your search." : "No employees yet."} />}
+      {data && data.items.length > 0 && (
+        <DataTable label="Monthly entitlements" head={["Employee", "Eligible", "Available days", "Used", "Pending", "Remaining", "Short leave"]} minWidth={820}>
+          {data.items.map(({ employee: e, eligible, balance: b }) => (
+            <tr key={e.id} className="align-top tabular-nums">
+              <td>
+                <Link href={`/timesheets/${e.id}`} className="font-medium text-brand hover:underline">{e.fullName}</Link>
+                <div className="font-mono text-xs text-muted">{e.employeeCode}</div>
+              </td>
+              <td>{eligible ? (b.allocated ? "Yes" : "Yes (not allocated yet)") : "No"}</td>
+              <td>
+                {b.availableDays}
+                <span className="block text-xs text-muted">{b.entitlementDays} + {b.carriedDays} carried {b.adjustmentDays >= 0 ? "+" : "−"} {Math.abs(b.adjustmentDays)} adjusted</span>
+              </td>
+              <td>{b.usedDays}<span className="block text-xs text-muted">{b.fullDaysUsed} full, {b.halfDaysUsed} half</span></td>
+              <td>{b.pendingDays}</td>
+              <td className={b.remainingDays < 0 ? "text-danger" : ""}>{b.remainingDays}</td>
+              <td>{b.shortRemaining} of {b.shortAllowance} left{b.shortPending ? `, ${b.shortPending} pending` : ""}</td>
             </tr>
           ))}
         </DataTable>

@@ -5,6 +5,7 @@ import {
   ANOMALY_THRESHOLDS,
   dailyAttendanceStatus,
   isoWeekday,
+  leaveCover,
   localDate,
   localTime,
   missingClockOut,
@@ -56,7 +57,8 @@ export function calendarMonth(input: {
   timeZone: string;
   timesheet: Pick<TimesheetResponse, "days">;
   expected: Pick<ExpectedScheduleResponse, "days">;
-  leave: Pick<LeaveRequest, "startDate" | "endDate" | "status">[];
+  /** Own leave (effective status); only APPROVED rows shape the days (full day = leave, half/short = attendance of the rest). */
+  leave: Pick<LeaveRequest, "startDate" | "endDate" | "status" | "portion" | "startTime" | "endTime">[];
   now: number;
 }): (CalendarDay | null)[][] {
   const { from, to } = monthRange(input.month);
@@ -78,7 +80,8 @@ export function calendarMonth(input: {
       timeZone: input.timeZone,
       policy,
       firstClockInAt: t?.firstClockIn ?? null,
-      onLeave: input.leave.some((l) => l.status === "APPROVED" && l.startDate <= date && date <= l.endDate),
+      // No shift data here: the half-day mid-point uses the default 8 h day (the server's reports use the shift).
+      leave: leaveCover(input.leave.filter((l) => l.status === "APPROVED"), date),
       now: input.now,
     });
     cells.push({ date, status: t?.incomplete ? "OPEN" : s.status, workedMs: t?.netMs ?? 0, lateMinutes: s.lateMinutes, today: date === today });

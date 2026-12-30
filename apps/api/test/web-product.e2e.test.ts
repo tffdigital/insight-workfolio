@@ -114,7 +114,7 @@ test("leave summary: per-employee totals by status and portion; calendar days cl
   assert.equal(s.status, 200, s.text);
   assert.deepEqual([s.body.from, s.body.to, s.body.total, s.body.page], [addDays(D, 11), addDays(D, 20), 2, 1]);
   assert.match(s.body.meta.dayRule, /weekends included/);
-  assert.equal(s.body.meta.balancesConfigured, false);
+  assert.deepEqual(Object.keys(s.body.meta), ["dayRule"], "balancesConfigured was removed (balances exist)");
   const row = (name: string) => s.body.items.find((r: { employee: { fullName: string } }) => r.employee.fullName === name).byStatus;
   assert.deepEqual(row("Ana Product").APPROVED, { requests: 1, fullDays: 2, halfDays: 0, shortRequests: 0, shortMinutes: 0, days: 2 }, "D+10..12 clipped to D+11..12");
   assert.deepEqual(row("Ana Product").PENDING, { requests: 1, fullDays: 0, halfDays: 1, shortRequests: 0, shortMinutes: 0, days: 0.5 });

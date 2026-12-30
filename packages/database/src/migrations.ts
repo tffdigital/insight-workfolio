@@ -1557,6 +1557,174 @@ export const MIGRATIONS: Migration[] = [
       "CREATE INDEX shift_notifications_scheduled ON shift_notifications(scheduled_at)",
     ],
   },
+  {
+    id: "0038_leave_management",
+    statements: [
+      // Leave management v2 (docs/audits/leave-management/LEAVE-MANAGEMENT-IMPLEMENTATION-REPORT.md).
+      // Additive only: leave_requests keeps every CHECK and trigger. Revocation, admin cancellation and
+      // correction are separate append-only rows; imported history is its own table; the leave_ledger view
+      // is the one place every calculation (balances, calendar, attendance) reads effective leave from.
+      //
+      // Org-wide monthly entitlement policy. OFF until a Super Admin enables it with an effective month, so
+      // nothing about existing balances changes on deploy. carry_forward_max_days 0 = no carry-forward.
+      `CREATE TABLE leave_policy (
+        id                     INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled                INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+        effective_month        TEXT CHECK (effective_month IS NULL OR (length(effective_month) = 7 AND date(effective_month || '-01') IS effective_month || '-01')),
+        full_days_per_month    REAL NOT NULL DEFAULT 1 CHECK (full_days_per_month BETWEEN 0 AND 31 AND full_days_per_month * 2 = CAST(full_days_per_month * 2 AS INTEGER)),
+        short_leaves_per_month INTEGER NOT NULL DEFAULT 2 CHECK (short_leaves_per_month BETWEEN 0 AND 31),
+        carry_forward_max_days REAL NOT NULL DEFAULT 0 CHECK (carry_forward_max_days BETWEEN 0 AND 31 AND carry_forward_max_days * 2 = CAST(carry_forward_max_days * 2 AS INTEGER)),
+        joiner_cutoff_day      INTEGER NOT NULL DEFAULT 15 CHECK (joiner_cutoff_day BETWEEN 1 AND 31),
+        updated_by             TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        updated_at             TEXT NOT NULL DEFAULT ${NOW},
+        CHECK (enabled = 0 OR effective_month IS NOT NULL)
+      ) STRICT`,
+      "INSERT INTO leave_policy (id) VALUES (1)",
+      "CREATE TRIGGER leave_policy_no_delete BEFORE DELETE ON leave_policy BEGIN SELECT RAISE(ABORT, 'settings_row_required'); END",
+      // Which types draw on the monthly entitlement. The default "General" type (what the desktop app uses) does.
+      "ALTER TABLE leave_types ADD COLUMN monthly_entitlement INTEGER NOT NULL DEFAULT 0 CHECK (monthly_entitlement IN (0, 1))",
+      "UPDATE leave_types SET monthly_entitlement = 1 WHERE id = '00000000-0000-4000-8000-000000000001'",
+      // Who typed the request in when it is not the requester (a Super Admin entering leave on an employee's
+      // behalf, or a correction). NULL = the requester entered it. Fixed at insert.
+      "ALTER TABLE leave_requests ADD COLUMN entered_by TEXT REFERENCES users(id) ON DELETE RESTRICT",
+      "CREATE TRIGGER leave_requests_entered_by_fixed BEFORE UPDATE OF entered_by ON leave_requests WHEN NEW.entered_by IS NOT OLD.entered_by BEGIN SELECT RAISE(ABORT, 'already_reviewed'); END",
+      // A short leave is at most 2 hours (new requests; rows recorded before this rule keep their times).
+      `CREATE TRIGGER leave_requests_short_max BEFORE INSERT ON leave_requests WHEN NEW.portion = 'SHORT'
+        AND (CAST(substr(NEW.end_time, 1, 2) AS INTEGER) * 60 + CAST(substr(NEW.end_time, 4, 2) AS INTEGER))
+          - (CAST(substr(NEW.start_time, 1, 2) AS INTEGER) * 60 + CAST(substr(NEW.start_time, 4, 2) AS INTEGER)) > 120
+       BEGIN SELECT RAISE(ABORT, 'short_leave_too_long'); END`,
+      // One closing row per request, never changed: REVOKED (approved leave withdrawn by a Super Admin),
+      // CANCELLED (a pending request withdrawn by a Super Admin) or SUPERSEDED (replaced by a correction).
+      // UNIQUE request id = the balance is restored exactly once, however often the action is repeated.
+      `CREATE TABLE leave_revocations (
+        id               TEXT PRIMARY KEY,
+        leave_request_id TEXT NOT NULL UNIQUE REFERENCES leave_requests(id) ON DELETE RESTRICT,
+        kind             TEXT NOT NULL CHECK (kind IN ('REVOKED', 'CANCELLED', 'SUPERSEDED')),
+        replaced_by      TEXT REFERENCES leave_requests(id) ON DELETE RESTRICT,
+        reason           TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 3 AND 500),
+        revoked_by       TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        revoked_at       TEXT NOT NULL DEFAULT ${NOW},
+        CHECK ((kind = 'SUPERSEDED') = (replaced_by IS NOT NULL)),
+        CHECK (replaced_by IS NULL OR replaced_by <> leave_request_id)
+      ) STRICT`,
+      `CREATE TRIGGER leave_revocations_state BEFORE INSERT ON leave_revocations
+       WHEN NOT EXISTS (SELECT 1 FROM leave_requests r WHERE r.id = NEW.leave_request_id AND (
+         (NEW.kind = 'REVOKED' AND r.status = 'APPROVED') OR (NEW.kind = 'CANCELLED' AND r.status = 'PENDING')
+         OR (NEW.kind = 'SUPERSEDED' AND r.status IN ('PENDING', 'APPROVED'))))
+       BEGIN SELECT RAISE(ABORT, 'leave_not_revocable'); END`,
+      "CREATE TRIGGER leave_revocations_no_update BEFORE UPDATE ON leave_revocations BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_revocations_no_delete BEFORE DELETE ON leave_revocations BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // A withdrawn pending request can no longer be decided.
+      `CREATE TRIGGER leave_requests_closed_by_revocation BEFORE UPDATE ON leave_requests
+       WHEN EXISTS (SELECT 1 FROM leave_revocations v WHERE v.leave_request_id = OLD.id)
+       BEGIN SELECT RAISE(ABORT, 'already_reviewed'); END`,
+      // Monthly entitlement records: at most one per employee and month (the allocation job, a reconcile run
+      // and a lazy read may all race; the UNIQUE key makes every extra INSERT a no-op). Never changed:
+      // corrections are adjustments.
+      `CREATE TABLE leave_entitlements (
+        id           TEXT PRIMARY KEY,
+        employee_id  TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        month        TEXT NOT NULL CHECK (length(month) = 7 AND date(month || '-01') IS month || '-01'),
+        full_days    REAL NOT NULL CHECK (full_days BETWEEN 0 AND 31),
+        short_leaves INTEGER NOT NULL CHECK (short_leaves BETWEEN 0 AND 31),
+        source       TEXT NOT NULL CHECK (source IN ('SCHEDULER', 'RECONCILE', 'ON_DEMAND')),
+        created_by   TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        created_at   TEXT NOT NULL DEFAULT ${NOW},
+        UNIQUE (employee_id, month)
+      ) STRICT`,
+      "CREATE INDEX leave_entitlements_month ON leave_entitlements(month)",
+      "CREATE TRIGGER leave_entitlements_no_update BEFORE UPDATE ON leave_entitlements BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_entitlements_no_delete BEFORE DELETE ON leave_entitlements BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // Historical imports: one row per confirmed file (the file hash is UNIQUE, so re-importing is refused).
+      `CREATE TABLE leave_import_batches (
+        id             TEXT PRIMARY KEY,
+        file_sha256    TEXT NOT NULL UNIQUE CHECK (length(file_sha256) = 64),
+        file_name      TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 200),
+        total_rows     INTEGER NOT NULL CHECK (total_rows >= 0),
+        imported_rows  INTEGER NOT NULL CHECK (imported_rows >= 0),
+        duplicate_rows INTEGER NOT NULL CHECK (duplicate_rows >= 0),
+        failed_rows    INTEGER NOT NULL CHECK (failed_rows >= 0),
+        created_by     TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        created_at     TEXT NOT NULL DEFAULT ${NOW}
+      ) STRICT`,
+      "CREATE TRIGGER leave_import_batches_no_update BEFORE UPDATE ON leave_import_batches BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_import_batches_no_delete BEFORE DELETE ON leave_import_batches BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // Entitlement adjustments (Super Admin, mandatory reason; or an imported historical balance).
+      `CREATE TABLE leave_adjustments (
+        id                 TEXT PRIMARY KEY,
+        employee_id        TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        month              TEXT NOT NULL CHECK (length(month) = 7 AND date(month || '-01') IS month || '-01'),
+        full_days_delta    REAL NOT NULL DEFAULT 0 CHECK (full_days_delta BETWEEN -31 AND 31 AND full_days_delta * 2 = CAST(full_days_delta * 2 AS INTEGER)),
+        short_leaves_delta INTEGER NOT NULL DEFAULT 0 CHECK (short_leaves_delta BETWEEN -31 AND 31),
+        reason             TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 3 AND 500),
+        import_batch_id    TEXT REFERENCES leave_import_batches(id) ON DELETE RESTRICT,
+        source_ref         TEXT CHECK (source_ref IS NULL OR length(source_ref) BETWEEN 1 AND 200),
+        created_by         TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        created_at         TEXT NOT NULL DEFAULT ${NOW},
+        CHECK (full_days_delta <> 0 OR short_leaves_delta <> 0),
+        CHECK ((import_batch_id IS NULL) = (source_ref IS NULL)),
+        UNIQUE (employee_id, source_ref)
+      ) STRICT`,
+      "CREATE INDEX leave_adjustments_employee ON leave_adjustments(employee_id, month)",
+      "CREATE TRIGGER leave_adjustments_no_update BEFORE UPDATE ON leave_adjustments BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_adjustments_no_delete BEFORE DELETE ON leave_adjustments BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // Imported historical leave, kept apart from Workfolio requests. Status is what the old system recorded;
+      // only APPROVED rows count. Short leave is not capped here (history predates the rule).
+      `CREATE TABLE leave_history_records (
+        id              TEXT PRIMARY KEY,
+        employee_id     TEXT NOT NULL REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        import_batch_id TEXT NOT NULL REFERENCES leave_import_batches(id) ON DELETE RESTRICT,
+        source_ref      TEXT NOT NULL CHECK (length(source_ref) BETWEEN 1 AND 200),
+        leave_type_id   TEXT NOT NULL REFERENCES leave_types(id) ON DELETE RESTRICT,
+        start_date      TEXT NOT NULL CHECK (date(start_date) IS start_date),
+        end_date        TEXT NOT NULL CHECK (date(end_date) IS end_date),
+        portion         TEXT NOT NULL CHECK (portion IN ('FULL_DAY', 'FIRST_HALF', 'SECOND_HALF', 'SHORT')),
+        start_time      TEXT CHECK (start_time IS NULL OR start_time GLOB '[01][0-9]:[0-5][0-9]' OR start_time GLOB '2[0-3]:[0-5][0-9]'),
+        end_time        TEXT CHECK (end_time IS NULL OR end_time GLOB '[01][0-9]:[0-5][0-9]' OR end_time GLOB '2[0-3]:[0-5][0-9]'),
+        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+        note            TEXT CHECK (note IS NULL OR length(trim(note)) BETWEEN 1 AND 500),
+        created_at      TEXT NOT NULL DEFAULT ${NOW},
+        CHECK (end_date >= start_date),
+        CHECK (portion = 'FULL_DAY' OR end_date = start_date),
+        CHECK ((portion = 'SHORT') = (start_time IS NOT NULL AND end_time IS NOT NULL)),
+        CHECK (end_time IS NULL OR end_time > start_time),
+        UNIQUE (employee_id, source_ref)
+      ) STRICT`,
+      "CREATE INDEX leave_history_records_employee ON leave_history_records(employee_id, start_date)",
+      "CREATE TRIGGER leave_history_records_no_update BEFORE UPDATE ON leave_history_records BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_history_records_no_delete BEFORE DELETE ON leave_history_records BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // Leave audit trail, written in the same transaction as the change. Append-only. actor_id NULL = system.
+      `CREATE TABLE leave_audit_events (
+        id               TEXT PRIMARY KEY,
+        action           TEXT NOT NULL CHECK (action IN ('REQUEST_CREATED', 'REQUEST_ENTERED_FOR_EMPLOYEE', 'REQUEST_CORRECTED', 'REQUEST_APPROVED',
+                           'REQUEST_REJECTED', 'REQUEST_CANCELLED', 'REQUEST_REVOKED', 'BALANCE_ADJUSTED', 'ENTITLEMENT_ALLOCATED',
+                           'HISTORY_IMPORTED', 'TYPE_CREATED', 'TYPE_CHANGED', 'POLICY_CHANGED')),
+        actor_id         TEXT REFERENCES users(id) ON DELETE RESTRICT,
+        actor_role       TEXT NOT NULL CHECK (actor_role IN ('SUPER_ADMIN', 'ADMIN', 'TEAM_HEAD', 'EMPLOYEE', 'SYSTEM')),
+        employee_id      TEXT REFERENCES employee_profiles(id) ON DELETE RESTRICT,
+        leave_request_id TEXT REFERENCES leave_requests(id) ON DELETE RESTRICT,
+        related_id       TEXT,
+        previous         TEXT CHECK (previous IS NULL OR json_valid(previous)),
+        next             TEXT CHECK (next IS NULL OR json_valid(next)),
+        reason           TEXT CHECK (reason IS NULL OR length(reason) <= 1000),
+        created_at       TEXT NOT NULL DEFAULT ${NOW},
+        CHECK ((actor_id IS NULL) = (actor_role = 'SYSTEM'))
+      ) STRICT`,
+      "CREATE INDEX leave_audit_events_at ON leave_audit_events(created_at)",
+      "CREATE INDEX leave_audit_events_employee ON leave_audit_events(employee_id, created_at)",
+      "CREATE INDEX leave_audit_events_request ON leave_audit_events(leave_request_id)",
+      "CREATE TRIGGER leave_audit_events_no_update BEFORE UPDATE ON leave_audit_events BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      "CREATE TRIGGER leave_audit_events_no_delete BEFORE DELETE ON leave_audit_events BEGIN SELECT RAISE(ABORT, 'append_only'); END",
+      // Effective leave: Workfolio requests with their closing row applied, plus imported history.
+      `CREATE VIEW leave_ledger AS
+       SELECT r.id, 'WORKFOLIO' AS source, r.employee_id, r.leave_type_id, r.start_date, r.end_date, r.portion, r.start_time, r.end_time,
+              COALESCE(v.kind, r.status) AS status
+       FROM leave_requests r LEFT JOIN leave_revocations v ON v.leave_request_id = r.id
+       UNION ALL
+       SELECT h.id, 'IMPORT', h.employee_id, h.leave_type_id, h.start_date, h.end_date, h.portion, h.start_time, h.end_time, h.status
+       FROM leave_history_records h`,
+    ],
+  },
 ];
 
 const checksum = (m: Migration) => createHash("sha256").update(JSON.stringify(m.statements)).digest("hex");

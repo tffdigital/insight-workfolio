@@ -3,15 +3,21 @@ import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } f
 import { ConfigService } from "@nestjs/config";
 import type { DatabaseClient, InStatement, Row } from "@workfolio/database";
 import {
+  addDays,
   autoClockOutPlan,
-  dueShiftReminders,
   emailSchema,
+  leaveAdjustedDay,
+  leaveCover,
+  localDate,
   occurrenceOn,
   reminderPlan,
   shiftOccurrence,
   shiftReminderKey,
+  type LeaveCover,
   type ShiftNotificationSkipReason,
   type ShiftNotificationType,
+  type ShiftOccurrence,
+  type ShiftReminderPlan,
 } from "@workfolio/shared";
 import { iso } from "../attendance/sessions.js";
 import type { Env } from "../config/env.js";
@@ -19,6 +25,7 @@ import { DATABASE } from "../database/database.module.js";
 import { EmailService } from "../notifications/email.service.js";
 import { NotificationRulesService } from "../notifications/notification-rules.service.js";
 import { NOTIFICATION_MAX_ATTEMPTS, NOTIFICATION_RETRY, sanitize } from "../notifications/notifications.service.js";
+import { APPROVED_LEAVE_SQL, slotOf } from "../schedule/schedule.service.js";
 import { renderShiftReminder, type ShiftReminderEmailInput } from "../notifications/templates.js";
 import { MailError } from "../reports/mail.js";
 import { shiftOf } from "./auto-clock-out.service.js";
@@ -40,6 +47,25 @@ const SETTING: Record<ShiftNotificationType, string> = {
 };
 
 const SHIFT_COLUMNS = "sh.employee_id, sh.start_time, sh.end_time, sh.timezone, sh.grace_minutes, sh.auto_clock_out, sh.workdays, sh.updated_at";
+
+/**
+ * The occurrence as one reminder type sees it after approved leave (null = full-day leave: no reminder), by the
+ * same rule as attendance (leaveAdjustedDay on the shift's own window, mid-point = half the shift):
+ * - CLOCK_IN_REMINDER: first-half leave moves the start to mid-shift; a short leave covering the start moves it
+ *   to the short leave's end (no grace: a short leave must start at or before the shift start to cover it).
+ * - CLOCK_OUT_REMINDER: second-half leave moves the end to mid-shift.
+ * - MISSED_CLOCK_OUT stays at the scheduled shift end (it follows automatic clock-out, which leave does not change).
+ * Short-leave times are wall-clock times in the employee's profile zone.
+ */
+export function leaveShapedOccurrence(type: ShiftNotificationType, o: ShiftOccurrence, cover: readonly LeaveCover[], timeZone: string): ShiftOccurrence | null {
+  if (!cover.length) return o;
+  const [start, end] = [Date.parse(o.startAt), Date.parse(o.endAt)];
+  const w = leaveAdjustedDay({ startMs: start, midMs: start + (end - start) / 2, endMs: end }, cover, o.date, timeZone, 0);
+  if (!w) return null;
+  if (type === "CLOCK_IN_REMINDER") return { ...o, startAt: iso(w.startMs) };
+  if (type === "CLOCK_OUT_REMINDER") return { ...o, endAt: iso(w.endMs) };
+  return o;
+}
 
 type Check =
   | { skip: ShiftNotificationSkipReason }
@@ -114,16 +140,37 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
     const settings = (await this.db.execute("SELECT * FROM shift_notification_settings WHERE id = 1")).rows[0];
     const types = (Object.keys(SETTING) as ShiftNotificationType[]).filter((t) => settings && Number(settings[SETTING[t]]) === 1);
     if (!types.length) return 0;
-    const { rows } = await this.db.execute(
-      `SELECT ${SHIFT_COLUMNS} FROM employee_shifts sh JOIN employee_profiles p ON p.id = sh.employee_id JOIN users u ON u.id = p.user_id
-       WHERE u.status = 'ACTIVE' AND p.employment_status = 'ACTIVE'`,
+    const today = new Date(now).toISOString().slice(0, 10);
+    const [shifts, leave] = await this.db.batch(
+      [
+        `SELECT ${SHIFT_COLUMNS}, p.timezone AS profile_timezone FROM employee_shifts sh JOIN employee_profiles p ON p.id = sh.employee_id JOIN users u ON u.id = p.user_id
+         WHERE u.status = 'ACTIVE' AND p.employment_status = 'ACTIVE'`,
+        // Occurrences planned below start on local dates within a day of today in any zone.
+        { sql: `${APPROVED_LEAVE_SQL} AND start_date <= ? AND end_date >= ?`, args: [addDays(today, 2), addDays(today, -2)] },
+      ],
+      "read",
     );
+    const leaveOf = new Map<string, ReturnType<typeof slotOf>[]>();
+    for (const l of leave!.rows) leaveOf.set(String(l.employee_id), [...(leaveOf.get(String(l.employee_id)) ?? []), slotOf(l)]);
     const at = iso(now);
     const statements: InStatement[] = [];
-    for (const r of rows) {
+    for (const r of shifts!.rows) {
       const shift = shiftOf(r);
       const employeeId = String(r.employee_id);
-      for (const p of dueShiftReminders(shift, now, types)) {
+      // As dueShiftReminders, with each occurrence shaped by approved leave (moved anchor = a new idempotency key).
+      const due: ShiftReminderPlan[] = [];
+      for (const d of [-1, 0, 1]) {
+        const o = occurrenceOn(shift, addDays(localDate(now, shift.timezone), d));
+        if (!o.workday) continue;
+        const cover = leaveCover(leaveOf.get(employeeId) ?? [], o.date);
+        for (const type of types) {
+          const shaped = leaveShapedOccurrence(type, o, cover, String(r.profile_timezone));
+          // Full-day leave still queues at the plain time, so the row records SKIPPED / ON_LEAVE (revalidate).
+          const p = reminderPlan(type, shaped ?? o);
+          if (Date.parse(p.scheduledAt) <= now && now < Date.parse(p.expiresAt)) due.push(p);
+        }
+      }
+      for (const p of due) {
         statements.push({
           sql: `INSERT INTO shift_notifications (id, idempotency_key, employee_id, type, occurrence_date, shift_start_at, shift_end_at, shift_timezone,
                   scheduled_at, expires_at, next_attempt_at, created_at, updated_at)
@@ -214,9 +261,8 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
     const r = (
       await this.db.execute({
         sql: `SELECT ${SHIFT_COLUMNS}, u.status AS user_status, u.email, p.employment_status, p.full_name,
-                st.clock_in_reminder, st.clock_out_reminder, st.missed_clock_out_reminder, st.admin_missed_clock_out,
-                EXISTS (SELECT 1 FROM holidays WHERE date = ?2) AS holiday,
-                EXISTS (SELECT 1 FROM leave_requests l WHERE l.employee_id = p.id AND l.status = 'APPROVED' AND l.portion = 'FULL_DAY' AND l.start_date <= ?2 AND l.end_date >= ?2) AS on_leave
+                p.timezone AS profile_timezone, st.clock_in_reminder, st.clock_out_reminder, st.missed_clock_out_reminder, st.admin_missed_clock_out,
+                EXISTS (SELECT 1 FROM holidays WHERE date = ?2) AS holiday
               FROM employee_profiles p JOIN users u ON u.id = p.user_id LEFT JOIN employee_shifts sh ON sh.employee_id = p.id
                 LEFT JOIN shift_notification_settings st ON st.id = 1
               WHERE p.id = ?1`,
@@ -228,15 +274,19 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
     if (r.employee_id === null) return { skip: "NO_SHIFT" };
     const shift = shiftOf(r);
     const occ = occurrenceOn(shift, date);
+    const leave = (await this.db.execute({ sql: `${APPROVED_LEAVE_SQL} AND employee_id = ?1 AND start_date <= ?2 AND end_date >= ?2`, args: [employeeId, date] })).rows;
+    const shaped = leaveShapedOccurrence(type, occ, leaveCover(leave.map(slotOf), date), String(r.profile_timezone));
     const anchor = String(type === "CLOCK_IN_REMINDER" ? row.shift_start_at : row.shift_end_at);
-    if (!occ.workday || reminderPlan(type, occ).anchorAt !== anchor) return { skip: "SHIFT_CHANGED" };
+    const moved = shaped && reminderPlan(type, shaped).anchorAt;
+    if (!occ.workday || (anchor !== reminderPlan(type, occ).anchorAt && anchor !== moved)) return { skip: "SHIFT_CHANGED" };
+    // Queued at the plain shift time before half-day/short leave moved it: the moved reminder replaces this one.
+    if (moved && anchor !== moved) return { skip: "ON_LEAVE" };
     if (r.user_status !== "ACTIVE" || r.employment_status !== "ACTIVE") return { skip: "EMPLOYEE_INACTIVE" };
     const rawEmail = String(r.email);
     const email = emailSchema.safeParse(rawEmail);
     if (!email.success || /[\s,;<>]/.test(rawEmail)) return { skip: "INVALID_EMAIL" };
     if (Number(r.holiday)) return { skip: "HOLIDAY" };
-    // ponytail: partial-day leave does not suppress reminders; add portion-aware windows if the owner asks.
-    if (Number(r.on_leave)) return { skip: "ON_LEAVE" };
+    if (!shaped) return { skip: "ON_LEAVE" }; // full-day leave (or both halves)
 
     // Attendance, with the existing attribution rule: a session belongs to the occurrence its clock-in falls in.
     const sessions = (
@@ -254,7 +304,7 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
     if (type === "CLOCK_IN_REMINDER") {
       // Not occurrence attribution here: a short overtime session after yesterday's end attributes to today's
       // occurrence. Only an open session, or a clock-in from 2 h before the start on, means "already clocked in".
-      const from = iso(Date.parse(String(row.shift_start_at)) - CLOCK_IN_EARLY_MS);
+      const from = iso(Date.parse(String(row.shift_start_at)) - CLOCK_IN_EARLY_MS); // the leave-moved start, if any
       if (open || sessions.some((s) => String(s.clock_in_at) >= from)) return { skip: "ALREADY_CLOCKED_IN" };
     } else {
       const openMine = mine.find((s) => s.status === "OPEN");
@@ -276,8 +326,9 @@ export class ShiftRemindersService implements OnModuleInit, OnModuleDestroy {
         employeeName: String(r.full_name),
         occurrenceDate: date,
         // The current shift, not the queued copy: only the anchor must match, the other end may have changed.
-        shiftStartAt: occ.startAt,
-        shiftEndAt: occ.endAt,
+        // A leave-moved start (clock-in reminder) or end (clock-out reminder) is what the email shows.
+        shiftStartAt: shaped.startAt,
+        shiftEndAt: shaped.endAt,
         timezone: shift.timezone,
         autoClockOutAt: autoAt,
         dashboardUrl: this.config.get("DASHBOARD_URL", { infer: true }),

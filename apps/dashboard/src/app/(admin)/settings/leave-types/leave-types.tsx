@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { DEFAULT_LEAVE_TYPE_ID, leaveTypeSchema, type LeaveType } from "@workfolio/shared";
+import { can, DEFAULT_LEAVE_TYPE_ID, leaveTypeSchema, type LeaveType } from "@workfolio/shared";
+import { useAuth } from "@/components/auth-provider";
 import { Button, DataTable, ErrorState, SkeletonRows, StatusBadge, SuccessNotice } from "@/components/kit";
 import { Card, Field, inputClass, Notice } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 
-type Draft = { name: string; paid: boolean; days: string; hours: string };
-const EMPTY: Draft = { name: "", paid: true, days: "", hours: "" };
-const toDraft = (t: LeaveType): Draft => ({ name: t.name, paid: t.paid, days: t.yearlyAllowanceDays?.toString() ?? "", hours: t.shortHoursPerMonth?.toString() ?? "" });
+type Draft = { name: string; paid: boolean; days: string; hours: string; monthly: boolean };
+const EMPTY: Draft = { name: "", paid: true, days: "", hours: "", monthly: true };
+const toDraft = (t: LeaveType): Draft => ({ name: t.name, paid: t.paid, days: t.yearlyAllowanceDays?.toString() ?? "", hours: t.shortHoursPerMonth?.toString() ?? "", monthly: t.monthlyEntitlement });
 /** Blank = no limit. */
-const toBody = (d: Draft) => ({ name: d.name, paid: d.paid, yearlyAllowanceDays: d.days.trim() === "" ? null : Number(d.days), shortHoursPerMonth: d.hours.trim() === "" ? null : Number(d.hours) });
+const toBody = (d: Draft) => ({ name: d.name, paid: d.paid, yearlyAllowanceDays: d.days.trim() === "" ? null : Number(d.days), shortHoursPerMonth: d.hours.trim() === "" ? null : Number(d.hours), monthlyEntitlement: d.monthly });
 const limit = (v: number | null, unit: string) => (v === null ? "No limit" : `${v} ${unit}`);
 
 /** Admin: leave types (W36) with a yearly allowance and an optional monthly short-leave quota (W35). */
@@ -46,13 +47,14 @@ export function LeaveTypes() {
       {error && <ErrorState message={error} onRetry={load} />}
       {!types && !error && <SkeletonRows label="leave types" />}
       {types && (
-        <DataTable label="Leave types" head={["Name", "Paid", "Yearly allowance", "Short leave per month", "Status", "Actions"]}>
+        <DataTable label="Leave types" head={["Name", "Paid", "Yearly allowance", "Short leave per month", "Monthly entitlement", "Status", "Actions"]}>
           {types.map((t) => (
             <tr key={t.id}>
               <td className="font-medium">{t.name}{t.id === DEFAULT_LEAVE_TYPE_ID && <span className="block text-xs text-muted">Default (requests that name no type)</span>}</td>
               <td>{t.paid ? "Paid" : "Unpaid"}</td>
               <td className="tabular-nums">{limit(t.yearlyAllowanceDays, "days")}</td>
               <td className="tabular-nums">{limit(t.shortHoursPerMonth, "hours")}</td>
+              <td>{t.monthlyEntitlement ? "Uses it" : "No"}</td>
               <td><StatusBadge tone={t.active ? "success" : "neutral"}>{t.active ? "Active" : "Inactive"}</StatusBadge></td>
               <td className="flex gap-2">
                 <Button variant="secondary" className="px-3 py-1" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}>Edit</Button>
@@ -78,12 +80,15 @@ export function LeaveTypes() {
 
 function TypeForm({ type, onSaved, onCancel }: { type: LeaveType | null; onSaved: (t: LeaveType) => void; onCancel?: () => void }) {
   const [d, setD] = useState<Draft>(type ? toDraft(type) : EMPTY);
+  const { auth } = useAuth();
+  // The API refuses this change for anyone else (H1); the toggle only mirrors that.
+  const canAdminister = auth.status === "authenticated" && can(auth.me.user, "leave:administer");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const parsed = leaveTypeSchema.safeParse(toBody(d));
+    const parsed = leaveTypeSchema.safeParse(toBody(d)); // an unchanged monthlyEntitlement is not a change (H1)
     if (!parsed.success) return setError(`${parsed.error.issues[0]?.path.join(".") || "Form"}: ${parsed.error.issues[0]?.message ?? "check the values"}`);
     setBusy(true);
     setError(null);
@@ -115,6 +120,16 @@ function TypeForm({ type, onSaved, onCancel }: { type: LeaveType | null; onSaved
           <input type="number" min={0} max={744} step={0.5} value={d.hours} onChange={(e) => setD({ ...d, hours: e.target.value })} className={inputClass} />
         </Field>
       </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" checked={d.monthly} disabled={!canAdminister} onChange={(e) => setD({ ...d, monthly: e.target.checked })} className="mt-1" aria-describedby="monthly-entitlement-hint" />
+        <span>
+          Draws on the monthly entitlement
+          <span id="monthly-entitlement-hint" className="block text-xs text-muted">
+            When the monthly policy (Leave → Policy) is on, this type uses the monthly days and short leaves instead of the yearly allowance and hours quota.
+            {!canAdminister && " Only a Super Admin can change this, because a type outside the entitlement is not limited by the monthly policy."}
+          </span>
+        </span>
+      </label>
       {error && <Notice tone="error">{error}</Notice>}
       <div className="flex gap-2">
         <Button type="submit" pending={busy} pendingLabel="Saving…">{type ? "Save changes" : "Add leave type"}</Button>

@@ -288,7 +288,7 @@ describe("shift, leave and calendar changes", () => {
     assert.equal(mails(e, from).length, 0);
   });
 
-  test("9. approved full-day leave -> ON_LEAVE; holiday -> HOLIDAY; non-working day -> nothing queued; partial leave still reminded", async () => {
+  test("9. approved full-day leave -> ON_LEAVE; holiday -> HOLIDAY; non-working day -> nothing queued; second-half leave still reminded to clock in", async () => {
     const d = nextDay();
     const leave = await employee();
     const half = await employee();
@@ -298,7 +298,7 @@ describe("shift, leave and calendar changes", () => {
     const from = mock.outbox.length;
     await engine.tick(at(`${d}T08:50:00.000Z`));
     assert.deepEqual(await brief(leave), ["CLOCK_IN_REMINDER:SKIPPED:ON_LEAVE"]);
-    assert.deepEqual(await brief(half), ["CLOCK_IN_REMINDER:SENT:-"], "partial-day leave does not suppress (documented ponytail)");
+    assert.deepEqual(await brief(half), ["CLOCK_IN_REMINDER:SENT:-"], "second-half leave keeps the clock-in reminder (it moves the clock-out reminder to mid-shift)");
     assert.deepEqual(await rows(off), [], "non-working day: nothing queued");
     assert.equal(mails(leave, from).length, 0);
 

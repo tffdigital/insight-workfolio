@@ -388,8 +388,8 @@
           <section class="card" aria-labelledby="leave-heading">
             <h2 id="leave-heading">Request leave</h2>
             <p class="muted">
-              An administrator approves or rejects every request. This records your request and the decision only: it does not
-              show leave balances or types, and it does not change your attendance records.
+              An administrator (or your team head) approves or rejects every request. This records your request and the decision;
+              it does not change your attendance records.
             </p>
             <form id="leave-form" class="stack" novalidate>
               <p id="leave-error" class="error" role="alert" hidden></p>
@@ -407,16 +407,22 @@
                 <label data-leave="range">To <input type="date" name="endDate" /></label>
               </div>
               <div class="row wrap" data-leave="times">
-                <label>Start time <input type="time" name="startTime" /></label>
-                <label>End time <input type="time" name="endTime" /></label>
+                <label>Start time <input type="time" name="startTime" aria-describedby="leave-short-hint" /></label>
+                <label>End time <input type="time" name="endTime" aria-describedby="leave-short-hint" /></label>
+                <p id="leave-short-hint" class="hint">A short leave lasts at most 2 hours.</p>
               </div>
               <label>Reason (optional)
                 <textarea name="reason" rows="2" maxlength="500" aria-describedby="leave-reason-hint"></textarea>
               </label>
-              <p id="leave-reason-hint" class="hint">Administrators can read it. Please do not include medical or other sensitive details.</p>
+              <p id="leave-reason-hint" class="hint">Your team head and administrators can read it. Please do not include medical or other sensitive details.</p>
               <p id="leave-tz" class="hint"></p>
               <button type="submit" id="leave-submit">Send for approval</button>
             </form>
+          </section>
+          <section id="leave-entitlement" class="card" aria-labelledby="leave-entitlement-heading" hidden>
+            <h2 id="leave-entitlement-heading">This month's leave (<span id="leave-entitlement-month"></span>)</h2>
+            <ul id="leave-entitlement-list" class="list"></ul>
+            <p id="leave-entitlement-rule" class="hint"></p>
           </section>
           <section class="card" aria-labelledby="leave-requests-heading">
             <h2 id="leave-requests-heading">My leave requests</h2>

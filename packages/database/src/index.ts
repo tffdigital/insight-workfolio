@@ -60,7 +60,7 @@ export function isUniqueViolation(err: unknown, column?: string): boolean {
   return unique && (!column || (e?.message ?? "").includes(column));
 }
 
-const GUARDS = ["attendance_overlap", "attendance_immutable", "break_overlap", "break_open", "append_only", "already_reviewed", "activity_overlap", "activity_too_long", "screenshot_immutable", "screenshot_transition", "website_overlap", "unknown_notice"] as const;
+const GUARDS = ["attendance_overlap", "attendance_immutable", "break_overlap", "break_open", "append_only", "already_reviewed", "activity_overlap", "activity_too_long", "screenshot_immutable", "screenshot_transition", "website_overlap", "unknown_notice", "short_leave_too_long", "leave_not_revocable"] as const;
 export type GuardViolation = (typeof GUARDS)[number];
 
 /** Name of the schema trigger guard (migrations 0002–0007) that rejected a write, if any. */

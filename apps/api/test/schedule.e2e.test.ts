@@ -159,7 +159,8 @@ test("present, late, absent, on leave, not scheduled, time zone boundary, and wh
   assert.deepEqual([row(late).status, row(late).lateMinutes, row(late).firstClockInAt], ["LATE", 20, "2026-03-02T04:20:00.000Z"]);
   assert.deepEqual([row(absent).status, row(absent).firstClockInAt, row(absent).scheduled], ["ABSENT", null, true]);
   assert.deepEqual([row(onLeave).status, row(onLeave).leave!.portion], ["ON_LEAVE", "FULL_DAY"]);
-  assert.deepEqual([row(halfDay).status, row(halfDay).leave!.portion, row(halfDay).firstClockInAt], ["ON_LEAVE", "FIRST_HALF", "2026-03-02T08:00:00.000Z"]);
+  // H-3 (was ON_LEAVE): first-half leave moves the due time to mid-day (09:30 + 4 h = 13:30 IST = 08:00Z, + grace).
+  assert.deepEqual([row(halfDay).status, row(halfDay).leave!.portion, row(halfDay).firstClockInAt, row(halfDay).dueAt, (row(halfDay) as { leaveKind?: string }).leaveKind], ["PRESENT", "FIRST_HALF", "2026-03-02T08:00:00.000Z", "2026-03-02T08:10:00.000Z", "FIRST_HALF"]);
   assert.equal(row(pending).status, "ABSENT", "only approved leave counts");
   assert.deepEqual([row(utc).status, row(utc).firstClockInLocal], ["PRESENT", "2026-03-02T09:35"]);
   assert.deepEqual([row(kolkataNight).status, row(kolkataNight).firstClockInLocal], ["PRESENT", "2026-03-02T01:30"]);
@@ -167,7 +168,7 @@ test("present, late, absent, on leave, not scheduled, time zone boundary, and wh
   for (const p of [terminated, disabled, newcomer]) assert.equal(statusOf(d.items, p), undefined, "not listed");
   assert.equal(d.total, d.items.length);
   assert.equal(Object.values(d.summary).reduce((a, b) => a + b, 0), d.total, "summary covers everyone");
-  assert.ok(d.summary.ABSENT >= 3 && d.summary.LATE === 1 && d.summary.ON_LEAVE === 2);
+  assert.ok(d.summary.ABSENT >= 3 && d.summary.LATE === 1 && d.summary.ON_LEAVE === 1, JSON.stringify(d.summary));
 
   // Sunday 1 March: not a workday (the night clock-ins fall on it in UTC only).
   const sunday = await daily("2026-03-01");

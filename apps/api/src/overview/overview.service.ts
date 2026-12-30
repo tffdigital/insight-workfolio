@@ -196,7 +196,7 @@ export class OverviewService {
   private async upcomingLeaves(date: string, scope: { sql: string; args: string[] }): Promise<OverviewResponse["upcomingLeaves"]> {
     const { rows } = await this.db.execute({
       sql: `SELECT r.id, r.employee_id, p.full_name, p.employee_code, p.timezone, r.start_date, r.end_date, r.portion, t.name AS type_name
-            FROM leave_requests r JOIN employee_profiles p ON p.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id
+            FROM leave_ledger r JOIN employee_profiles p ON p.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id
             WHERE r.status = 'APPROVED' AND r.start_date <= ? AND r.end_date >= ?${scope.sql}
             ORDER BY r.start_date, p.full_name COLLATE NOCASE, r.id LIMIT 50`,
       args: [addDays(date, UPCOMING_LEAVE_DAYS), date, ...scope.args],

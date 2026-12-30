@@ -161,7 +161,7 @@ try {
   await waitFor(listLoaded, "empty list");
   check("desktop: empty state", (await $text("#leave-status")) === "No leave requests yet." && (await items()).length === 0);
   check("desktop: Leave tab selected and labelled (role=tab, aria-selected)", await js(`document.querySelector('#tab-btn-leave').getAttribute('aria-selected') === 'true' && !document.querySelector('#tab-leave').hidden`));
-  check("desktop: time zone and sensitive-details hint shown", (await $text("#leave-tz")).includes(TZ) && /do not include medical/.test(await $text("#leave-reason-hint")));
+  check("desktop: time zone and sensitive-details hint shown", (await $text("#leave-tz")).includes(TZ) && /team head and administrators can read it.*do not include medical/.test(await $text("#leave-reason-hint")));
   check("desktop: no leave types, balances or payroll fields in the form", await js(`[...document.querySelector('#leave-form').elements].every((e) => ['portion','startDate','endDate','startTime','endTime','reason',''].includes(e.name))`));
 
   await fill({ portion: "SHORT" });
@@ -175,12 +175,12 @@ try {
   check("desktop: short leave with the end before the start refused", /after the start time/.test(badShort.error ?? ""), badShort.error);
 
   const r1 = await submit({ portion: "FULL_DAY", startDate: addDays(d, 1), endDate: addDays(d, 3), reason: "Family wedding, \"Zoë\" 日本" });
-  check("desktop: full-day request sent, success message", /^Sent: .*full days\. An administrator will approve or reject it/.test(r1.ok ?? ""), r1.ok ?? r1.error);
+  check("desktop: full-day request sent, success message", /^Sent: .*full days\. It will be approved or rejected/.test(r1.ok ?? ""), r1.ok ?? r1.error);
   check("desktop: form reset after sending", (await js(`document.querySelector('#leave-form').startDate.value`)) === "");
   const r2 = await submit({ portion: "SHORT", startDate: addDays(d, 5), startTime: "14:00", endTime: "15:30" });
   const r3 = await submit({ portion: "SECOND_HALF", startDate: addDays(d, 6) });
   const list1 = await items();
-  check("desktop: short and half-day requests sent; list shows all three as pending, Unicode reason intact", !!r2.ok && !!r3.ok && list1.length === 3 && list1.every((t) => t.includes("pending")) && list1.some((t) => t.includes("14:00–15:30")) && list1.some((t) => t.includes("second half")) && list1.some((t) => t.includes("“Family wedding, \"Zoë\" 日本”")), JSON.stringify(list1));
+  check("desktop: short and half-day requests sent; list shows all three as pending, Unicode reason intact", !!r2.ok && !!r3.ok && list1.length === 3 && list1.every((t) => t.includes("Pending")) && list1.some((t) => t.includes("14:00–15:30")) && list1.some((t) => t.includes("second half")) && list1.some((t) => t.includes("“Family wedding, \"Zoë\" 日本”")), JSON.stringify(list1));
   const clash = await submit({ portion: "FIRST_HALF", startDate: addDays(d, 2) });
   check("desktop: overlapping request refused by the server, message shown", /overlaps your pending request/.test(clash.error ?? "") && (await items()).length === 3, clash.error);
   check("desktop: only the employee's own requests (not Ben's)", !(await items()).some((t) => t.includes("Ben private reason")) && (await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ?", [ana.id])) === 3);
@@ -190,7 +190,7 @@ try {
   const confirmText = await js(`${cancelBtn}.textContent`);
   const stillPending = await count("SELECT count(*) n FROM leave_requests WHERE employee_id = ? AND status = 'CANCELLED'", [ana.id]);
   await js(`${cancelBtn}.click()`);
-  await waitFor(`[...document.querySelectorAll('#leave-list > li')].some((li) => li.innerText.includes('14:00–15:30') && li.innerText.includes('cancelled'))`, "cancelled");
+  await waitFor(`[...document.querySelectorAll('#leave-list > li')].some((li) => li.innerText.includes('14:00–15:30') && /Cancelled by you/.test(li.innerText))`, "cancelled");
   check("desktop: cancel asks once more (no blocking dialog), then cancels", confirmText === "Yes, cancel this request" && stillPending === 0 && (await items()).some((t) => t.includes("14:00–15:30") && /Cancelled by you/.test(t)));
   await shot("leave-desktop.png");
 
@@ -226,7 +226,7 @@ try {
   check("dashboard: empty Pending state", true);
   await filter("Approved");
   const approved = await js(`${card("Family wedding")}?.innerText ?? ''`);
-  check("dashboard: history shows who requested and who approved, with the note", /Requested .* by leave1@example\.com/.test(approved) && /Approved .* by admin@example\.com: Enjoy the wedding/.test(approved), approved.replace(/\s+/g, " ").slice(0, 200));
+  check("dashboard: history shows who requested and who approved, with the note", /Requested\s[\s\S]*? by leave1@example\.com/.test(approved) && /Decided\s[\s\S]*? by admin@example\.com: Enjoy the wedding/.test(approved), JSON.stringify(approved).slice(0, 600));
   await filter("Cancelled");
   check("dashboard: cancelled requests listed with who cancelled", (await js(`${card("14:00–15:30")}?.innerText ?? ''`)).includes("Cancelled"));
   await filter("All");
@@ -242,7 +242,7 @@ try {
   await openLeave();
   await waitFor(`${listLoaded} && document.querySelectorAll('#leave-list > li').length === 3`, "decisions");
   const decided = await items();
-  check("desktop: decision and note visible to the employee; no cancel on decided requests", decided.some((t) => t.includes("approved") && t.includes("Approved") && t.includes("Enjoy the wedding")) && (await js(`document.querySelectorAll('#leave-list button').length`)) === 0, JSON.stringify(decided));
+  check("desktop: decision and note visible to the employee; no cancel on decided requests", decided.some((t) => t.includes("Approved") && t.includes("Enjoy the wedding")) && (await js(`document.querySelectorAll('#leave-list button').length`)) === 0, JSON.stringify(decided));
 
   // Offline: the request is not sent and the employee is told why.
   await network({ offline: true });

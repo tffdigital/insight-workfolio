@@ -1,6 +1,7 @@
 import { Controller, Get, Query } from "@nestjs/common";
 import { auditQuerySchema, type AuditQuery } from "@workfolio/shared";
-import { RequirePermission } from "../auth/auth.guard.js";
+import { CurrentUser, RequirePermission } from "../auth/auth.guard.js";
+import type { AuthContext } from "../auth/auth.service.js";
 import { ZodPipe } from "../common/zod.pipe.js";
 import { AuditService } from "./audit.service.js";
 
@@ -10,7 +11,7 @@ export class AuditController {
 
   @Get()
   @RequirePermission("audit:read")
-  list(@Query(new ZodPipe(auditQuerySchema)) q: AuditQuery) {
-    return this.audit.list(q);
+  list(@Query(new ZodPipe(auditQuerySchema)) q: AuditQuery, @CurrentUser() user: AuthContext) {
+    return this.audit.list(q, user);
   }
 }

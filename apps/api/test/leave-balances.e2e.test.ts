@@ -90,7 +90,7 @@ test("admins manage types (validated, unique names, deactivate not delete); empl
   assert.equal((await api(`/leave/types/${t.id}`, { method: "PATCH", bearer: e.bearer, body: { yearlyAllowanceDays: 99 } })).status, 403);
   const changed = await api(`/leave/types/${t.id}`, { method: "PATCH", cookie: admin, body: { yearlyAllowanceDays: 12, active: false } });
   assert.equal(changed.status, 200, changed.text);
-  assert.deepEqual({ ...changed.body, id: undefined }, { id: undefined, name: "Sick", paid: true, yearlyAllowanceDays: 12, shortHoursPerMonth: null, active: false });
+  assert.deepEqual({ ...changed.body, id: undefined }, { id: undefined, name: "Sick", paid: true, yearlyAllowanceDays: 12, shortHoursPerMonth: null, monthlyEntitlement: true, active: false }, "omitted on create = bound by the monthly entitlement");
   assert.equal((await api(`/leave/types/${DEFAULT_LEAVE_TYPE_ID}`, { method: "PATCH", cookie: admin, body: { active: false } })).status, 400, "the default type stays active");
   assert.equal((await api(`/leave/types/${randomUUID()}`, { method: "PATCH", cookie: admin, body: { paid: false } })).status, 404);
 

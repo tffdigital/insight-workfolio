@@ -8,8 +8,15 @@ import type { EmployeeRef, Paginated, UserRef } from "./api.js";
  */
 export const LEAVE_PORTIONS = ["FULL_DAY", "FIRST_HALF", "SECOND_HALF", "SHORT"] as const;
 export type LeavePortion = (typeof LEAVE_PORTIONS)[number];
-export const LEAVE_STATUSES = ["PENDING", "APPROVED", "REJECTED", "CANCELLED"] as const;
+/**
+ * Effective status (the leave_ledger view). PENDING/APPROVED/REJECTED/CANCELLED come from the request row;
+ * REVOKED (approved leave withdrawn by a Super Admin), SUPERSEDED (replaced by a correction) and a Super Admin's
+ * CANCELLED come from its append-only closing row. Only APPROVED leave counts anywhere.
+ */
+export const LEAVE_STATUSES = ["PENDING", "APPROVED", "REJECTED", "CANCELLED", "REVOKED", "SUPERSEDED"] as const;
 export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
+/** A short leave lasts at most this long (also a database trigger on new requests). */
+export const SHORT_LEAVE_MAX_MINUTES = 120;
 
 /** Input sanity limits, not policy: a request spans at most this many calendar dates... */
 export const MAX_LEAVE_DAYS = 366;
@@ -17,39 +24,52 @@ export const MAX_LEAVE_DAYS = 366;
 export const LEAVE_WINDOW_DAYS = 366;
 
 const DAY_MS = 86_400_000;
+/** "14:30" → 870. */
+export const minutesOf = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a 24-hour time such as 14:30");
 
-export const createLeaveSchema = z
-  .strictObject({
-    startDate: z.iso.date(),
-    endDate: z.iso.date(),
-    portion: z.enum(LEAVE_PORTIONS),
-    /** Omitted: the default "General" type (older clients such as the desktop app send none). */
-    leaveTypeId: z.uuid().optional(),
-    startTime: time.optional(),
-    endTime: time.optional(),
-    // Optional on purpose: no reason is required, and none should be medical detail.
-    reason: z.string().trim().max(500).optional().transform((v) => v || undefined),
-  })
-  .superRefine((v, ctx) => {
-    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
-    if (v.endDate < v.startDate) issue("The end date must not be before the start date");
-    else if (Date.parse(v.endDate) - Date.parse(v.startDate) > (MAX_LEAVE_DAYS - 1) * DAY_MS) issue(`A request can cover at most ${MAX_LEAVE_DAYS} days`);
-    if (v.portion !== "FULL_DAY" && v.endDate !== v.startDate) issue("A half day or short leave is on a single date");
-    if (v.portion === "SHORT") {
-      if (!v.startTime || !v.endTime) issue("Give a start and an end time");
-      else if (v.endTime <= v.startTime) issue("The end time must be after the start time");
-    } else if (v.startTime || v.endTime) issue("Times are only for a short leave");
-  });
+/** The when-and-what of a request, shared by every create/correct schema. */
+export const leaveSlotFields = {
+  startDate: z.iso.date(),
+  endDate: z.iso.date(),
+  portion: z.enum(LEAVE_PORTIONS),
+  /** Omitted: the default "General" type (older clients such as the desktop app send none). */
+  leaveTypeId: z.uuid().optional(),
+  startTime: time.optional(),
+  endTime: time.optional(),
+  // Optional on purpose: no reason is required, and none should be medical detail.
+  reason: z.string().trim().max(500).optional().transform((v) => v || undefined),
+};
+type SlotInput = { startDate: string; endDate: string; portion: LeavePortion; startTime?: string; endTime?: string };
+/** Date order, single-date halves/short leave, explicit short-leave times of at most SHORT_LEAVE_MAX_MINUTES. */
+export function refineLeaveSlot(v: SlotInput, ctx: z.RefinementCtx) {
+  const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+  if (v.endDate < v.startDate) issue("The end date must not be before the start date");
+  else if (Date.parse(v.endDate) - Date.parse(v.startDate) > (MAX_LEAVE_DAYS - 1) * DAY_MS) issue(`A request can cover at most ${MAX_LEAVE_DAYS} days`);
+  if (v.portion !== "FULL_DAY" && v.endDate !== v.startDate) issue("A half day or short leave is on a single date");
+  if (v.portion === "SHORT") {
+    if (!v.startTime || !v.endTime) issue("Give a start and an end time");
+    else if (v.endTime <= v.startTime) issue("The end time must be after the start time");
+    else if (minutesOf(v.endTime) - minutesOf(v.startTime) > SHORT_LEAVE_MAX_MINUTES) issue(`A short leave is at most ${SHORT_LEAVE_MAX_MINUTES / 60} hours`);
+  } else if (v.startTime || v.endTime) issue("Times are only for a short leave");
+}
+export const createLeaveSchema = z.strictObject(leaveSlotFields).superRefine(refineLeaveSlot);
 export type CreateLeaveInput = z.input<typeof createLeaveSchema>;
 export type CreateLeave = z.infer<typeof createLeaveSchema>;
 
 /** Approve and reject: the note is optional (kept with the decision). */
 export const decideLeaveSchema = z.strictObject({ note: z.string().trim().max(1000).optional().transform((v) => v || undefined) });
 
+const monthQ = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM");
 export const listLeaveQuerySchema = z.object({
   status: z.enum(LEAVE_STATUSES).optional(),
   employeeId: z.uuid().optional(),
+  /** Admin filters (team heads: only teams they head). Requests overlapping the month / year. */
+  teamId: z.uuid().optional(),
+  month: monthQ.optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+  leaveTypeId: z.uuid().optional(),
+  portion: z.enum(LEAVE_PORTIONS).optional(),
   /** "true": only the caller's own profile (from the session), even for administrators. */
   mine: z.enum(["true", "false"]).optional().transform((v) => v === "true"),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
@@ -73,11 +93,23 @@ export interface LeaveRequest {
   decidedBy: UserRef | null;
   decidedAt: string | null;
   decisionNote: string | null;
-  /** Every recorded step, oldest first (derived from the immutable request row). */
+  /** Who typed it in when not the requester (a Super Admin entering leave for the employee, or a correction). */
+  enteredBy: UserRef | null;
+  /** The Super Admin's closing row (REVOKED / CANCELLED / SUPERSEDED), if any. */
+  closure: LeaveClosure | null;
+  /** Every recorded step, oldest first (request row, closing row). */
   history: { action: "SUBMITTED" | Exclude<LeaveStatus, "PENDING">; at: string; by: UserRef; note: string | null }[];
 }
+export interface LeaveClosure {
+  kind: "REVOKED" | "CANCELLED" | "SUPERSEDED";
+  reason: string;
+  by: UserRef;
+  at: string;
+  /** SUPERSEDED: the correcting request. */
+  replacedBy: string | null;
+}
 
-type Slot = Pick<LeaveRequest, "startDate" | "endDate" | "portion"> & { startTime?: string | null; endTime?: string | null };
+export type Slot = Pick<LeaveRequest, "startDate" | "endDate" | "portion"> & { startTime?: string | null; endTime?: string | null };
 
 /**
  * Whether two requests claim the same time. Two halves of one day, or short leaves at different
@@ -101,14 +133,15 @@ export function leaveWhen(r: Slot): string {
 }
 
 // ---- Leave summary (W37) ---------------------------------------------------------------------
-// Counts of recorded requests per status for a date range. Not balances or entitlements (none are
-// configured). Full days count every calendar date inside the range, weekends included: there is no
-// workweek or holiday calendar for leave. Half days count 0.5. Short leave is counted in minutes only.
+// Counts of recorded requests per (effective) status for a date range. Not balances or entitlements
+// (M-6: deliberately a different day rule, labelled in LEAVE_SUMMARY_DAY_RULE). Full days count every
+// calendar date inside the range, weekends and holidays included. Half days count 0.5. Short leave is
+// counted in minutes only.
 
 /** A summary range spans at most this many calendar dates. */
 export const LEAVE_SUMMARY_MAX_DAYS = 366;
 export const LEAVE_SUMMARY_DAY_RULE =
-  "Full days count every calendar date inside the range, weekends included (no workweek or holiday calendar is configured). A half day counts 0.5. Short leave is counted in minutes, not days. These are recorded requests, not balances or entitlements.";
+  "Full days count every calendar date inside the range, weekends included (the summary does not use the holiday calendar or workdays). A half day counts 0.5. Short leave is counted in minutes, not days. These are recorded requests by status, not balances: balances and the monthly entitlement skip holidays and non-workdays, so their day counts can be lower.";
 
 const summaryRange = {
   from: z.iso.date(),
@@ -149,7 +182,6 @@ export interface LeaveSummaryRow {
 }
 export interface LeaveSummaryMeta {
   dayRule: string;
-  balancesConfigured: false;
 }
 export interface LeaveSummaryResponse extends Paginated<LeaveSummaryRow> {
   from: string;
@@ -164,7 +196,6 @@ export interface LeaveSummaryMeResponse {
 }
 
 const emptyTally = (): LeaveTally => ({ requests: 0, fullDays: 0, halfDays: 0, shortRequests: 0, shortMinutes: 0, days: 0 });
-const minutesOf = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 
 /** Per-status totals of the requests overlapping [from, to] (local dates; requests outside are ignored). */
 export function tallyLeave(requests: readonly (Slot & { status: LeaveStatus })[], from: string, to: string): Record<LeaveStatus, LeaveTally> {
@@ -211,6 +242,11 @@ export const leaveTypeSchema = z.strictObject({
   yearlyAllowanceDays: hours(366).nullable(),
   /** null = no monthly short-leave limit. */
   shortHoursPerMonth: hours(744).nullable(),
+  /**
+   * Draws on the monthly entitlement (leave-management.ts). Omitted on create = true. Creating a type with
+   * false, or changing it on an existing type, is a Super Admin action (leave:administer).
+   */
+  monthlyEntitlement: z.boolean().optional(),
 });
 export type LeaveTypeInput = z.infer<typeof leaveTypeSchema>;
 export const updateLeaveTypeSchema = leaveTypeSchema.partial().extend({ active: z.boolean().optional() }).refine((v) => Object.keys(v).length > 0, "Nothing to change");
@@ -222,6 +258,7 @@ export interface LeaveType {
   paid: boolean;
   yearlyAllowanceDays: number | null;
   shortHoursPerMonth: number | null;
+  monthlyEntitlement: boolean;
   active: boolean;
 }
 

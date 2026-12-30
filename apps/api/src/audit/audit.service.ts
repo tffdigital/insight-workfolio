@@ -1,6 +1,6 @@
-import { BadRequestException, Inject, Injectable } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Inject, Injectable } from "@nestjs/common";
 import type { DatabaseClient } from "@workfolio/database";
-import { AUDIT_RANGE_MAX_DAYS, addDays, zonedToUtc, type AuditEvent, type AuditQuery, type AuditSource, type Paginated } from "@workfolio/shared";
+import { AUDIT_RANGE_MAX_DAYS, addDays, can, zonedToUtc, type AuditEvent, type AuditQuery, type AuditSource, type Paginated, type PlatformRole, type Role } from "@workfolio/shared";
 import { DATABASE } from "../database/database.module.js";
 
 const bool = (col: string) => `json(CASE WHEN ${col} = 1 THEN 'true' ELSE 'false' END)`;
@@ -81,6 +81,15 @@ const BRANCHES: Record<AuditSource, string[]> = {
     `SELECT 'SETTINGS', 'app-category:' || id, created_at, 'APP_CATEGORY_' || action, actor_id, NULL, 'APPLICATION_CATEGORY_RULE', rule_id, NULL, details
      FROM activity_category_audit WHERE created_at >= ? AND created_at < ?`,
   ],
+  // Leave management (migration 0038): requests, decisions, Super Admin closings, entitlements, imports,
+  // types and policy. The previous/next snapshots stay in GET /leave/audit; here only ids and the role.
+  // Super Admin only (leave:administer), like GET /leave/audit: the reasons are Super Admin notes.
+  LEAVE: [
+    `SELECT 'LEAVE', e.id, e.created_at, 'LEAVE_' || e.action, e.actor_id, p.user_id,
+       CASE WHEN e.leave_request_id IS NOT NULL THEN 'LEAVE_REQUEST' ELSE 'LEAVE' END, COALESCE(e.leave_request_id, e.related_id), e.reason,
+       json_object('actorRole', e.actor_role, 'employeeId', e.employee_id, 'relatedId', e.related_id)
+     FROM leave_audit_events e LEFT JOIN employee_profiles p ON p.id = e.employee_id WHERE e.created_at >= ? AND e.created_at < ?`,
+  ],
 };
 
 /** Keys that could carry a secret, a path or free text are dropped from stored JSON details. */
@@ -119,14 +128,17 @@ function validZone(tz: string) {
 export class AuditService {
   constructor(@Inject(DATABASE) private readonly db: DatabaseClient) {}
 
-  async list(q: AuditQuery): Promise<Paginated<AuditEvent>> {
+  /** `caller` decides the Super Admin-only sources: without leave:administer, LEAVE is left out (403 when asked for). */
+  async list(q: AuditQuery, caller: { role: Role; platformRole: PlatformRole }): Promise<Paginated<AuditEvent>> {
+    const leave = can(caller, "leave:administer");
+    if (q.source === "LEAVE" && !leave) throw new ForbiddenException("Only a Super Admin can read the leave audit");
     if (!validZone(q.timeZone)) throw new BadRequestException("Unknown time zone");
     const days = (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 + 1;
     if (days > AUDIT_RANGE_MAX_DAYS) throw new BadRequestException(`Range is limited to ${AUDIT_RANGE_MAX_DAYS} days`);
     const start = zonedToUtc(`${q.from}T00:00`, q.timeZone);
     const end = zonedToUtc(`${addDays(q.to, 1)}T00:00`, q.timeZone);
 
-    const branches = q.source ? BRANCHES[q.source] : Object.values(BRANCHES).flat();
+    const branches = q.source ? BRANCHES[q.source] : (Object.entries(BRANCHES) as [AuditSource, string[]][]).filter(([s]) => leave || s !== "LEAVE").flatMap(([, b]) => b);
     // Column names come from the CTE, so any subset of branches lines up.
     const cte = `WITH e(source, rid, at, action, actor_id, target_id, resource_type, resource_id, reason, details) AS (${branches.join("\nUNION ALL\n")})`;
     const unionArgs = branches.flatMap(() => [start, end]);

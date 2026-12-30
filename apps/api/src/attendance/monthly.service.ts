@@ -3,6 +3,7 @@ import type { DatabaseClient } from "@workfolio/database";
 import {
   addDays,
   attendanceRow,
+  leaveCover,
   localDate,
   monthlyExportHeader,
   monthlyExportRows,
@@ -24,7 +25,7 @@ import type { AuthContext } from "../auth/auth.service.js";
 import { POLICY } from "../common/policy.js";
 import { assertTeamReadable } from "../common/scope.js";
 import { DATABASE } from "../database/database.module.js";
-import { effectiveAt } from "../schedule/schedule.service.js";
+import { APPROVED_LEAVE_SQL, effectiveAt, SHIFTS_SQL, shiftWindow, slotOf } from "../schedule/schedule.service.js";
 import { scopedEmployees, str } from "./sessions.js";
 import { monthlyAttendanceXlsx } from "./timesheet-xlsx.js";
 
@@ -77,7 +78,7 @@ export class MonthlyService {
     // A day of slack on each side covers every UTC offset; attendanceRow keeps each employee's local dates.
     const window = [`${addDays(from, -1)}T00:00:00.000Z`, `${addDays(to, 2)}T00:00:00.000Z`];
     const inWindow = `employee_id IN (${marks}) AND clock_in_at >= ? AND clock_in_at < ?`;
-    const [sessions, breaks, leave, holidays, policies, overrides] = await this.db.batch(
+    const [sessions, breaks, leave, holidays, policies, overrides, shifts] = await this.db.batch(
       [
         { sql: `SELECT id, employee_id, clock_in_at, clock_out_at FROM attendance_sessions WHERE ${inWindow}`, args: [...ids, ...window] },
         {
@@ -85,14 +86,11 @@ export class MonthlyService {
                 WHERE attendance_session_id IN (SELECT id FROM attendance_sessions WHERE ${inWindow})`,
           args: [...ids, ...window],
         },
-        {
-          sql: `SELECT employee_id, start_date, end_date FROM leave_requests
-                WHERE status = 'APPROVED' AND start_date <= ? AND end_date >= ? AND employee_id IN (${marks})`,
-          args: [to, from, ...ids],
-        },
+        { sql: `${APPROVED_LEAVE_SQL} AND start_date <= ? AND end_date >= ? AND employee_id IN (${marks})`, args: [to, from, ...ids] },
         { sql: "SELECT date FROM holidays WHERE date >= ? AND date <= ?", args: [from, to] },
         "SELECT enabled, expected_start, grace_minutes, workdays, effective_at FROM work_schedule_policies ORDER BY effective_at, seq",
         { sql: `SELECT employee_id, expected_start, workdays, effective_at FROM employee_tracking_overrides WHERE employee_id IN (${marks}) ORDER BY effective_at, rowid`, args: ids },
+        { sql: `${SHIFTS_SQL} WHERE employee_id IN (${marks})`, args: ids },
       ],
       "read",
     );
@@ -115,10 +113,11 @@ export class MonthlyService {
       (x) => x.employeeId,
     );
     const leaveOf = group(leave!.rows, (r) => String(r.employee_id));
+    const shiftOf = new Map(shifts!.rows.map((r) => [String(r.employee_id), r]));
     const overridesOf = group(overrides!.rows, (r) => String(r.employee_id));
     const holiday = new Set(holidays!.rows.map((r) => String(r.date)));
     return employees.map((e) => {
-      const mine = leaveOf.get(e.id) ?? [];
+      const mine = (leaveOf.get(e.id) ?? []).map(slotOf);
       const own = overridesOf.get(e.id) ?? [];
       return attendanceRow({
         employee: ref(e),
@@ -126,7 +125,8 @@ export class MonthlyService {
         to,
         sessions: (sessionsOf.get(e.id) ?? []).map((x) => x.s),
         scheduleFor: (date) => effectiveAt(policies!.rows, own, zonedToUtc(`${date}T00:00`, e.timezone)),
-        onLeave: (date) => mine.some((l) => String(l.start_date) <= date && String(l.end_date) >= date),
+        leave: (date) => leaveCover(mine, date),
+        shiftFor: (date) => shiftWindow(shiftOf.get(e.id), date),
         holiday: (date) => holiday.has(date),
         employedFrom: localDate(e.createdAt, e.timezone),
         policy: this.policy,

@@ -7,6 +7,7 @@ import {
   attendanceTotals,
   DAILY_ATTENDANCE_STATUSES,
   formatDuration,
+  LEAVE_KIND_LABEL,
   type AttendanceOverviewRow,
   type AttendanceSession,
   type DailyAttendanceResponse,
@@ -221,7 +222,7 @@ function Daily({ date, teamId }: { date: string; teamId: string | null }) {
                   <td><StatusBadge tone={DAILY[r.status].tone}>{DAILY[r.status].label}</StatusBadge></td>
                   <td className="tabular-nums">{r.firstClockInLocal ? r.firstClockInLocal.replace("T", " ") : "—"}</td>
                   <td className="tabular-nums">{r.lateMinutes !== null ? `${r.lateMinutes} min` : "—"}</td>
-                  <td>{r.holiday ? r.holiday.name : r.leave ? `Approved leave (${PORTION[r.leave.portion]}${r.leave.startTime ? ` ${r.leave.startTime}–${r.leave.endTime ?? ""}` : ""})` : "—"}</td>
+                  <td>{r.holiday ? r.holiday.name : r.leave ? `Approved leave (${PORTION[r.leave.portion]}${r.leave.startTime ? ` ${r.leave.startTime}–${r.leave.endTime ?? ""}` : ""})${r.leaveKind && r.leaveKind !== "FULL" ? ` · ${LEAVE_KIND_LABEL[r.leaveKind]}` : ""}` : "—"}</td>
                 </tr>
               ))}
             </DataTable>

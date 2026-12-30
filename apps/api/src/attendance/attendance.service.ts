@@ -310,7 +310,7 @@ export class AttendanceService {
         { sql: `SELECT p.id, p.timezone FROM employee_profiles p JOIN users u ON u.id = p.user_id WHERE ${ACTIVE_EMPLOYEE}${scope("p.id").sql}`, args: scope("p.id").args },
         "SELECT DISTINCT timezone FROM employee_profiles",
         {
-          sql: `SELECT (SELECT count(*) FROM leave_requests WHERE status = 'PENDING'${scope("employee_id").sql}) AS leave,
+          sql: `SELECT (SELECT count(*) FROM leave_ledger WHERE source = 'WORKFOLIO' AND status = 'PENDING'${scope("employee_id").sql}) AS leave,
                 (SELECT count(*) FROM correction_requests WHERE status = 'PENDING'${scope("employee_id").sql}) AS corrections,
                 (SELECT count(*) FROM projects WHERE status = 'ACTIVE') AS projects,
                 (SELECT count(*) FROM project_tasks t JOIN projects pr ON pr.id = t.project_id WHERE t.status = 'OPEN' AND pr.status = 'ACTIVE') AS tasks`,

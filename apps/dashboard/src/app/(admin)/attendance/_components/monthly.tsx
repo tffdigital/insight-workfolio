@@ -16,6 +16,7 @@ const TOTALS = [
   ["Late", "lateDays"],
   ["Absent", "absentDays"],
   ["Leave", "leaveDays"],
+  ["Short leave", "shortLeaveCount"],
   ["Holiday", "holidayDays"],
 ] as const;
 

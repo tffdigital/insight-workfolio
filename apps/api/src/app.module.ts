@@ -49,6 +49,12 @@ import { TeamsController } from "./teams/teams.controller.js";
 import { TeamsService } from "./teams/teams.service.js";
 import { LeaveController } from "./leave/leave.controller.js";
 import { LeaveService } from "./leave/leave.service.js";
+import { LeaveWriter } from "./leave/leave-audit.js";
+import { LeaveAllocationService } from "./leave/leave-allocation.service.js";
+import { LeaveEntitlementService } from "./leave/leave-entitlement.service.js";
+import { LeaveImportService } from "./leave/leave-import.service.js";
+import { LeaveManagementController } from "./leave/leave-management.controller.js";
+import { LeaveViewsService } from "./leave/leave-views.service.js";
 import { ProjectsController, TaskTimeController } from "./projects/projects.controller.js";
 import { ProjectsService } from "./projects/projects.service.js";
 import { invitationTransportProvider } from "./employees/invitations.js";
@@ -122,7 +128,7 @@ import { NotificationRulesService } from "./notifications/notification-rules.ser
     }),
     DatabaseModule,
   ],
-  controllers: [AlertsController, HealthController, AuthController, EmployeesController, DevicesController, AttendanceController, CorrectionsController, ActivityController, MonitoringSettingsController, ScreenshotsController, ScreenshotSettingsController, TimelapseController, LeaveController, HolidaysController, TeamsController, ProjectsController, TaskTimeController, ReportsController, WebsitesController, RolesController, AuditController, ScheduleSettingsController, DailyAttendanceController, EmployeeTrackingController, GoogleDriveOAuthController, OneDriveController, DesktopUpdatesController, NotificationsController, AnomaliesController, EmployeeAnalyticsController, SummaryReportController, OverviewController, TeamTimelineController, EmployeeShiftController, ShiftOverviewController, ShiftNotificationsController],
+  controllers: [AlertsController, HealthController, AuthController, EmployeesController, DevicesController, AttendanceController, CorrectionsController, ActivityController, MonitoringSettingsController, ScreenshotsController, ScreenshotSettingsController, TimelapseController, LeaveManagementController, LeaveController, HolidaysController, TeamsController, ProjectsController, TaskTimeController, ReportsController, WebsitesController, RolesController, AuditController, ScheduleSettingsController, DailyAttendanceController, EmployeeTrackingController, GoogleDriveOAuthController, OneDriveController, DesktopUpdatesController, NotificationsController, AnomaliesController, EmployeeAnalyticsController, SummaryReportController, OverviewController, TeamTimelineController, EmployeeShiftController, ShiftOverviewController, ShiftNotificationsController],
   providers: [
     AlertsService,
     ActivityAppsService,
@@ -156,6 +162,11 @@ import { NotificationRulesService } from "./notifications/notification-rules.ser
     timelapseEncoderProvider,
     TimelapseService,
     LeaveService,
+    LeaveWriter,
+    LeaveEntitlementService,
+    LeaveAllocationService,
+    LeaveViewsService,
+    LeaveImportService,
     HolidaysService,
     TeamsService,
     ProjectsService,

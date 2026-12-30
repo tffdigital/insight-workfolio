@@ -54,7 +54,7 @@ export type AccountAuditResource = (typeof ACCOUNT_AUDIT_RESOURCES)[number];
  * Where an event in the unified audit view comes from. Each source is an existing append-only table;
  * nothing is copied, so no historical event is invented.
  */
-export const AUDIT_SOURCES = ["ACCOUNT", "ROLE", "WEBSITE", "PROJECT", "SCREENSHOT_ACCESS", "SCREENSHOT_DELETION", "TIMELAPSE_ACCESS", "SETTINGS"] as const;
+export const AUDIT_SOURCES = ["ACCOUNT", "ROLE", "WEBSITE", "PROJECT", "SCREENSHOT_ACCESS", "SCREENSHOT_DELETION", "TIMELAPSE_ACCESS", "SETTINGS", "LEAVE"] as const;
 export type AuditSource = (typeof AUDIT_SOURCES)[number];
 
 export const AUDIT_RANGE_MAX_DAYS = 92;

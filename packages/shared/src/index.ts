@@ -9,6 +9,7 @@ export * from "./screenshots.js";
 export * from "./timelapse.js";
 export * from "./export.js";
 export * from "./leave.js";
+export * from "./leave-management.js";
 export * from "./holidays.js";
 export * from "./projects.js";
 export * from "./reports.js";

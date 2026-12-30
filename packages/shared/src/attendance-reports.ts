@@ -3,7 +3,8 @@
 import { z } from "zod";
 import type { EmployeeRef, Paginated } from "./api.js";
 import { EXPORT_FORMATS, type Cell } from "./export.js";
-import { dailyAttendanceStatus, type DailyAttendanceStatus, type WorkScheduleSettings } from "./schedule.js";
+import { leaveDayWeight, type LeaveCover } from "./leave-management.js";
+import { dailyAttendanceStatus, type DailyAttendanceStatus, type LeaveKind, type WorkScheduleSettings } from "./schedule.js";
 import { addDays, buildTimesheet, dateRangeSchema, localTime, type AttendancePolicy, type TimesheetSessionInput } from "./timesheet.js";
 
 // ---- Queries ----------------------------------------------------------------------
@@ -40,8 +41,10 @@ export interface MonthlyAttendanceDay {
   overtimeMinutes: number;
   /** Minutes after the expected start, only when the clock-in was late. */
   lateMinutes: number | null;
-  /** Local HH:MM after which a clock-in is late (expected start + grace); null when not scheduled. */
+  /** Local HH:MM after which a clock-in is late (expected start + grace, moved by half-day/short leave); null when not scheduled. */
   dueLocal: string | null;
+  /** How approved leave shaped the day (absent = no leave), as /attendance/daily. */
+  leaveKind?: LeaveKind;
 }
 
 export interface MonthlyAttendanceTotals {
@@ -51,7 +54,12 @@ export interface MonthlyAttendanceTotals {
   presentDays: number;
   lateDays: number;
   absentDays: number;
+  /** Leave days on scheduled (or unscheduled-policy) days: 1 per full day, 0.5 per half day, 0 for short leave. */
   leaveDays: number;
+  /** Half-day leaves (first or second half) on days that were not full leave. */
+  halfDayLeaveCount: number;
+  /** Approved short leaves (never a day). */
+  shortLeaveCount: number;
   holidayDays: number;
   /** Timesheet totals for the range, floored to the minute. */
   workedMinutes: number;
@@ -107,7 +115,10 @@ export function attendanceRow(input: {
   /** The employee's sessions; only those clocked in on a local date in the range count. */
   sessions: TimesheetSessionInput[];
   scheduleFor: (date: string) => WorkScheduleSettings | null;
-  onLeave: (date: string) => boolean;
+  /** leaveCover(approved leave_ledger rows, date). */
+  leave: (date: string) => LeaveCover[];
+  /** The employee's shift occurrence starting on that date (scheduled day length), when they have a shift. */
+  shiftFor?: (date: string) => { startAt: string; endAt: string } | null;
   holiday: (date: string) => boolean;
   employedFrom?: string;
   policy?: AttendancePolicy;
@@ -118,14 +129,27 @@ export function attendanceRow(input: {
   const byDate = new Map(sheet.days.map((d) => [d.date, d]));
   const count: Partial<Record<DailyAttendanceStatus, number>> = {};
   const days: MonthlyAttendanceDay[] = [];
+  let leaveDays = 0;
+  let halfDayLeaveCount = 0;
+  let shortLeaveCount = 0;
   for (let date = input.from; date <= input.to; date = addDays(date, 1)) {
     const t = byDate.get(date);
     const policy = input.employedFrom && date < input.employedFrom ? undefined : input.scheduleFor(date);
+    const cover = policy === undefined ? [] : input.leave(date);
     const s =
       policy === undefined
-        ? { status: "NOT_SCHEDULED" as const, dueAt: null, lateMinutes: null }
-        : dailyAttendanceStatus({ date, timeZone: tz, policy, firstClockInAt: t?.firstClockIn ?? null, onLeave: input.onLeave(date), holiday: input.holiday(date), now: input.now });
+        ? { status: "NOT_SCHEDULED" as const, dueAt: null, lateMinutes: null, leaveKind: undefined }
+        : dailyAttendanceStatus({ date, timeZone: tz, policy, firstClockInAt: t?.firstClockIn ?? null, leave: cover, shift: input.shiftFor?.(date), holiday: input.holiday(date), now: input.now });
     count[s.status] = (count[s.status] ?? 0) + 1;
+    // Leave counts only where it uses a working day (never on holidays or non-workdays).
+    if (s.status !== "HOLIDAY" && s.status !== "NOT_SCHEDULED") {
+      const w = leaveDayWeight(cover);
+      leaveDays += w;
+      if (w < 1) halfDayLeaveCount += w * 2;
+      shortLeaveCount += cover.filter((c) => c.kind === "SHORT").length;
+    }
+    // A start moved by leave is shown as that instant's local time; otherwise the schedule's wall-clock label.
+    const moved = s.leaveKind === "FIRST_HALF" || s.leaveKind === "SHORT_LATE_ARRIVAL";
     days.push({
       date,
       status: t?.incomplete ? "OPEN" : s.status,
@@ -135,7 +159,8 @@ export function attendanceRow(input: {
       breakMinutes: minutes(t?.breakMs ?? 0),
       overtimeMinutes: minutes(t?.overtimeMs ?? 0),
       lateMinutes: s.lateMinutes,
-      dueLocal: s.dueAt && policy ? dueLabel(policy) : null,
+      dueLocal: s.dueAt && policy ? (moved ? localTime(s.dueAt, tz) : dueLabel(policy)) : null,
+      ...(s.leaveKind && { leaveKind: s.leaveKind }),
     });
   }
   const n = (s: DailyAttendanceStatus) => count[s] ?? 0;
@@ -147,7 +172,9 @@ export function attendanceRow(input: {
       presentDays: n("PRESENT") + n("LATE"),
       lateDays: n("LATE"),
       absentDays: n("ABSENT"),
-      leaveDays: n("ON_LEAVE"),
+      leaveDays,
+      halfDayLeaveCount,
+      shortLeaveCount,
       holidayDays: n("HOLIDAY"),
       workedMinutes: minutes(sheet.totals.netMs),
       overtimeMinutes: minutes(sheet.totals.overtimeMs),
@@ -165,14 +192,14 @@ export const MONTHLY_EXPORT_LEGEND: [string, string][] = [
   ["HH:MM–HH:MM", "First clock-in – last clock-out (local time); an open shift ends with –"],
   ["P / L", "Present / late (scheduled day attended)"],
   ["A", "Absent (scheduled, no clock-in after the grace period)"],
-  ["LV", "Approved leave"],
+  ["LV", "Approved full-day leave (half-day and short leave days show their attendance; see the leave columns)"],
   ["H", "Holiday"],
   ["WO", "Not a scheduled workday (week off, or before the employee joined)"],
   ["—", "No enabled work schedule, or not yet due"],
 ];
 const TOTAL_COLUMNS: [string, keyof MonthlyAttendanceTotals][] = [
   ["Worked days", "workedDays"], ["Present days", "presentDays"], ["Late days", "lateDays"], ["Absent days", "absentDays"],
-  ["Leave days", "leaveDays"], ["Holiday days", "holidayDays"], ["Worked minutes", "workedMinutes"], ["Overtime minutes", "overtimeMinutes"],
+  ["Leave days", "leaveDays"], ["Half-day leaves", "halfDayLeaveCount"], ["Short leaves", "shortLeaveCount"], ["Holiday days", "holidayDays"], ["Worked minutes", "workedMinutes"], ["Overtime minutes", "overtimeMinutes"],
 ];
 
 export const monthlyExportHeader = (m: string): string[] => {

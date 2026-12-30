@@ -50,7 +50,7 @@ export class EmployeeAnalyticsService {
           headOnly
             ? { sql: "SELECT t.name FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.employee_id = ? AND t.active = 1 AND t.head_user_id = ? ORDER BY t.name", args: [employee.id, caller.id] }
             : { sql: "SELECT t.name FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.employee_id = ? AND t.active = 1 ORDER BY t.name", args: [employee.id] },
-          { sql: "SELECT start_date, end_date, portion, start_time, end_time, status FROM leave_requests WHERE employee_id = ? AND start_date <= ? AND end_date >= ?", args: [employee.id, to, from] },
+          { sql: "SELECT start_date, end_date, portion, start_time, end_time, status FROM leave_ledger WHERE employee_id = ? AND start_date <= ? AND end_date >= ?", args: [employee.id, to, from] },
         ],
         "read",
       ),

@@ -136,7 +136,8 @@ test("IST month: cross-midnight shift, open shift, holiday, full and half-day le
   assert.equal(dayOf(row, "2026-03-05").status, "ABSENT", "the night shift belongs to the day it started");
   assert.equal(dayOf(row, "2026-03-10").status, "HOLIDAY");
   assert.equal(dayOf(row, "2026-03-11").status, "ON_LEAVE");
-  assert.equal(dayOf(row, "2026-03-12").status, "ON_LEAVE", "any approved portion, as /daily");
+  // H-3 (was ON_LEAVE for any portion): a second-half leave day worked on time in the morning is PRESENT.
+  assert.deepEqual([dayOf(row, "2026-03-12").status, (dayOf(row, "2026-03-12") as Day & { leaveKind?: string }).leaveKind], ["PRESENT", "SECOND_HALF"]);
   assert.equal(dayOf(row, "2026-03-12").workedMinutes, 270);
   assert.equal(dayOf(row, "2026-03-31").status, "OPEN");
   assert.equal(dayOf(row, "2026-03-31").workedMinutes, 0, "open shifts are not counted, as on the timesheet");
@@ -150,8 +151,9 @@ test("IST month: cross-midnight shift, open shift, holiday, full and half-day le
   }
   assert.deepEqual(
     { workedDays: row.totals.workedDays, presentDays: row.totals.presentDays, lateDays: row.totals.lateDays, leaveDays: row.totals.leaveDays, holidayDays: row.totals.holidayDays, absentDays: row.totals.absentDays },
-    // 22 weekdays: 03-02, 03-03 (late), 03-04 (late), 03-31 (open) attended; 2 leave; 1 holiday; 15 absent.
-    { workedDays: 5, presentDays: 4, lateDays: 2, leaveDays: 2, holidayDays: 1, absentDays: 15 },
+    // 22 weekdays: 03-02, 03-03 (late), 03-04 (late), 03-12 (second-half leave), 03-31 (open) attended; 1.5 leave days
+    // (full day + a half, H-3: was 2); 1 holiday; 15 absent.
+    { workedDays: 5, presentDays: 5, lateDays: 2, leaveDays: 1.5, holidayDays: 1, absentDays: 15 },
   );
   // Same day statuses as /attendance/daily.
   for (const date of ["2026-03-02", "2026-03-03", "2026-03-05", "2026-03-10", "2026-03-12"]) {
@@ -195,7 +197,7 @@ test("export: CSV and XLSX, one row per employee, one column per day, codes, tot
   assert.equal(csv.headers.get("cache-control"), "no-store, private, max-age=0");
   const lines = csv.text.replace(/^\uFEFF/, "").trim().split("\r\n").map((l) => l.split(","));
   const header = lines[0]!;
-  assert.equal(header.length, 3 + 31 + 8);
+  assert.equal(header.length, 3 + 31 + 10, "+ Half-day leaves, Short leaves");
   assert.deepEqual(header.slice(0, 4), ["Employee code", "Employee name", "Time zone", "2026-03-01"]);
   const mine = lines.find((l) => l[0] === "MON-EXP")!;
   assert.equal(mine[header.indexOf("2026-03-02")], "09:00–17:30");

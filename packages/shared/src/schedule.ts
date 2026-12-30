@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { EmployeeRef, Paginated } from "./api.js";
 import type { LeavePortion } from "./leave.js";
+import type { LeaveCover } from "./leave-management.js";
 import { SETTINGS_LIMITS } from "./activity.js";
 import { zonedToUtc } from "./timesheet.js";
 import { workdaysSchema } from "./schemas.js";
@@ -74,6 +75,12 @@ export interface DailyAttendanceRow {
   firstClockInLocal: string | null;
   /** Minutes after expectedStart (not after the grace period), only when LATE. */
   lateMinutes: number | null;
+  /**
+   * How approved leave shapes the day (null/absent = no leave): FULL (ON_LEAVE), FIRST_HALF (due from mid-day),
+   * SECOND_HALF (normal start, may leave at mid-day), SHORT_LATE_ARRIVAL (a short leave covering the start: due
+   * from its end), SHORT_EARLY_DEPARTURE (a short leave later in the day: normal start).
+   */
+  leaveKind?: LeaveKind;
   /** An approved leave request covering the date (any portion). */
   leave: { id: string; portion: LeavePortion; startTime: string | null; endTime: string | null } | null;
   /** The organisation holiday on that local date. */
@@ -98,31 +105,89 @@ export interface DailyAttendanceResponse extends Paginated<DailyAttendanceRow> {
 /** ISO weekday (1 = Monday … 7 = Sunday) of a YYYY-MM-DD date. */
 export const isoWeekday = (date: string) => new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
 
+export const LEAVE_KINDS = ["FULL", "FIRST_HALF", "SECOND_HALF", "SHORT_LATE_ARRIVAL", "SHORT_EARLY_DEPARTURE"] as const;
+export type LeaveKind = (typeof LEAVE_KINDS)[number];
+/** Report labels ("" = plain attendance). */
+export const LEAVE_KIND_LABEL: Record<LeaveKind, string> = {
+  FULL: "Full-day leave",
+  FIRST_HALF: "Half-day leave (first half)",
+  SECOND_HALF: "Half-day leave (second half)",
+  SHORT_LATE_ARRIVAL: "Late arrival with approved short leave",
+  SHORT_EARLY_DEPARTURE: "Early departure with approved short leave",
+};
+
+/** Default scheduled day length when the employee has no shift: 8 hours from the expected start. */
+export const DEFAULT_SCHEDULED_DAY_MS = 8 * 3_600_000;
+
+/**
+ * The working part of one scheduled day after approved leave (the one rule shared by attendance status and
+ * shift reminders). `day`: the scheduled start, mid-point and end (UTC ms). Returns null for FULL leave.
+ * - FIRST_HALF: work starts at the mid-point.
+ * - A SHORT leave covering the (possibly moved) start — start_time ≤ start < end_time, or starting within
+ *   `graceMs` after it — moves the start to its end (repeated, so back-to-back covers chain).
+ * - SECOND_HALF: work ends at the mid-point (no early-departure flag before it).
+ * Short-leave times are local wall-clock times of `date` in `timeZone`.
+ */
+export function leaveAdjustedDay(
+  day: { startMs: number; midMs: number; endMs: number },
+  cover: readonly LeaveCover[],
+  date: string,
+  timeZone: string,
+  graceMs: number,
+): { startMs: number; endMs: number; kind: LeaveKind | null } | null {
+  if (cover.some((c) => c.kind === "FULL")) return null;
+  const first = cover.some((c) => c.kind === "FIRST_HALF");
+  const second = cover.some((c) => c.kind === "SECOND_HALF");
+  const shorts = cover.flatMap((c) => (c.kind === "SHORT" ? [[Date.parse(zonedToUtc(`${date}T${c.startTime}`, timeZone)), Date.parse(zonedToUtc(`${date}T${c.endTime}`, timeZone))] as const] : []));
+  const base = first ? day.midMs : day.startMs;
+  let start = base;
+  for (let moved = true; moved; ) {
+    const hit = shorts.find(([a, b]) => b > start && a <= start + graceMs);
+    moved = !!hit;
+    if (hit) start = hit[1];
+  }
+  const kind: LeaveKind | null = first ? "FIRST_HALF" : start > base ? "SHORT_LATE_ARRIVAL" : second ? "SECOND_HALF" : shorts.length ? "SHORT_EARLY_DEPARTURE" : null;
+  return { startMs: start, endMs: second ? day.midMs : day.endMs, kind };
+}
+
 /**
  * Status of one employee on one local date. Precedence: holiday → HOLIDAY; no enabled policy →
- * NO_POLICY (unless on leave); not a workday → NOT_SCHEDULED; approved leave → ON_LEAVE; a clock-in that day → PRESENT or
- * LATE; otherwise ABSENT once expectedStart + grace has passed, else NOT_YET_DUE.
+ * NO_POLICY (ON_LEAVE for full-day leave); not a workday → NOT_SCHEDULED; full-day leave (or both halves) →
+ * ON_LEAVE; otherwise the working part of the day (leaveAdjustedDay) decides: a clock-in that day → PRESENT or
+ * LATE (minutes after the moved start), else ABSENT once the moved start + grace has passed, else NOT_YET_DUE.
+ *
+ * Scheduled day (for the half-day mid-point): the employee's shift occurrence on that date when they have one
+ * (`shift`, e.g. 22:00–06:00 → mid-point 02:00 next day), else expectedStart + 8 h (mid-point expectedStart + 4 h).
+ * The normal (no-leave) start is always the schedule's expectedStart, as before.
  */
 export function dailyAttendanceStatus(input: {
   date: string;
   timeZone: string;
   policy: WorkScheduleSettings | null;
   firstClockInAt: string | null;
-  onLeave: boolean;
+  /** leaveCover(approved leave_ledger rows, date); omitted = no leave. */
+  leave?: readonly LeaveCover[];
+  /** The employee's shift occurrence starting on `date` (UTC ISO), when they have a shift. */
+  shift?: { startAt: string; endAt: string } | null;
   holiday?: boolean;
   now: number;
-}): Pick<DailyAttendanceRow, "status" | "scheduled" | "dueAt" | "lateMinutes"> {
+}): Pick<DailyAttendanceRow, "status" | "scheduled" | "dueAt" | "lateMinutes" | "leaveKind"> {
   if (input.holiday) return { status: "HOLIDAY", scheduled: false, dueAt: null, lateMinutes: null };
+  const cover = input.leave ?? [];
+  const full = cover.some((c) => c.kind === "FULL");
   const p = input.policy?.enabled ? input.policy : null;
-  if (!p) return { status: input.onLeave ? "ON_LEAVE" : "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null };
+  if (!p) return { status: full ? "ON_LEAVE" : "NO_POLICY", scheduled: null, dueAt: null, lateMinutes: null, ...(full && { leaveKind: "FULL" as const }) };
   if (!p.workdays.includes(String(isoWeekday(input.date)))) return { status: "NOT_SCHEDULED", scheduled: false, dueAt: null, lateMinutes: null };
-  const start = Date.parse(zonedToUtc(`${input.date}T${p.expectedStart}`, input.timeZone));
-  const due = start + p.graceMinutes * 60_000;
-  const base = { scheduled: true, dueAt: new Date(due).toISOString() };
-  if (input.onLeave) return { ...base, status: "ON_LEAVE", lateMinutes: null };
+  const graceMs = p.graceMinutes * 60_000;
+  const startMs = Date.parse(zonedToUtc(`${input.date}T${p.expectedStart}`, input.timeZone));
+  const [from, to] = input.shift ? [Date.parse(input.shift.startAt), Date.parse(input.shift.endAt)] : [startMs, startMs + DEFAULT_SCHEDULED_DAY_MS];
+  const work = leaveAdjustedDay({ startMs, midMs: from + (to - from) / 2, endMs: to }, cover, input.date, input.timeZone, graceMs);
+  if (!work) return { scheduled: true, dueAt: new Date(startMs + graceMs).toISOString(), status: "ON_LEAVE", lateMinutes: null, leaveKind: "FULL" };
+  const due = work.startMs + graceMs;
+  const base = { scheduled: true, dueAt: new Date(due).toISOString(), ...(work.kind && { leaveKind: work.kind }) };
   if (input.firstClockInAt) {
     const at = Date.parse(input.firstClockInAt);
-    return at > due ? { ...base, status: "LATE", lateMinutes: Math.floor((at - start) / 60_000) } : { ...base, status: "PRESENT", lateMinutes: null };
+    return at > due ? { ...base, status: "LATE", lateMinutes: Math.floor((at - work.startMs) / 60_000) } : { ...base, status: "PRESENT", lateMinutes: null };
   }
   return { ...base, status: input.now > due ? "ABSENT" : "NOT_YET_DUE", lateMinutes: null };
 }

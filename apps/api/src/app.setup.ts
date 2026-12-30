@@ -37,6 +37,10 @@ export function configureApp(app: INestApplication): void {
   // URI versioning: /api/v1/... ; new versions are added per controller/route without breaking v1.
   app.setGlobalPrefix("api");
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
+  // Leave history imports (Super Admin) carry a CSV of up to 1,000,000 characters (LEAVE_IMPORT_MAX_BYTES); JSON
+  // escaping and multi-byte characters can make that ~3 MB on the wire, so only those two routes get a 3 MB cap
+  // and the CSV length is then checked by zod. Registered first, so the global parser below skips them.
+  (app as NestExpressApplication).useBodyParser("json", { limit: "3mb", type: isLeaveImport });
   // Activity uploads carry up to 500 intervals; keep a firm cap well above that.
   (app as NestExpressApplication).useBodyParser("json", { limit: "1mb" });
   // Screenshot uploads arrive as raw WebP bytes. Only that one route reads them; anything else with
@@ -46,6 +50,17 @@ export function configureApp(app: INestApplication): void {
   app.useGlobalFilters(new AllExceptionsFilter());
   app.enableCors({ origin: config.get("CORS_ORIGINS"), credentials: true, exposedHeaders: ["x-export-rows"] });
   app.enableShutdownHooks();
+}
+
+const LEAVE_IMPORT_PATH = /^\/api\/v1\/leave\/imports(\/preview)?$/;
+
+/** POST /api/v1/leave/imports and /imports/preview with a JSON body. */
+function isLeaveImport(req: IncomingMessage): boolean {
+  return (
+    req.method === "POST" &&
+    LEAVE_IMPORT_PATH.test((req.url ?? "").split("?")[0]!) &&
+    (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase() === "application/json"
+  );
 }
 
 const SCREENSHOT_CONTENT_PATH = /^\/api\/v1\/screenshots\/[^/]+\/content$/;
