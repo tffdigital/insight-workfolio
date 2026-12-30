@@ -3,7 +3,7 @@
 #   linux:   local selftest + real sshd/forced-command/sticky-bit/Caddy test (desktop-publish-sshtest.sh)
 #   windows: builds the UNSIGNED placeholder NSIS installer (as ci.yml) and runs verify-windows-installer.ps1,
 #            including the cases it must reject
-#   lint:    actionlint over the desktop workflows
+#   lint:    actionlint over the desktop workflows, desktop-build.yml build-only guarantees, artifact verifier tests
 name: Desktop publish pipeline tests
 
 on:
@@ -12,6 +12,9 @@ on:
       - deploy/scripts/desktop-*
       - deploy/scripts/install-desktop-publisher.sh
       - deploy/scripts/verify-windows-installer.ps1
+      - deploy/scripts/verify-desktop-artifact*
+      - apps/api/src/desktop-updates/minisign.ts
+      - apps/dashboard/src/lib/desktop-releases.json
       - deploy/caddy/**
       - apps/dashboard/src/app/my/_components/desktop-downloads.tsx
       - .github/workflows/desktop-*.yml
@@ -20,6 +23,9 @@ on:
       - deploy/scripts/desktop-*
       - deploy/scripts/install-desktop-publisher.sh
       - deploy/scripts/verify-windows-installer.ps1
+      - deploy/scripts/verify-desktop-artifact*
+      - apps/api/src/desktop-updates/minisign.ts
+      - apps/dashboard/src/lib/desktop-releases.json
       - deploy/caddy/**
       - apps/dashboard/src/app/my/_components/desktop-downloads.tsx
       - .github/workflows/desktop-*.yml
@@ -106,3 +112,10 @@ jobs:
         with:
           # The desktop workflows only: ci.yml/deploy-staging.yml have older shellcheck notes outside this change.
           args: -color .github/workflows/desktop-build.yml .github/workflows/desktop-release.yml .github/workflows/desktop-publish.yml .github/workflows/desktop-publish-test.yml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: desktop-build.yml build-only guarantees
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }; python3 deploy/scripts/desktop-build-workflow-test.py
+      - name: Artifact verifier (size, SHA-256, file names, updater signature)
+        run: node --test deploy/scripts/verify-desktop-artifact.test.mjs

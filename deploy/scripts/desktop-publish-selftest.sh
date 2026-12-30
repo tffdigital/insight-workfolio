@@ -20,9 +20,13 @@ refused() { local msg=$1; shift; if "$@" >/dev/null 2>&1; then bad "$msg (was ac
 sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 
 dl="$tmp/downloads"; mkdir -p "$dl" "$tmp/bin" "$tmp/in"
-cp "$repo/apps/dashboard/src/lib/desktop-releases.json" "$dl/desktop-releases.json"
-legacy=$(jq -r .windows.file "$dl/desktop-releases.json")
+# VPS-like start: the bundled manifest plus a Windows 0.2.1 entry already published there (the bundled copy no
+# longer lists Windows), so the first publish has a previous entry to keep for rollback.
+legacy=Insight-Workfolio_0.2.1_x64-setup.exe
 echo "legacy installer stand-in" > "$dl/$legacy"
+jq --arg f "$legacy" --arg s "$(sha "$dl/$legacy")" --argjson n "$(wc -c < "$dl/$legacy")" \
+  '.windows = {version: "0.2.1", releasedAt: "2026-11-17", file: $f, href: ("/desktop-downloads/" + $f), arch: "64-bit (x64)", sizeBytes: $n, sha256: $s}' \
+  "$repo/apps/dashboard/src/lib/desktop-releases.json" > "$dl/desktop-releases.json"
 receiver="$here/desktop-downloads-receiver.py"
 
 # Fake ssh: drop options and the target, hand the rest to the receiver exactly as sshd's forced command would.

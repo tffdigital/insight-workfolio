@@ -27,7 +27,11 @@ install -d -m 755 -o root -g root "$dir"
 legacy=Insight-Workfolio_0.2.1_x64-setup.exe
 printf 'legacy rollback installer' > "$dir/$legacy"; chmod 644 "$dir/$legacy"
 legacy_sha=$(sha "$dir/$legacy")
-cp "$repo/apps/dashboard/src/lib/desktop-releases.json" "$tmp/seed.json"
+# The VPS already has a manifest listing that installer (the bundled copy no longer lists Windows); the
+# installer keeps an existing manifest and only hands it to the publisher account.
+jq --arg f "$legacy" --arg s "$legacy_sha" --argjson n "$(wc -c < "$dir/$legacy")" \
+  '.windows = {version: "0.2.1", releasedAt: "2026-11-17", file: $f, href: ("/desktop-downloads/" + $f), arch: "64-bit (x64)", sizeBytes: $n, sha256: $s}' \
+  "$repo/apps/dashboard/src/lib/desktop-releases.json" > "$dir/desktop-releases.json"
 
 echo "install"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$tmp/key"

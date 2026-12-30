@@ -24,6 +24,18 @@ push tag desktop-vX.Y.Z  (tag ruleset: only release managers)
 The dashboard reads `/desktop-downloads/desktop-releases.json` at runtime (validated; same-origin links only)
 and falls back to the bundled `apps/dashboard/src/lib/desktop-releases.json`. So publishing needs **no
 dashboard deploy, no restart, no migration**.
+The bundled copy lists **no Windows installer**: the 0.2.1 entry pointed at `/desktop-downloads/`, which had no
+route, so the button 404'd. Without a published Windows entry the card shows "Not available yet" (disabled button)
+instead of a broken link.
+
+## Build-only mode (staging verification)
+
+Actions → **Desktop build** → Run workflow (`version` = tauri.conf.json version, `macos_universal` default on).
+Runs `desktop-build.yml` alone, always in environment `staging`: same version checks, tests, signing-key
+requirement and installer checks as a release, plus `verify-desktop-artifact.mjs` (exact file names, installer.json
+vs. bytes for size and SHA-256, updater signature against `WORKFOLIO_UPDATER_PUBKEY` and the version). Output:
+Actions artifacts `desktop-staging-<version>-{windows,macos}-latest` only. It cannot upload, tag, release or
+publish: no such step exists in the file and the token is read-only (`desktop-build-workflow-test.py`).
 
 ## What the GitHub identity can do on the VPS
 

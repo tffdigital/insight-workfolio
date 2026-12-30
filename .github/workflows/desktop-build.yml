@@ -8,9 +8,24 @@
 # written only after its version and architecture were checked from the built bytes.
 #
 # Secrets/variables come from the GitHub Environment `environment` (see desktop-release.yml for the list).
-name: Desktop build (reusable)
+#
+# BUILD-ONLY MODE (manual run, Actions > "Desktop build" > Run workflow): always environment `staging`, with the
+# same tests, signing-key requirement and verification as a release build. Its only output is the Actions
+# artifacts (and the job summary). It never uploads to the VPS, never creates a tag or GitHub release, and has
+# no access to any publishing credential: this file holds no SSH, scp, release or deploy step at all, and
+# permissions stay contents: read (enforced by desktop-build-workflow-test.py).
+name: Desktop build
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build; must equal apps/desktop/src-tauri/tauri.conf.json"
+        required: true
+      macos_universal:
+        description: "macOS: universal binary (Apple Silicon + Intel), as published builds are"
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       environment:
@@ -29,7 +44,8 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.os }}
-    environment: ${{ inputs.environment }}
+    # Manual (build-only) runs have no environment input: always staging, never production.
+    environment: ${{ inputs.environment || 'staging' }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,13 +57,15 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ inputs.version }}
-      WORKFOLIO_ENV: ${{ inputs.environment }}
+      WORKFOLIO_ENV: ${{ inputs.environment || 'staging' }}
       WORKFOLIO_API_URL: ${{ vars.WORKFOLIO_API_URL }}
       WORKFOLIO_DASHBOARD_URL: ${{ vars.WORKFOLIO_DASHBOARD_URL }}
       WORKFOLIO_UPDATER_PUBKEY: ${{ vars.WORKFOLIO_UPDATER_PUBKEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       MAC_TARGET: ${{ inputs.macos_universal && 'universal' || 'aarch64' }}
+      PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || 'windows' }}
+      ARCH: ${{ matrix.os == 'macos-latest' && (inputs.macos_universal && 'universal' || 'aarch64') || 'x86_64' }}
     steps:
       - uses: actions/checkout@v4
       - name: Version and configuration checks
@@ -152,8 +170,6 @@ jobs:
           -Version $env:VERSION
       - name: Installer metadata
         env:
-          PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || 'windows' }}
-          ARCH: ${{ matrix.os == 'macos-latest' && (inputs.macos_universal && 'universal' || 'aarch64') || 'x86_64' }}
           FILE: ${{ matrix.os == 'macos-latest' && format('insight-workfolio_{0}_macos-{1}.dmg', inputs.version, inputs.macos_universal && 'universal' || 'aarch64') || format('insight-workfolio_{0}_windows-x86_64-setup.exe', inputs.version) }}
           COMMIT: ${{ github.sha }}
         run: |
@@ -164,8 +180,12 @@ jobs:
               sha256: crypto.createHash("sha256").update(bytes).digest("hex"), commit: e.COMMIT };
             fs.writeFileSync("release/installer.json", JSON.stringify(meta, null, 2) + "\n");
             console.log(meta);'
+      # Exact file set, metadata vs. bytes (size, SHA-256), and the updater signature against this environment's
+      # public key and version. Nothing is uploaded unless this passes.
+      - name: Verify artifact (files, size, SHA-256, updater signature)
+        run: node deploy/scripts/verify-desktop-artifact.mjs release
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ inputs.environment }}-${{ inputs.version }}-${{ matrix.os }}
+          name: desktop-${{ inputs.environment || 'staging' }}-${{ inputs.version }}-${{ matrix.os }}
           path: release/
           if-no-files-found: error
