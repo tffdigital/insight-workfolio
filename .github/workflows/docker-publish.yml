@@ -1,30 +1,45 @@
 # Docker images: build the API and dashboard images and publish them to GHCR. This workflow does NOT deploy.
 #
-# Triggers:
-#   - push of a version tag v* (for example v0.1.0) → images for the tagged commit;
-#   - manual dispatch with an explicit 40-hex commit SHA, an environment (staging, the default, or production) and an
-#     optional version. GitHub only offers manual dispatch for workflows present on the default branch. A v* tag
-#     always builds for staging.
+# Trigger: manual dispatch from main only, with an explicit 40-hex commit SHA, an environment (staging, the default, or
+# production) and an optional version. No tag trigger: a tag push runs the workflow file of the TAGGED commit, so a tag
+# on an older commit would bring that commit's older gates. This file replaces docker-images.yml, which stays DISABLED
+# in the Actions settings so that no old tag, old branch or old run can start it. Never enable it, never reuse its name.
 # Gates, all before anything is pushed:
-#   - the commit has a successful CI run whose "Docker images build and compose stack runs" job (docker-stack:
-#     images, compose gates, browser-to-API integration) itself succeeded. A green run that skipped it does not count;
+#   - CI and Security passed on main for exactly this commit: CI with its lint/test, docker-stack, desktop and
+#     installer jobs, Security within 24 hours. Only push and schedule runs count, never a manually started one
+#     (deploy/docker/publish-gate.sh). Checked before the approval, and again directly before the push;
 #   - the commit is on main, and a manual run was started from main (a run on another branch would use that branch's
 #     copy of this file and its gates);
 #   - the environment's API origin passes deploy/docker/public_api_url.py (https DNS origin, never the systemd
 #     production API in any spelling); the canonical form it prints is what gets baked in.
-#     staging: repository variable DOCKER_PUBLIC_API_URL. Unset: a manual run uses https://workfolio.tffdigital.tech;
-#     a v* tag publishes nothing.
+#     staging: repository variable DOCKER_PUBLIC_API_URL. Unset: https://workfolio.tffdigital.tech.
 #     production: repository variable DOCKER_PUBLIC_API_URL_PRODUCTION, required (no default), and it must differ
 #     from staging's origin. A production run builds only the dashboard: the api image is the same for every
 #     environment, so publish staging for the commit first (job verify checks that its api image exists);
-#   - the environment docker-publish requires a reviewer (checked, because GitHub creates a missing environment without
-#     any protection), and that reviewer approves the run: job image waits for it. The approval is one click for both
-#     images. Its settings: only main and v* tags, no administrator bypass, no secrets;
+#   - the environment docker-publish requires a reviewer, prevents self-review and gives administrators no bypass (all
+#     three checked, because GitHub creates a missing environment without any protection), and that reviewer approves
+#     the run: job image waits for it. The approval is one click for both
+#     images, and must come from somebody other than whoever started or re-ran the run (publish-gate.sh checks it too).
+#     A person starts and re-runs it: a run started or re-run by an app or another workflow (…[bot]) publishes nothing,
+#     because the person behind that dispatch could then approve their own publish.
+#     Its settings: no self-review, no administrator bypass, no ref but the branch main, and one secret once the owner
+#     has set it: the publishing credential (below). This workflow itself runs only from the branch main, never from
+#     a tag (job resolve);
 #   - no tag this run would write exists yet (deploy/docker/tag-absent.sh): a published sha-/version tag is never
-#     overwritten. After a partial failure, re-run only the failed job;
-#   - the dashboard is built once without pushing and its bundle must contain that origin and no production address.
+#     overwritten. A version names one commit on every image (deploy/docker/version-tag.sh);
+#   - each image is built once without pushing; the dashboard's bundle must contain that origin and no production address.
 # After publishing, job verify pulls both images back by tag and checks the manifest, the revision label and the
 # baked BUILD_COMMIT of each, then writes the exact Hostinger Docker Manager values into the run summary.
+# A failed run may have pushed one image and not the other (each is pushed by its own job). Nothing is deployable until
+# job verify is green: compose.yaml pulls both images of a commit. Whoever started the run, never the approver, uses
+# "Re-run failed jobs"; the job that pushed is not run again. A version is never used again for another commit.
+#
+# Publishing credential: the push logs in with GHCR_PUBLISH_USER (variable) and GHCR_PUBLISH_TOKEN (secret) of the
+# environment docker-publish, which the owner sets there and nowhere else (never as a repository or organization
+# secret: every workflow on every branch could read that). Job image reads them only after the approval; either one
+# missing, nothing is pushed. The repository's own token only reads packages here. For that to hold on every branch,
+# the owner must also lower this repository's Actions access to Read in the settings of both packages. That is a
+# setting outside this file: until it is done, a workflow on any branch could still publish with the repository token.
 #
 # Images (linux/amd64; the VPS is x86_64):
 #   ghcr.io/tffdigital/insight-workfolio-api
@@ -32,19 +47,17 @@
 #                                                     the build refuses to start without it)
 # Tags: api sha-<full 40-hex commit>; dashboard sha-<commit>-<environment> (compose.yaml pulls the one its
 #       WORKFOLIO_ENVIRONMENT names, so a staging dashboard can never be deployed as production's). Plus <version>
-#       and <major>.<minor> for v* tags (or <version> for a dispatch), with the same suffix. Never "latest". sha- and
-#       <version> tags are write-once; only <major>.<minor> moves. Each image carries its commit in BUILD_COMMIT.
+#       if one is given, with the same suffix. Never "latest". Every tag is write-once. Each image carries its commit
+#       in BUILD_COMMIT.
 # Supply chain: base images pinned by digest in the Dockerfiles, third-party actions pinned by commit, SBOM and
-# max-mode SLSA provenance attached to every image. Publishing uses GITHUB_TOKEN only; no other secret exists here.
-name: Docker images
+# max-mode SLSA provenance attached to every image.
+name: Docker publish
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       sha:
-        description: "Full 40-hex commit SHA to build (must have a green CI run)"
+        description: "Full 40-hex commit SHA to build (needs green CI and Security runs on main)"
         required: true
       environment:
         description: "Environment whose API origin the dashboard is built for (production: dashboard only)"
@@ -59,8 +72,12 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
+# One publish at a time, whatever the commit or environment: the tag check and the push of two runs never interleave,
+# so two commits given the same version cannot both write that tag. A later run waits, also while this one waits for
+# its approval (reject or cancel a run nobody will approve). Of several waiting runs GitHub keeps only the newest and
+# cancels the others, which publishes nothing.
 concurrency:
-  group: docker-images-${{ github.event.inputs.sha || github.sha }}-${{ github.event.inputs.environment || 'staging' }}
+  group: docker-publish
   cancel-in-progress: false
 
 env:
@@ -68,8 +85,7 @@ env:
   # VARIABLE, not a secret: Settings > Secrets and variables > Actions > Variables. It must be the Docker stack's
   # own origin, never the systemd production API: a dashboard built with that would sign users in to production.
   # Only the canonical form printed by deploy/docker/public_api_url.py (job resolve, output api_url) is used.
-  # Unset: the staging API origin for a manual run only (docs/deployment-hostinger-docker.md, section 10). A v* tag
-  # then stops in job resolve: pushing a tag alone must not choose where the published dashboard sends its users.
+  # Unset: the staging API origin (docs/deployment-hostinger-docker.md, section 10).
   DOCKER_PUBLIC_API_URL: ${{ vars.DOCKER_PUBLIC_API_URL || (github.event_name == 'workflow_dispatch' && 'https://workfolio.tffdigital.tech') || '' }}
   # The production Docker stack's API origin (owner decision OD-3). No default on purpose: unset, production publishes
   # nothing.
@@ -79,7 +95,7 @@ env:
 
 jobs:
   resolve:
-    name: Resolve commit and check CI
+    name: Resolve commit, check CI and Security
     # Canonical repository only: a fork must never publish images (they would land under the fork owner).
     if: github.repository == 'tffdigital/insight-workfolio'
     runs-on: ubuntu-latest
@@ -107,16 +123,11 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_ENVIRONMENT: ${{ github.event.inputs.environment }}
           REF: ${{ github.ref }}
-          REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = workflow_dispatch ]; then
-            [ "$REF" = refs/heads/main ] || { echo "::error::run this workflow from main, not from $REF"; exit 1; }
-            sha="$INPUT_SHA"; version="$INPUT_VERSION"; environment="${INPUT_ENVIRONMENT:-staging}"
-          else
-            sha="$GITHUB_SHA"; version="${REF_NAME#v}"; environment=staging
-          fi
+          [ "$EVENT $REF" = "workflow_dispatch refs/heads/main" ] || { echo "::error::run this workflow by hand from main, not by $EVENT from $REF"; exit 1; }
+          sha="$INPUT_SHA"; version="$INPUT_VERSION"; environment="${INPUT_ENVIRONMENT:-staging}"
           case $environment in
             staging) var=DOCKER_PUBLIC_API_URL url=$DOCKER_PUBLIC_API_URL images='["api","dashboard"]' ;;
             production) var=DOCKER_PUBLIC_API_URL_PRODUCTION url=$DOCKER_PUBLIC_API_URL_PRODUCTION images='["dashboard"]' ;;
@@ -135,28 +146,39 @@ jobs:
           # compare/<sha>...main is "ahead" or "identical" only when main contains the commit.
           on_main=$(gh api "repos/$REPO/compare/$sha...main" --jq .status) || on_main=unknown
           case $on_main in ahead|identical) ;; *) echo "::error::commit $sha is not on main ($on_main); merge it first"; exit 1 ;; esac
-          gate=$(gh api "repos/$REPO/environments/docker-publish" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length') || gate=0
-          [ "$gate" -ge 1 ] || { echo "::error::environment docker-publish has no required reviewer; publishing is closed until it has one"; exit 1; }
-          # A successful CI run in which the docker-stack job itself succeeded (not skipped).
-          stack_run=
-          for run in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=20" --jq '.workflow_runs[].id'); do
-            c=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq "[.jobs[] | select(.name == env.DOCKER_STACK_JOB) | .conclusion][0] // \"\"")
-            if [ "$c" = success ]; then stack_run=$run; break; fi
-          done
-          [ -n "$stack_run" ] || { echo "::error::no successful CI run for $sha in which '$DOCKER_STACK_JOB' passed; run CI on a pull request or main first"; exit 1; }
+          # A reviewer alone is not enough: with self-review allowed, or with the bypass for administrators, one person
+          # starts and releases a publish.
+          gate=$(gh api "repos/$REPO/environments/docker-publish" --jq '{bypass: .can_admins_bypass, rules: [.protection_rules[]? | select(.type == "required_reviewers")]}
+            | if ([.rules[].reviewers[]?] | length) < 1 then "none"
+              elif .bypass == false and all(.rules[]; .prevent_self_review == true) then "ok" else "weak" end') || gate=none
+          case $gate in
+            ok) ;;
+            weak) echo "::error::environment docker-publish lets a reviewer approve their own run or lets an administrator bypass the review; publishing is closed until 'Prevent self-review' is on and 'Allow administrators to bypass' is off"; exit 1 ;;
+            *) echo "::error::environment docker-publish has no required reviewer; publishing is closed until it has one"; exit 1 ;;
+          esac
+          # Which refs may use the environment decides who can reach its credential: the branch main and nothing else (a
+          # tag pattern would let a tag's copy of a workflow ask for the approval). No entry at all is the locked state.
+          refs=$(gh api "repos/$REPO/environments/docker-publish" --jq '.deployment_branch_policy | .custom_branch_policies == true and .protected_branches == false') || refs=false
+          only_main=$(gh api "repos/$REPO/environments/docker-publish/deployment-branch-policies?per_page=100" --jq '(.total_count | type) == "number"
+            and .total_count == (.branch_policies | length) and all(.branch_policies[]; .name == "main" and .type == "branch")') || only_main=false
+          [ "$refs $only_main" = "true true" ] || { echo "::error::environment docker-publish may be used from a ref other than the branch main (its deployment branches and tags); publishing is closed until main is the only entry"; exit 1; }
+          runs=$(SHA=$sha bash deploy/docker/publish-gate.sh)
           { echo "sha=$sha"; echo "version=$version"; echo "api_url=$api_url"; echo "environment=$environment"; echo "images=$images"; } >> "$GITHUB_OUTPUT"
-          echo "Building $sha${version:+ as $version} for $environment (CI run $stack_run: docker-stack passed), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Building $sha${version:+ as $version} for $environment ($runs), dashboard API origin $api_url" >> "$GITHUB_STEP_SUMMARY"
 
   image:
     name: Build and push ${{ matrix.image }}
     needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Nothing below runs, and no token that can write packages exists, until a required reviewer approves.
+    # Nothing below runs, and this job cannot read the publishing credential, until a required reviewer approves.
     environment: docker-publish
+    # Packages are only read with this token (tag-absent.sh, version-tag.sh). The push uses the environment's own
+    # credential, so this workflow's copy on another branch holds nothing that can write.
     permissions:
       contents: read
-      packages: write
+      actions: read # publish-gate.sh
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -185,12 +207,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -199,7 +215,6 @@ jobs:
           tags: |
             type=raw,value=sha-${{ needs.resolve.outputs.sha }}${{ env.SUFFIX }}
             type=raw,value=${{ needs.resolve.outputs.version }}${{ env.SUFFIX }},enable=${{ needs.resolve.outputs.version != '' }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.resolve.outputs.version }},enable=${{ github.event_name == 'push' }},suffix=${{ env.SUFFIX }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -210,20 +225,21 @@ jobs:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAGS: ${{ steps.meta.outputs.tags }}
-          VERSION: ${{ needs.resolve.outputs.version }}
           SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
           while IFS= read -r ref; do
             [ -n "$ref" ] || continue
             tag=${ref##*:} repo=${ref#ghcr.io/}; repo=${repo%:*}
-            # <major>.<minor> is meant to move; sha-<commit> and <version> (with the suffix) are write-once.
-            [ "$tag" = "sha-$SHA$SUFFIX" ] || [ "$tag" = "$VERSION$SUFFIX" ] || continue
             bash .workflow/deploy/docker/tag-absent.sh https://ghcr.io "$repo" "$tag"
           done <<< "$TAGS"
+          # The other job may have pushed this version in an earlier run, for another commit.
+          [ -z "$VERSION" ] || bash .workflow/deploy/docker/version-tag.sh https://ghcr.io "$SHA" "$VERSION"
 
-      - name: Build the dashboard without pushing and check the baked API origin
-        if: matrix.image == 'dashboard'
+      # No login so far: the base images are public, and the tag checks above send the read-only token themselves.
+      # Both images: the push step below then reuses these layers, so little time passes between the last gate and the push.
+      - name: Build without pushing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: src
@@ -231,7 +247,7 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
-          tags: workfolio-dashboard-check:${{ needs.resolve.outputs.sha }}
+          tags: workfolio-check:${{ needs.resolve.outputs.sha }}
           build-args: |
             WORKFOLIO_BUILD_COMMIT=${{ needs.resolve.outputs.sha }}
             NEXT_PUBLIC_API_URL=${{ needs.resolve.outputs.api_url }}
@@ -240,10 +256,34 @@ jobs:
       - name: Dashboard bundle calls only the approved origin
         if: matrix.image == 'dashboard'
         env:
-          IMAGE: workfolio-dashboard-check:${{ needs.resolve.outputs.sha }}
+          IMAGE: workfolio-check:${{ needs.resolve.outputs.sha }}
           API_URL: ${{ needs.resolve.outputs.api_url }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: bash .workflow/deploy/docker/check-dashboard-image.sh "$IMAGE" "$API_URL" "$SHA"
+
+      # The only credential that can write the packages. It is the environment's, so no other job, workflow or branch
+      # holds it. Unset, or not a login: nothing is pushed. The token is never printed.
+      - name: The environment holds the publishing credential
+        env:
+          GHCR_PUBLISH_USER: ${{ vars.GHCR_PUBLISH_USER }}
+          GHCR_PUBLISH_TOKEN: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$GHCR_PUBLISH_USER" ] && [ -n "$GHCR_PUBLISH_TOKEN" ] || { echo "::error::environment docker-publish has no GHCR_PUBLISH_USER variable or no GHCR_PUBLISH_TOKEN secret; publishing is closed until both are set"; exit 1; }
+          [ "${#GHCR_PUBLISH_USER}" -le 39 ] && [[ "$GHCR_PUBLISH_USER" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*$ ]] || { echo "::error::GHCR_PUBLISH_USER is not a GitHub login; publishing is closed until it names the account the token belongs to"; exit 1; }
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ vars.GHCR_PUBLISH_USER }}
+          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
+
+      # Keep this directly before the push. It is in this job because "Re-run failed jobs" does not run resolve again.
+      - name: CI, Security and the approval still allow publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: bash .workflow/deploy/docker/publish-gate.sh approved
 
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -282,7 +322,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
       packages: read
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

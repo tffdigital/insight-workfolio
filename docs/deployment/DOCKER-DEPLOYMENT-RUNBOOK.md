@@ -128,14 +128,16 @@ Two stacks at today's ceilings would be 7 GiB and 3 CPUs on a host with 8 GiB an
 
 ## 1. Build
 
-Images for staging and production are built **only** by `.github/workflows/docker-images.yml`, never on the VPS.
+Images for staging and production are built **only** by `.github/workflows/docker-publish.yml`, never on the VPS.
 
-**Publish** [STATE, GitHub]. This needs the owner's approval in the `docker-publish` environment.
+**Publish** [STATE, GitHub]. This needs the owner's approval in the `docker-publish` environment, and the publishing credential the owner stores there (guide §5). Without that credential the run stops before the push.
 
 ```bash
-gh workflow run docker-images.yml --ref main -f sha=<40-hex commit on main with green docker-stack CI>
+gh workflow run docker-publish.yml --ref main -f sha=<40-hex commit on main with green CI and Security>
 gh run watch <run-id>        # [RO] the verify job prints the compose URL and WORKFOLIO_BUILD_COMMIT line
 ```
+
+A failed run may have pushed one of the two images. Nothing is deployable until the verify job is green. Whoever started the run uses *Re-run failed jobs*; the approver never re-runs it. A version is never used again for another commit (guide §4).
 
 **Local build and run** (laptop, its own volume, never the VPS):
 
